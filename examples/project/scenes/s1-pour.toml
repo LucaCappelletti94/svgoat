@@ -1,0 +1,23 @@
+id = "s1-pour"
+view_box = { x = 0.0, y = 0.0, width = 480.0, height = 270.0 }
+duration = 4.0
+caption = { step = "S1", text = "Fluid poured into the flask" }
+
+[[instances]]
+id = "bottle"
+asset = "bottle"
+at = [140.0, 230.0]
+state = "open"
+slots = { liquid = "fluid" }
+
+[[instances]]
+id = "flask"
+asset = "flask"
+at = [300.0, 230.0]
+slots = { liquid = "fluid" }
+
+[[steps]]
+animation = "pour"
+targets = ["bottle", "flask"]
+start = 0.5
+end = 3.5

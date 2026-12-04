@@ -1,0 +1,25 @@
+[package]
+name = "svgoat-cli"
+version = "0.1.0"
+description = "Command line compiler for svgoat projects: scene files in, animated SVG, playlists, storyboards and manifest out"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "svgoat"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+svgoat = { path = ".." }
+clap = { version = "4.6", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+thiserror = "2"
+
+[lints]
+workspace = true

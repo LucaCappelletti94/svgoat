@@ -1,2 +1,47 @@
 # svgoat
-A rust crate for SVG animations
+
+[![CI](https://github.com/LucaCappelletti94/svgoat/actions/workflows/ci.yml/badge.svg)](https://github.com/LucaCappelletti94/svgoat/actions/workflows/ci.yml)
+[![Gallery](https://img.shields.io/badge/gallery-GitHub%20Pages-blue)](https://lucacappelletti94.github.io/svgoat/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/LucaCappelletti94/svgoat/blob/main/LICENSE)
+
+A generic SVG compositing engine. Assets (SVG files with named parts, states and anchors) and scene descriptions go in, standalone SVGs animated with CSS `@keyframes` come out. The crate knows no domain: applications bring their own assets, animations, scenes and theme, and do their own storage.
+
+```rust
+use std::time::Duration;
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::{InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, SvgAsset, Theme};
+
+let jar = SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+  <g id="part-liquid"><rect x="4" y="30" width="32" height="28" fill="slot:content"/></g>
+  <rect x="4" y="12" width="32" height="46" fill="none" stroke="role:ink" stroke-width="2"/>
+</svg>"#)?;
+let mut registry = Registry::standard();
+registry.register_asset("jar", jar);
+
+let role = |hex: &str| Role { color: hex.parse().unwrap(), pattern: None };
+let theme = Theme::new(ThemeSpec {
+    min_delta_e: 10.0,
+    roles: [("ink", "#1A1A1A"), ("paper", "#FFFFFF"), ("fluid", "#56B4E9")]
+        .into_iter()
+        .map(|(name, hex)| (name.to_owned(), role(hex)))
+        .collect(),
+})?;
+
+let built = SceneBuilder::new("s1", Rect::new(0.0, 0.0, 400.0, 300.0), Duration::from_secs(3), &registry, &theme)
+    .caption("S1", "The jar moves right")
+    .instance_spec(InstanceSpec::new("jar", "jar", [100.0, 250.0]).slot("content", "fluid"))
+    .step("move", &["jar"], 0.5, 2.5, Params::new().with("to", [300.0, 250.0]))
+    .build()?;
+assert!(built.diagnostics.is_empty());
+assert_eq!(built.output.exit_state().instances["jar"].x, 300.0);
+let svg = built.output.render(&RenderCtx::default());
+assert!(svg.as_str().contains("@keyframes"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- **Assets** follow an id convention: `part-NAME` groups animate on their own, `state-NAME` groups are exclusive states, `anchor-NAME` markers name points. Colours are theme roles (`role:ink`, `role:ink/40`) or per-instance slots (`slot:content`), and any other colour fails the build.
+- **Animations** implement [`Animation`] and are looked up by name in a [`Registry`], which starts with a standard library of generic motions, indicators and assets.
+- **Scenes** declare their entry and exit states. [`SequenceBuilder`] chains scenes, inserting a fade and a warning where one scene's last frame differs from the next one's first.
+- **Themes** run a colour-blind check (CIEDE2000 under simulated protanopia, deuteranopia and tritanopia) when built.
+
+The `svgoat` command line tool (`cli/`) compiles a project of scene files into scenes, playlists, storyboards and `manifest.json`, checks that joined scenes meet pixel for pixel, and writes PNG frames (`cargo run --release -p svgoat-cli -- build examples/project/project.toml out`). The WebAssembly player (`player/`) plays playlists with controls, and the gallery generator builds the [engine gallery](https://lucacappelletti94.github.io/svgoat/).

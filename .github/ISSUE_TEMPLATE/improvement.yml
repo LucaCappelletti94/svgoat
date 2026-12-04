@@ -1,0 +1,27 @@
+name: Gallery improvement
+description: Suggest an improvement to a gallery item.
+title: "Improve gallery item"
+body:
+  - type: input
+    id: item
+    attributes:
+      label: Item identifier
+      placeholder: asset/tube
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What should change?
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference photo
+      description: Attach an image or paste a URL.
+  - type: input
+    id: reviewer
+    attributes:
+      label: Expert reviewer
+      description: Name or GitHub handle of someone who can review this item.

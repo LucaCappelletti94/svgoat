@@ -1,0 +1,3 @@
+[[playlist]]
+id = "demo"
+scenes = ["s1-pour", "s2-mix"]

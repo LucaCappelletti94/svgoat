@@ -1,0 +1,11 @@
+min_delta_e = 10.0
+
+[roles.ink]
+color = "#1A1A1A"
+
+[roles.paper]
+color = "#FFFFFF"
+
+[roles.fluid]
+color = "#56B4E9"
+pattern = "waves"
