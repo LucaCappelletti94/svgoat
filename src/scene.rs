@@ -16,7 +16,7 @@ use crate::geom::{Point, Rect, ViewBox};
 use crate::params::{Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{InstanceState, OverlayState, PartState, SceneState};
-use crate::theme::{Paint, Theme};
+use crate::theme::{Paint, PaintError, Theme};
 use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
 use crate::xml::{Element, Node, Svg};
@@ -49,9 +49,13 @@ pub trait Scene: Send + Sync {
     fn steps(&self) -> &[StepSpec] {
         &[]
     }
-    /// Animated SVG.
+    /// Animated SVG whose names start with the options' prefix and this scene's id.
     fn render(&self, options: &RenderCtx) -> Svg {
-        compile::animated(self.timeline(), options)
+        let options = RenderCtx {
+            prefix: format!("{}{}-", options.prefix, self.id()),
+            ..options.clone()
+        };
+        compile::animated(self.timeline(), &options)
     }
 }
 
@@ -539,6 +543,38 @@ fn state_id(instance: &str, state: &str) -> String {
 
 fn overlay_id(index: usize) -> String {
     format!("ov{index}")
+}
+
+/// A `style` attribute whose paint declarations hold the literal colour and then the page-variable one.
+fn themed_style(
+    theme: &Theme,
+    style: &str,
+    slot: &dyn Fn(&str) -> String,
+) -> Result<String, PaintError> {
+    let mut rebuilt = Vec::new();
+    for declaration in style
+        .split(';')
+        .filter(|declaration| !declaration.trim().is_empty())
+    {
+        let Some((property, raw)) = declaration.split_once(':') else {
+            continue;
+        };
+        let property = property.trim();
+        if !paint_attributes().contains(&property) {
+            rebuilt.push(format!("{property}:{}", raw.trim()));
+            continue;
+        }
+        match theme.resolve(raw, property == "fill", slot)? {
+            Paint::Value(resolved) => {
+                rebuilt.push(format!("{property}:{}", resolved.literal));
+                if let Some(css) = resolved.themed {
+                    rebuilt.push(format!("{property}:{css}"));
+                }
+            }
+            Paint::Keep => rebuilt.push(format!("{property}:{}", raw.trim())),
+        }
+    }
+    Ok(rebuilt.join(";"))
 }
 
 /// Opacity of one state group: 1 while it is the shown state, cross-fading at each change.
@@ -1101,39 +1137,35 @@ impl<'a> Compositor<'a> {
         let slot_cell = std::cell::RefCell::new(slot);
         let lookup = |name: &str| (slot_cell.borrow_mut())(name);
         element.walk_mut(&mut |node| {
+            let mut themed = Vec::new();
             for (key, value) in &mut node.attrs {
                 if paint_attributes().contains(&key.as_str()) {
                     match theme.resolve(value, key == "fill", &lookup) {
-                        Ok(Paint::Value(resolved)) => *value = resolved,
+                        Ok(Paint::Value(resolved)) => {
+                            if let Some(css) = resolved.themed {
+                                themed.push(format!("{key}:{css}"));
+                            }
+                            *value = resolved.literal;
+                        }
                         Ok(Paint::Keep) => {}
                         Err(paint) => error = error.take().or(Some(paint)),
                     }
                 } else if key == "style" {
-                    let mut rebuilt = Vec::new();
-                    for declaration in value
-                        .split(';')
-                        .filter(|declaration| !declaration.trim().is_empty())
-                    {
-                        let Some((property, raw)) = declaration.split_once(':') else {
-                            continue;
-                        };
-                        let property = property.trim();
-                        if paint_attributes().contains(&property) {
-                            match theme.resolve(raw, property == "fill", &lookup) {
-                                Ok(Paint::Value(resolved)) => {
-                                    rebuilt.push(format!("{property}:{resolved}"));
-                                }
-                                Ok(Paint::Keep) => {
-                                    rebuilt.push(format!("{property}:{}", raw.trim()));
-                                }
-                                Err(paint) => error = error.take().or(Some(paint)),
-                            }
-                        } else {
-                            rebuilt.push(format!("{property}:{}", raw.trim()));
-                        }
+                    match themed_style(theme, value, &lookup) {
+                        Ok(style) => *value = style,
+                        Err(paint) => error = error.take().or(Some(paint)),
                     }
-                    *value = rebuilt.join(";");
                 }
+            }
+            // the page's role variables reach a paint only through a style declaration
+            if !themed.is_empty() {
+                let style = match node.get("style") {
+                    Some(existing) if !existing.is_empty() => {
+                        format!("{existing};{}", themed.join(";"))
+                    }
+                    _ => themed.join(";"),
+                };
+                node.set("style", style);
             }
         });
         if let Some(error) = error {

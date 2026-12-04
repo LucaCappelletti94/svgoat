@@ -373,3 +373,34 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
     assert_eq!(playlist["scenes"][0]["id"], "first<&");
     assert_eq!(playlist["scenes"][1]["id"], "second<&");
 }
+
+#[test]
+fn animated_previews_on_one_page_keep_their_own_keyframes() {
+    use svgoat::timeline::{Channel, Key, Prop, Track};
+    let mut moving = scene("moving");
+    moving.timeline.tracks.insert(
+        "subject".into(),
+        Track {
+            pivot: svgoat::Point::new(0.0, 0.0),
+            channels: vec![Channel::new(
+                Prop::TranslateX,
+                vec![Key::new(0.0, 0.0), Key::new(2.0, 40.0)],
+            )],
+        },
+    );
+    let mut gallery = Gallery::new(config());
+    gallery.scene(&moving, &[]);
+    gallery.scene(&moving, &[]);
+    let site = gallery.build();
+    let html = page(&site);
+    let names: Vec<&str> = html
+        .split("@keyframes ")
+        .skip(1)
+        .map(|chunk| chunk.split('{').next().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2, "{html}");
+    assert_ne!(names[0], names[1]);
+    for name in names {
+        assert_eq!(html.matches(&format!("animation-name:{name}")).count(), 1);
+    }
+}

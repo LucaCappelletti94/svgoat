@@ -169,11 +169,13 @@ impl Gallery {
     }
 
     fn preview(&self, scene: &dyn Scene) -> String {
-        let mut timeline = scene.timeline().clone();
-        timeline.prefix_ids(&format!("gallery{}-", self.next_id));
+        let options = RenderCtx {
+            prefix: format!("gallery{}-", self.next_id),
+            ..RenderCtx::default()
+        };
         format!(
             "<div class=\"preview\">{}</div>",
-            compile::animated(&timeline, &RenderCtx::default())
+            compile::animated(scene.timeline(), &options)
         )
     }
 
@@ -380,7 +382,7 @@ fn resolve_paints(drawing: &mut Element, theme: &Theme) -> Result<(), PaintError
         for (attribute, value) in &mut element.attrs {
             if crate::asset::paint_attributes().contains(&attribute.as_str()) {
                 match theme.resolve(value, attribute == "fill", &|_| String::from(UNBOUND_SLOT)) {
-                    Ok(Paint::Value(resolved)) => *value = resolved,
+                    Ok(Paint::Value(resolved)) => *value = resolved.literal,
                     Ok(Paint::Keep) => (),
                     Err(error) => failure = Some(error),
                 }
@@ -393,7 +395,7 @@ fn resolve_paints(drawing: &mut Element, theme: &Theme) -> Result<(), PaintError
                             match theme
                                 .resolve(paint, key == "fill", &|_| String::from(UNBOUND_SLOT))
                             {
-                                Ok(Paint::Value(value)) => value,
+                                Ok(Paint::Value(value)) => value.literal,
                                 Ok(Paint::Keep) => paint.to_owned(),
                                 Err(error) => {
                                     failure = Some(error);

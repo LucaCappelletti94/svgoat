@@ -98,8 +98,8 @@ fn moving_jar_compiles_to_keyframes_and_reports_states() {
     assert!(svg.contains("prefers-reduced-motion"));
     assert!(svg.contains("#56B4E9"), "slot resolved through the theme");
     assert!(
-        svg.contains("url(#jar-inside)"),
-        "asset ids are prefixed per instance"
+        svg.contains("url(#svgoat-s1-jar-inside)"),
+        "asset ids are prefixed per render, scene and instance"
     );
     assert!(svg.contains("<tspan font-weight=\"bold\">S1</tspan>"));
 }
@@ -492,4 +492,104 @@ fn skew_overlay_drawing_and_drawing_order_take_part_in_joins() {
         ),
         []
     );
+}
+
+/// Every element id, class token and keyframe name of a rendered SVG, plus the `url(#…)` targets it references.
+fn names_and_references(svg: &str) -> (BTreeMap<String, usize>, Vec<String>) {
+    let document = roxmltree::Document::parse(svg).unwrap();
+    let mut names = BTreeMap::new();
+    let mut references = Vec::new();
+    for node in document.descendants() {
+        if let Some(id) = node.attribute("id") {
+            *names.entry(id.to_owned()).or_default() += 1;
+        }
+        for class in node.attribute("class").unwrap_or("").split_whitespace() {
+            *names.entry(class.to_owned()).or_default() += 1;
+        }
+        for attribute in node.attributes() {
+            let mut value = attribute.value();
+            while let Some(start) = value.find("url(#") {
+                let target = &value[start + 5..];
+                let end = target.find(')').unwrap();
+                references.push(target[..end].to_owned());
+                value = &target[end..];
+            }
+        }
+        if node.has_tag_name(("http://www.w3.org/2000/svg", "style")) {
+            let css = node.text().unwrap_or("");
+            for chunk in css.split("@keyframes ").skip(1) {
+                let name = chunk.split('{').next().unwrap();
+                *names.entry(name.to_owned()).or_default() += 1;
+            }
+        }
+    }
+    (names, references)
+}
+
+#[test]
+fn renders_on_one_page_share_no_ids_classes_or_keyframes() {
+    let (registry, theme) = (registry(), theme());
+    let build = |identifier: &str| {
+        SceneBuilder::new(identifier, VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance_spec(jar([100.0, 250.0]))
+            .step(
+                "move",
+                &["jar"],
+                0.0,
+                2.0,
+                Params::new().with("to", [300.0, 250.0]),
+            )
+            .build()
+            .unwrap()
+            .output
+    };
+    let (first, second) = (build("first"), build("second"));
+    let renders = [
+        first.render(&RenderCtx::default()).into_string(),
+        first
+            .render(&RenderCtx {
+                prefix: "playlist-".into(),
+                ..RenderCtx::default()
+            })
+            .into_string(),
+        second.render(&RenderCtx::default()).into_string(),
+    ];
+    let mut seen = BTreeMap::<String, usize>::new();
+    for svg in &renders {
+        let (names, references) = names_and_references(svg);
+        assert!(names.keys().any(|name| name.contains("jar")), "{svg}");
+        for target in references {
+            assert!(names.contains_key(&target), "`{target}` dangles in {svg}");
+        }
+        for name in names.into_keys() {
+            *seen.entry(name).or_default() += 1;
+        }
+    }
+    let shared: Vec<_> = seen.iter().filter(|(_, count)| **count > 1).collect();
+    assert!(shared.is_empty(), "{shared:?}");
+}
+
+#[test]
+fn role_paints_follow_page_variables_over_theme_fallbacks() {
+    let mut registry = svgoat::Registry::empty();
+    registry.register_asset(
+        "swatch",
+        SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="role:fluid" stroke="role:ink/35" style="stroke-width:2;fill-opacity:0.5"/><circle r="2" style="fill:role:paper"/></svg>"#)
+            .unwrap(),
+    );
+    let theme = theme();
+    let svg = SceneBuilder::new("swatch", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("chip", "swatch", [50.0, 50.0])
+        .build()
+        .unwrap()
+        .output
+        .render(&RenderCtx::default())
+        .into_string();
+    for expected in [
+        r##"fill="#56B4E9""##,
+        "stroke-width:2;fill-opacity:0.5;fill:var(--svgoat-fluid, #56B4E9);stroke:color-mix(in srgb-linear, var(--svgoat-ink, #1A1A1A) 35%, var(--svgoat-paper, #FFFFFF))",
+        "fill:#FFFFFF;fill:var(--svgoat-paper, #FFFFFF)",
+    ] {
+        assert!(svg.contains(expected), "{expected} missing from {svg}");
+    }
 }

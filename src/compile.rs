@@ -1,5 +1,6 @@
 //! Turns a [`Timeline`] into an animated SVG with CSS `@keyframes`, or into a static frame.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use crate::geom::Point;
@@ -9,7 +10,6 @@ use crate::xml::{Element, Node, Svg};
 
 /// Class of caption groups, which [`RenderCtx::captions`] can drop.
 pub const CAPTION_CLASS: &str = "svgoat-caption";
-const ANIMATED_CLASS: &str = "svgoat-a";
 
 /// How many times an animated SVG plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,9 @@ pub struct RenderCtx {
     pub sample_rate: f64,
     /// `width` and `height` attributes of the root; `None` lets the page size it.
     pub size: Option<(f64, f64)>,
+    /// Start of every id, keyframe and class name, so renders inlined in one page never share a name.
+    /// [`crate::Scene::render`] appends the scene id to it.
+    pub prefix: String,
 }
 
 impl Default for RenderCtx {
@@ -43,6 +46,7 @@ impl Default for RenderCtx {
             captions: true,
             sample_rate: 30.0,
             size: None,
+            prefix: String::from("svgoat-"),
         }
     }
 }
@@ -271,6 +275,8 @@ fn content(timeline: &Timeline, options: &RenderCtx) -> Element {
 /// Animated SVG: static attributes hold the poster frame, CSS keyframes drive the motion.
 #[must_use]
 pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
+    let timeline = &*prefixed(timeline, &options.prefix);
+    let prefix = &options.prefix;
     let duration = timeline.duration;
     let poster = options.poster.unwrap_or(duration);
     let mut css = String::new();
@@ -280,8 +286,8 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     };
     let _ = write!(
         css,
-        ".{ANIMATED_CLASS}{{animation-duration:{}s;animation-iteration-count:{iterations};animation-fill-mode:both;animation-timing-function:linear;transform-origin:0 0;transform-box:view-box}}\
-         @media (prefers-reduced-motion:reduce){{.{ANIMATED_CLASS}{{animation:none!important}}}}",
+        ".{prefix}a{{animation-duration:{}s;animation-iteration-count:{iterations};animation-fill-mode:both;animation-timing-function:linear;transform-origin:0 0;transform-box:view-box}}\
+         @media (prefers-reduced-motion:reduce){{.{prefix}a{{animation:none!important}}}}",
         fmt_num(duration)
     );
     let mut counter = 0_usize;
@@ -297,17 +303,17 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         let mut names = Vec::new();
         for transform in [true, false] {
             if let Some(frames) = group_frames(track, transform, duration, options.sample_rate) {
-                let name = format!("k{counter}{}", if transform { "t" } else { "o" });
+                let name = format!("{prefix}k{counter}{}", if transform { "t" } else { "o" });
                 keyframes_css(&name, &frames, duration, transform, track.pivot, &mut css);
                 names.push(name);
             }
         }
         if !names.is_empty() {
-            let class = format!("a{counter}");
+            let class = format!("{prefix}a{counter}");
             let _ = write!(css, ".{class}{{animation-name:{}}}", names.join(","));
             let classes = match element.get("class") {
-                Some(existing) => format!("{existing} {ANIMATED_CLASS} {class}"),
-                None => format!("{ANIMATED_CLASS} {class}"),
+                Some(existing) => format!("{existing} {prefix}a {class}"),
+                None => format!("{prefix}a {class}"),
             };
             element.set("class", classes);
             counter += 1;
@@ -327,9 +333,20 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     Svg::from_root(root)
 }
 
+/// The timeline with every id, track key and internal reference starting with `prefix`.
+fn prefixed<'timeline>(timeline: &'timeline Timeline, prefix: &str) -> Cow<'timeline, Timeline> {
+    if prefix.is_empty() {
+        return Cow::Borrowed(timeline);
+    }
+    let mut renamed = timeline.clone();
+    renamed.prefix_ids(prefix);
+    Cow::Owned(renamed)
+}
+
 /// Static `<svg>` element of the frame at `time`, for nesting in storyboards and galleries.
 #[must_use]
 pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Element {
+    let timeline = &*prefixed(timeline, &options.prefix);
     let mut content = content(timeline, options);
     content.walk_mut(&mut |element| {
         if let Some(track) = element.id().and_then(|id| timeline.tracks.get(id)) {
