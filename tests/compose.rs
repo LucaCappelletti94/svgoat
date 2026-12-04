@@ -1,0 +1,495 @@
+//! End-to-end composition on a synthetic asset set.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use svgoat::diagnostic::DiagnosticCode;
+use svgoat::geom::Point;
+use svgoat::scene::DisplayStyle;
+use svgoat::state::DifferenceKind;
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::timeline::{Key, Prop};
+use svgoat::{
+    AnimError, Animation, AnimationContext, BuildError, InstanceSpec, MismatchPolicy, Overlay,
+    ParamKind, ParamSpec, ParamValue, Params, PlaceholderSpec, Rect, RenderCtx, Requirements,
+    Scene, SceneBuilder, SequenceBuilder, SvgAsset, TargetPath, TargetReq, Theme, Value, Values,
+};
+
+const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
+  <defs><clipPath id="inside"><rect x="4" y="12" width="32" height="46"/></clipPath></defs>
+  <g clip-path="url(#inside)"><g id="part-liquid"><rect x="4" y="30" width="32" height="28" fill="slot:content"/></g></g>
+  <rect x="4" y="12" width="32" height="46" fill="none" stroke="role:ink" stroke-width="2"/>
+  <g id="state-open"/><g id="state-closed"><rect x="2" y="6" width="36" height="6" fill="role:ink"/></g>
+  <circle id="anchor-pivot-liquid" cx="20" cy="58" r="1"/>
+</svg>"#;
+
+const PANEL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 12">
+  <rect width="30" height="12" fill="role:paper" stroke="role:ink"/><text x="15" y="9" font-size="8" text-anchor="middle" fill="role:ink">{value}{unit}</text>
+</svg>"#;
+
+const BAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="orange"/></svg>"#;
+
+fn theme() -> Theme {
+    let role = |hex: &str| Role {
+        color: hex.parse().unwrap(),
+        pattern: None,
+    };
+    let roles = BTreeMap::from([
+        ("ink".to_owned(), role("#1A1A1A")),
+        ("paper".to_owned(), role("#FFFFFF")),
+        ("fluid".to_owned(), role("#56B4E9")),
+    ]);
+    Theme::new(ThemeSpec {
+        min_delta_e: 10.0,
+        roles,
+    })
+    .unwrap()
+}
+
+fn registry() -> svgoat::Registry {
+    let mut registry = svgoat::Registry::standard();
+    registry.register_asset("jar", SvgAsset::parse(JAR).unwrap());
+    registry.register_asset("lcd", SvgAsset::parse(PANEL).unwrap());
+    registry.register_asset("bad", SvgAsset::parse(BAD).unwrap());
+    registry
+}
+
+const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
+
+fn jar(at: [f64; 2]) -> InstanceSpec {
+    InstanceSpec::new("jar", "jar", at).slot("content", "fluid")
+}
+
+#[test]
+fn moving_jar_compiles_to_keyframes_and_reports_states() {
+    let (registry, theme) = (registry(), theme());
+    let built = SceneBuilder::new("s1", VIEW, Duration::from_secs(4), &registry, &theme)
+        .caption("S1", "Jar moves right")
+        .instance_spec(jar([100.0, 250.0]))
+        .step(
+            "move",
+            &["jar"],
+            0.5,
+            2.5,
+            Params::new().with("to", [300.0, 250.0]),
+        )
+        .step(
+            "set-state",
+            &["jar"],
+            3.0,
+            3.5,
+            Params::new().with("to", "closed"),
+        )
+        .build()
+        .unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    let scene = built.output;
+    let entry = &scene.entry_state().instances["jar"];
+    let exit = &scene.exit_state().instances["jar"];
+    assert_eq!((entry.x, entry.state.as_deref()), (100.0, Some("open")));
+    assert_eq!((exit.x, exit.state.as_deref()), (300.0, Some("closed")));
+    assert!(
+        exit.parts.is_empty(),
+        "slosh settles by the end of the move"
+    );
+    let svg = scene.render(&RenderCtx::default()).into_string();
+    assert!(svg.contains("@keyframes"));
+    assert!(svg.contains("prefers-reduced-motion"));
+    assert!(svg.contains("#56B4E9"), "slot resolved through the theme");
+    assert!(
+        svg.contains("url(#jar-inside)"),
+        "asset ids are prefixed per instance"
+    );
+    assert!(svg.contains("<tspan font-weight=\"bold\">S1</tspan>"));
+}
+
+#[test]
+fn colours_outside_the_theme_fail() {
+    let (registry, theme) = (registry(), theme());
+    let error = SceneBuilder::new("s", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("thing", "bad", [5.0, 10.0])
+        .build();
+    assert!(matches!(error, Err(BuildError::Paint { .. })), "{error:?}");
+}
+
+#[test]
+fn unknown_names_and_missing_parts_fail() {
+    let (registry, theme) = (registry(), theme());
+    let builder = || SceneBuilder::new("s", VIEW, Duration::from_secs(1), &registry, &theme);
+    assert!(matches!(
+        builder().instance("x", "nope", [0.0, 0.0]).build(),
+        Err(BuildError::UnknownAsset { .. })
+    ));
+    let unknown_animation = builder()
+        .instance_spec(jar([50.0, 100.0]))
+        .step("wobble", &["jar"], 0.0, 1.0, Params::new())
+        .build();
+    assert!(matches!(
+        unknown_animation,
+        Err(BuildError::UnknownAnimation { .. })
+    ));
+    let missing_part = builder()
+        .instance_spec(jar([50.0, 100.0]))
+        .step(
+            "slosh",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new().with("part", "foam"),
+        )
+        .build();
+    assert!(
+        matches!(
+            missing_part,
+            Err(BuildError::MissingPart { kind: "part", .. })
+        ),
+        "{missing_part:?}"
+    );
+}
+
+#[test]
+fn warnings_for_bounds_conflicts_slots_and_placeholders() {
+    let (registry, theme) = (registry(), theme());
+    let values = Values::new().with("set.speed", Value::Number(1200.0));
+    let built = SceneBuilder::new("s", VIEW, Duration::from_secs(3), &registry, &theme)
+        .values(&values)
+        .caption("S", "{set.speed} rpm, {set.time} s")
+        .instance("plain", "jar", [200.0, 250.0])
+        .instance_spec(jar([100.0, 250.0]))
+        .step(
+            "move",
+            &["jar"],
+            0.0,
+            2.0,
+            Params::new().with("to", [395.0, 250.0]),
+        )
+        .step(
+            "move",
+            &["jar"],
+            1.0,
+            3.0,
+            Params::new().with("by", [-10.0, -10.0]),
+        )
+        .placeholder(PlaceholderSpec {
+            key: "set.temperature".into(),
+            unit: " °C".into(),
+            display: DisplayStyle::Lcd,
+            instance: None,
+            anchor: None,
+            at: Some([20.0, 40.0]),
+            scale: 1.0,
+        })
+        .build()
+        .unwrap();
+    let codes: Vec<DiagnosticCode> = built
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect();
+    for expected in [
+        DiagnosticCode::OutOfBounds,
+        DiagnosticCode::PropertyConflict,
+        DiagnosticCode::UnboundSlot,
+        DiagnosticCode::MissingPlaceholder,
+    ] {
+        assert!(
+            codes.contains(&expected),
+            "{expected:?} missing from {:#?}",
+            built.diagnostics
+        );
+    }
+    let svg = built.output.render(&RenderCtx::default()).into_string();
+    assert!(svg.contains("1200 rpm, — s"));
+    assert!(svg.contains("— °C"));
+    let caption = built.output.caption().unwrap();
+    assert_eq!(
+        caption.text, "1200 rpm, — s",
+        "players and storyboards read the filled-in caption"
+    );
+}
+
+#[test]
+fn sequences_fade_on_mismatch_or_refuse() {
+    let (registry, theme) = (registry(), theme());
+    let first = SceneBuilder::new("a", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]))
+        .step(
+            "move",
+            &["jar"],
+            0.0,
+            2.0,
+            Params::new().with("to", [200.0, 250.0]),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let joined = SceneBuilder::new("b", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([200.0, 250.0]))
+        .build()
+        .unwrap()
+        .output;
+    let jumps = SceneBuilder::new("c", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([50.0, 250.0]))
+        .build()
+        .unwrap()
+        .output;
+    let (first, joined, jumps): (Arc<dyn Scene>, Arc<dyn Scene>, Arc<dyn Scene>) =
+        (Arc::new(first), Arc::new(joined), Arc::new(jumps));
+
+    let clean = SequenceBuilder::new("ok")
+        .scene(first.clone())
+        .scene(joined.clone())
+        .deny_warnings()
+        .build()
+        .unwrap();
+    assert_eq!(clean.diagnostics, []);
+    assert_eq!(clean.output.offsets(), [0.0, 2.0]);
+
+    let faded = SequenceBuilder::new("fade")
+        .scene(joined.clone())
+        .scene(jumps.clone())
+        .build()
+        .unwrap();
+    assert_eq!(faded.diagnostics[0].code, DiagnosticCode::StateMismatch);
+    assert_eq!(faded.output.duration(), Duration::from_millis(4500));
+
+    let refused = SequenceBuilder::new("strict")
+        .scene(joined)
+        .scene(jumps)
+        .on_mismatch(MismatchPolicy::Error)
+        .build();
+    let Err(BuildError::StateMismatch { differences, .. }) = refused else {
+        panic!("expected a mismatch")
+    };
+    assert_eq!(differences[0].kind, DifferenceKind::Position);
+}
+
+#[test]
+fn declared_part_pose_continues_a_drained_scene() {
+    let (registry, theme) = (registry(), theme());
+    let drained = SceneBuilder::new("drain", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]))
+        .step("drain", &["jar"], 0.0, 2.0, Params::new().with("to", 0.4))
+        .build()
+        .unwrap()
+        .output;
+    let pose = drained.exit_state().instances["jar"].parts["liquid"];
+    let resumed = SceneBuilder::new("resume", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]).part("liquid", pose))
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(resumed.entry_state(), drained.exit_state());
+    let (drained, resumed): (Arc<dyn Scene>, Arc<dyn Scene>) =
+        (Arc::new(drained), Arc::new(resumed));
+    SequenceBuilder::new("chain")
+        .scene(drained)
+        .scene(resumed)
+        .on_mismatch(MismatchPolicy::Error)
+        .deny_warnings()
+        .build()
+        .unwrap();
+
+    let unknown = SceneBuilder::new("bad", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]).part("lid", pose))
+        .build();
+    assert!(matches!(unknown, Err(BuildError::UnknownPart { part, .. }) if part == "lid"));
+}
+
+#[test]
+fn placeholder_displays_and_indicators_take_part_in_joins() {
+    let (registry, theme) = (registry(), theme());
+    let fast = Values::new().with("set.speed", Value::Number(1200.0));
+    let slow = Values::new().with("set.speed", Value::Number(900.0));
+    let readout = |id: &str, values: &Values| -> Arc<dyn Scene> {
+        let scene = SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)
+            .values(values)
+            .instance_spec(jar([100.0, 250.0]))
+            .placeholder(PlaceholderSpec {
+                key: "set.speed".into(),
+                unit: " rpm".into(),
+                display: DisplayStyle::Lcd,
+                instance: None,
+                anchor: None,
+                at: Some([300.0, 40.0]),
+                scale: 1.0,
+            })
+            .build()
+            .unwrap()
+            .output;
+        Arc::new(scene)
+    };
+    let plain: Arc<dyn Scene> = Arc::new(
+        SceneBuilder::new("plain", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance_spec(jar([100.0, 250.0]))
+            .build()
+            .unwrap()
+            .output,
+    );
+    let chilled: Arc<dyn Scene> = Arc::new(
+        SceneBuilder::new("chilled", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance_spec(jar([100.0, 250.0]))
+            .step("cold", &["jar"], 0.0, 2.0, Params::new().with("fade", 0.0))
+            .build()
+            .unwrap()
+            .output,
+    );
+    let differences = |first: &Arc<dyn Scene>, second: &Arc<dyn Scene>| {
+        let refused = SequenceBuilder::new("strict")
+            .scene(Arc::clone(first))
+            .scene(Arc::clone(second))
+            .on_mismatch(MismatchPolicy::Error)
+            .build();
+        let Err(BuildError::StateMismatch { differences, .. }) = refused else {
+            panic!("{} → {} should not join", first.id(), second.id())
+        };
+        differences
+            .into_iter()
+            .map(|difference| (difference.instance, difference.kind))
+            .collect::<Vec<_>>()
+    };
+
+    let display = "placeholder:set.speed:1".to_owned();
+    assert_eq!(
+        differences(&readout("a", &fast), &plain),
+        [(display.clone(), DifferenceKind::Disappears)]
+    );
+    assert_eq!(
+        differences(&readout("a", &fast), &readout("b", &slow)),
+        [(display, DifferenceKind::Overlay)]
+    );
+    let appearing: Vec<_> = differences(&plain, &chilled)
+        .into_iter()
+        .map(|(name, kind)| (kind, name))
+        .collect();
+    assert_ne!(appearing, []);
+    for (index, (kind, name)) in appearing.iter().enumerate() {
+        assert_eq!(
+            (*kind, name.as_str()),
+            (
+                DifferenceKind::Appears,
+                format!("cold:jar:{}", index + 1).as_str()
+            )
+        );
+    }
+    assert!(
+        differences(&chilled, &chilled)
+            .iter()
+            .all(|(_, kind)| *kind == DifferenceKind::Overlay),
+        "drifting snowflakes end elsewhere than they start"
+    );
+    SequenceBuilder::new("held")
+        .scene(readout("a", &fast))
+        .scene(readout("b", &fast))
+        .on_mismatch(MismatchPolicy::Error)
+        .deny_warnings()
+        .build()
+        .unwrap();
+}
+
+/// Holds its target skewed by `skew` degrees, with a jar drawn on it in state `lid`.
+struct Tag;
+
+impl Animation for Tag {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("subject")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "skew",
+                ParamKind::Number,
+                Some(ParamValue::Number(0.0)),
+                "Held skew.",
+            ),
+            ParamSpec::new(
+                "lid",
+                ParamKind::Text,
+                Some("open".into()),
+                "Overlay state.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let skew = context.number("skew", 0.0);
+        let lid = context.text("lid", "open");
+        let (start, end) = (context.start(), context.end());
+        context.animate(
+            TargetPath::Root(0),
+            Prop::SkewX,
+            vec![Key::new(start, skew), Key::new(end, skew)],
+        );
+        context.overlay(
+            Overlay::asset("jar", Point::new(50.0, 0.0))
+                .on(0)
+                .in_state(lid),
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn skew_overlay_drawing_and_drawing_order_take_part_in_joins() {
+    let mut registry = registry();
+    registry.register_animation("tag", Tag);
+    let theme = theme();
+    let tagged = |id: &str, skew: f64, lid: &str| -> Arc<dyn Scene> {
+        let params = Params::new().with("skew", skew).with("lid", lid);
+        Arc::new(
+            SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)
+                .instance_spec(jar([100.0, 250.0]))
+                .step("tag", &["jar"], 0.0, 2.0, params)
+                .build()
+                .unwrap()
+                .output,
+        )
+    };
+    let stacked = |id: &str, bottom: (&str, f64), top: (&str, f64)| -> Arc<dyn Scene> {
+        let mut builder = SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme);
+        for (name, x) in [bottom, top] {
+            builder = builder.instance_spec(InstanceSpec::new(name, "jar", [x, 250.0]));
+        }
+        Arc::new(builder.build().unwrap().output)
+    };
+    let join = |first: Arc<dyn Scene>, second: Arc<dyn Scene>| match SequenceBuilder::new("strict")
+        .scene(first)
+        .scene(second)
+        .on_mismatch(MismatchPolicy::Error)
+        .deny_warnings()
+        .build()
+    {
+        Ok(_) => Vec::new(),
+        Err(BuildError::StateMismatch { differences, .. }) => differences
+            .into_iter()
+            .map(|difference| (difference.instance, difference.kind))
+            .collect(),
+        Err(other) => panic!("{other}"),
+    };
+
+    assert_eq!(join(tagged("a", 0.0, "open"), tagged("b", 0.0, "open")), []);
+    assert_eq!(
+        join(tagged("a", 0.0, "open"), tagged("b", 12.0, "open")),
+        [("jar".to_owned(), DifferenceKind::Transform)]
+    );
+    assert_eq!(
+        join(tagged("a", 0.0, "open"), tagged("b", 0.0, "closed")),
+        [("tag:jar:1".to_owned(), DifferenceKind::Overlay)]
+    );
+    assert_eq!(
+        join(
+            stacked("a", ("left", 100.0), ("right", 120.0)),
+            stacked("b", ("right", 120.0), ("left", 100.0))
+        ),
+        [("left".to_owned(), DifferenceKind::Order)]
+    );
+    assert_eq!(
+        join(
+            stacked("a", ("left", 100.0), ("right", 300.0)),
+            stacked("b", ("right", 300.0), ("left", 100.0))
+        ),
+        []
+    );
+}

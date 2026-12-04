@@ -1,0 +1,6 @@
+title = "svgoat synthetic project"
+theme = "theme.toml"
+values = "values.toml"
+assets = "assets"
+scenes = "scenes"
+playlists = "playlists.toml"

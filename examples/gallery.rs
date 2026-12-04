@@ -1,0 +1,217 @@
+//! Generates a gallery from the standard registry.
+
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use svgoat::{
+    Animation, Built, InstanceSpec, ParamKind, ParamValue, Params, Rect, Registry, Scene,
+    SceneBuilder, SequenceBuilder, StandardScene, Theme, ThemeSpec,
+    gallery::{Gallery, GalleryConfig},
+    theme::Role,
+};
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error(transparent)]
+    Build(#[from] svgoat::BuildError),
+    #[error(transparent)]
+    Theme(#[from] svgoat::theme::ThemeError),
+    #[error(transparent)]
+    Color(#[from] svgoat::color::ParseColorError),
+    #[error(transparent)]
+    Paint(#[from] svgoat::theme::PaintError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Asset(#[from] svgoat::asset::AssetError),
+}
+
+const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
+
+/// Asset shown by an animation's demonstration where the first compatible asset reads poorly.
+const DEMO_ASSETS: &[(&str, &str)] = &[
+    ("cold", "tube"),
+    ("cross-fade", "tube"),
+    ("done", "tube"),
+    ("drying", "tube"),
+    ("fade", "tube"),
+    ("hazard", "bottle"),
+    ("hot", "beaker"),
+    ("move", "tube"),
+    ("pulse", "tube"),
+    ("scan", "tube"),
+    ("set-state", "tube"),
+    ("shake", "vial"),
+    ("shaking", "vial"),
+    ("snap", "phone"),
+    ("spin", "rotor"),
+    ("spinning", "rotor"),
+    ("timer", "beaker"),
+    ("vacuum", "box"),
+];
+
+fn demo(
+    name: &str,
+    animation: &dyn Animation,
+    registry: &Registry,
+    theme: &Theme,
+) -> Result<Option<Built<StandardScene>>, Error> {
+    let specifications = animation.params();
+    let mut params = Params::new();
+    for parameter in &specifications {
+        if let Some(value) = &parameter.default {
+            params = params.with(parameter.name, value.clone());
+        } else if parameter.kind == ParamKind::Point {
+            params = params.with(
+                parameter.name,
+                if parameter.name == "by" {
+                    [70.0, -20.0]
+                } else {
+                    [290.0, 230.0]
+                },
+            );
+        }
+    }
+    let requirements = animation.requirements(&params);
+    let mut builder = SceneBuilder::new(
+        format!("demo-{name}"),
+        VIEW,
+        Duration::from_secs(3),
+        registry,
+        theme,
+    );
+    let mut targets = Vec::new();
+    let count = f64::from(u32::try_from(requirements.targets.len()).unwrap_or(u32::MAX));
+    for (index, requirement) in requirements.targets.iter().enumerate() {
+        let needs_state = specifications.iter().any(|parameter| {
+            parameter.kind == ParamKind::Text
+                && parameter.default.is_none()
+                && parameter.name == "to"
+        });
+        let compatible = |asset: &dyn svgoat::Asset| {
+            requirement
+                .parts
+                .iter()
+                .all(|part| asset.info().part(part).is_some())
+                && requirement
+                    .anchors
+                    .iter()
+                    .all(|anchor| asset.info().anchors.contains_key(anchor))
+                && (!needs_state || asset.info().states.len() > 1)
+        };
+        let preferred = DEMO_ASSETS
+            .iter()
+            .filter(|(animation, _)| index == 0 && *animation == name)
+            .find_map(|(_, asset_name)| {
+                registry
+                    .asset(asset_name)
+                    .filter(|asset| compatible(*asset))
+                    .map(|asset| (*asset_name, asset))
+            });
+        let Some((asset_name, asset)) =
+            preferred.or_else(|| registry.assets().find(|(_, asset)| compatible(*asset)))
+        else {
+            return Ok(None);
+        };
+        let identifier = format!("target-{index}");
+        let horizontal =
+            400.0 * (f64::from(u32::try_from(index).unwrap_or(u32::MAX)) + 1.0) / (count + 1.0);
+        let bounds = asset.info().view_box;
+        let scale = (110.0 / bounds.width).min(160.0 / bounds.height).min(2.0);
+        let mut instance =
+            InstanceSpec::new(&identifier, asset_name, [horizontal, 235.0]).scale(scale);
+        for slot in &asset.info().slots {
+            instance = instance.slot(slot, "fluid");
+        }
+        if needs_state && let Some(state) = asset.info().states.last() {
+            params = params.with("to", ParamValue::Text(state.clone()));
+        }
+        builder = builder.instance_spec(instance);
+        targets.push(identifier);
+    }
+    let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
+    Ok(Some(
+        builder.step(name, &target_refs, 0.3, 2.7, params).build()?,
+    ))
+}
+
+fn main() -> Result<(), Error> {
+    let output = std::env::args_os()
+        .nth(1)
+        .map_or_else(|| PathBuf::from("site"), PathBuf::from);
+    let roles = [
+        ("ink", "#1A1A1A"),
+        ("paper", "#FFFFFF"),
+        ("fluid", "#56B4E9"),
+        ("accent", "#CC79A7"),
+        ("secondary", "#009E73"),
+    ]
+    .into_iter()
+    .map(|(name, color)| {
+        Ok((
+            name.to_owned(),
+            Role {
+                color: color.parse()?,
+                pattern: None,
+            },
+        ))
+    })
+    .collect::<Result<BTreeMap<_, _>, Error>>()?;
+    let theme = Theme::new(ThemeSpec {
+        min_delta_e: 10.0,
+        roles,
+    })?;
+    let registry = Registry::standard();
+    let mut gallery = Gallery::new(GalleryConfig {
+        title: String::from("svgoat gallery"),
+        issue_url: Some(String::from(
+            "https://github.com/LucaCappelletti94/svgoat/issues/new",
+        )),
+        issue_template: Some(String::from("improvement.yml")),
+        player_url: Some(String::from("player/")),
+    });
+    for (name, asset) in registry.assets() {
+        gallery.asset(asset, name, &theme)?;
+    }
+    for (name, animation) in registry.animations() {
+        match demo(name, animation, &registry, &theme)? {
+            Some(built) => gallery.animation(name, animation, &built.output, &built.diagnostics),
+            None => eprintln!("Skipping {name}, no compatible registered asset"),
+        }
+    }
+    {
+        let mut synthetic = Registry::empty();
+        synthetic.register_asset("block", svgoat::SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect x="2" y="2" width="76" height="76" rx="8" fill="slot:body" stroke="role:ink" stroke-width="2"/></svg>"#)?);
+        let make_scene = |identifier: &str, horizontal: f64| {
+            let instance =
+                InstanceSpec::new("subject", "block", [horizontal, 220.0]).slot("body", "fluid");
+            SceneBuilder::new(identifier, VIEW, Duration::from_secs(2), &synthetic, &theme)
+                .instance_spec(instance)
+                .build()
+        };
+        let first = make_scene("first", 150.0)?;
+        let joined = make_scene("joined", 150.0)?;
+        let mismatch = make_scene("mismatch", 280.0)?;
+        for built in [&first, &joined, &mismatch] {
+            gallery.scene(&built.output, &built.diagnostics);
+        }
+        let first: Arc<dyn Scene> = Arc::new(first.output);
+        let joined: Arc<dyn Scene> = Arc::new(joined.output);
+        let mismatch: Arc<dyn Scene> = Arc::new(mismatch.output);
+        let clean = SequenceBuilder::new("clean-join")
+            .scene(Arc::clone(&first))
+            .scene(joined)
+            .build()?;
+        let faded = SequenceBuilder::new("fade-join")
+            .scene(first)
+            .scene(mismatch)
+            .build()?;
+        gallery.playlist(&clean.output, &clean.diagnostics)?;
+        gallery.playlist(&faded.output, &faded.diagnostics)?;
+    }
+    std::fs::create_dir_all(&output)?;
+    for file in gallery.build().files {
+        std::fs::write(output.join(file.path), file.contents)?;
+    }
+    Ok(())
+}

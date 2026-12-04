@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scene player</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 64rem; margin: 2rem auto; padding: 0 1rem; }
+  #stage { display: grid; border: 1px solid; min-height: 16rem; }
+  .scene { grid-area: 1 / 1; min-width: 0; }
+  button { font: inherit; padding: .5rem 1rem; margin: .25rem; }
+  [aria-current="true"] { outline: 2px solid currentColor; }
+  #warning { white-space: pre-line; border-left: .3rem solid; padding-left: 1rem; }
+  #warning:empty { display: none; }
+  #caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+<h1 id="title">Scene player</h1>
+<main>
+  <div id="stage" aria-label="Current scene"></div>
+  <p id="caption" aria-live="polite"></p>
+  <p id="warning" role="status"></p>
+  <p id="status" role="status">Loading…</p>
+  <nav aria-label="Playback">
+    <button id="back" disabled>Previous</button>
+    <button id="play" disabled>Pause</button>
+    <button id="forward" disabled>Next</button>
+  </nav>
+  <ol id="scenes" aria-label="Scenes"></ol>
+</main>
+<noscript><p>Enable JavaScript for playback, or view the storyboard below.</p><img src="storyboard.svg" alt="Scene storyboard, when provided"></noscript>
+<script type="module">
+import initialize, { Player } from './svgoat_player.js';
+
+const stage = document.querySelector('#stage');
+const caption = document.querySelector('#caption');
+const warning = document.querySelector('#warning');
+const status = document.querySelector('#status');
+const play = document.querySelector('#play');
+const back = document.querySelector('#back');
+const forward = document.querySelector('#forward');
+const list = document.querySelector('#scenes');
+const preference = matchMedia('(prefers-reduced-motion: reduce)');
+let player;
+let scenes;
+let index = -1;
+let generation = 0;
+let timer;
+let playing = !preference.matches;
+let ended = false;
+let elapsed = 0;
+let lastTime = 0;
+let fadeDuration = 0;
+let current;
+let outgoing;
+
+function animations(layer) {
+  return layer ? layer.getAnimations({ subtree: true }).concat(layer.shadowRoot.getAnimations()) : [];
+}
+
+function cancelTick() {
+  clearTimeout(timer);
+  generation += 1;
+}
+
+function updateControls() {
+  play.disabled = preference.matches;
+  play.textContent = ended ? 'Replay' : playing ? 'Pause' : 'Play';
+  back.disabled = index === 0;
+  forward.disabled = index === scenes.length - 1;
+  status.textContent = `Scene ${index + 1} of ${scenes.length} · ${preference.matches ? 'Reduced motion · manual stepping' : ended ? 'Ended' : playing ? 'Playing' : 'Paused'}`;
+  [...list.children].forEach((item, position) => item.firstChild.setAttribute('aria-current', String(position === index)));
+}
+
+function scheduleTick() {
+  const expectedIndex = index;
+  const expectedGeneration = generation;
+  timer = setTimeout(() => {
+    if (expectedIndex !== index || expectedGeneration !== generation || (!playing && !outgoing) || preference.matches) return;
+    const now = performance.now();
+    elapsed = playing ? elapsed + now - lastTime : Math.min(fadeDuration, elapsed + now - lastTime);
+    lastTime = now;
+    if (outgoing && elapsed >= fadeDuration) {
+      outgoing.remove();
+      outgoing = undefined;
+    }
+    if (playing && elapsed >= scenes[index].duration * 1000 + fadeDuration) {
+      if (index + 1 < scenes.length) show(index + 1);
+      else {
+        playing = false;
+        ended = true;
+        updateControls();
+      }
+    } else if (playing || outgoing) scheduleTick();
+  }, 50);
+}
+
+function show(nextIndex, checkJoin = true) {
+  cancelTick();
+  const differences = index >= 0 && checkJoin ? player.differences(index, nextIndex) : '';
+  warning.textContent = differences ? `Scene join differs\n${differences}` : '';
+  outgoing?.remove();
+  outgoing = current;
+  index = nextIndex;
+  elapsed = 0;
+  ended = false;
+  fadeDuration = differences && !preference.matches ? 500 : 0;
+  current = document.createElement('div');
+  current.className = 'scene';
+  current.dataset.sceneIndex = String(index);
+  const shadow = current.attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<style>svg { display: block; width: 100%; height: auto; }</style>' + scenes[index].svg;
+  stage.append(current);
+  if (outgoing && fadeDuration) {
+    animations(outgoing).forEach(animation => animation.pause());
+    outgoing.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fadeDuration, fill: 'forwards' });
+    current.animate([{ opacity: 0 }, { opacity: 1 }], { duration: fadeDuration, fill: 'forwards' });
+    shadow.getAnimations().filter(animation => animation instanceof CSSAnimation).forEach(animation => {
+      const timing = animation.effect.getTiming();
+      if (playing) animation.effect.updateTiming({ delay: timing.delay + fadeDuration });
+    });
+  } else {
+    outgoing?.remove();
+    outgoing = undefined;
+  }
+  if (!playing || preference.matches) {
+    shadow.getAnimations().filter(animation => animation instanceof CSSAnimation).forEach(animation => animation.pause());
+  }
+  const description = scenes[index].caption;
+  caption.textContent = description ? `${description.step} ${description.text}` : scenes[index].id;
+  updateControls();
+  lastTime = performance.now();
+  if ((playing || outgoing) && !preference.matches) scheduleTick();
+}
+
+play.addEventListener('click', () => {
+  if (ended) {
+    playing = true;
+    show(index, false);
+    return;
+  }
+  if (playing) elapsed += performance.now() - lastTime;
+  playing = !playing;
+  cancelTick();
+  [...animations(current), ...animations(outgoing)].forEach(animation => playing ? animation.play() : animation.pause());
+  lastTime = performance.now();
+  updateControls();
+  if (playing) scheduleTick();
+});
+back.addEventListener('click', () => { if (index > 0) show(index - 1); });
+forward.addEventListener('click', () => { if (index + 1 < scenes.length) show(index + 1); });
+preference.addEventListener('change', () => {
+  playing = false;
+  if (scenes) show(index, false);
+});
+
+try {
+  await initialize();
+  const url = new URLSearchParams(location.search).get('playlist') || 'playlist.json';
+  const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error(`Playlist request failed (${response.status}).`);
+  player = new Player(await response.text());
+  const playlist = JSON.parse(player.scenes());
+  scenes = playlist.scenes;
+  document.querySelector('#title').textContent = playlist.id;
+  scenes.forEach((scene, position) => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.textContent = scene.caption ? `${scene.caption.step} ${scene.caption.text}` : scene.id;
+    button.addEventListener('click', () => show(position));
+    item.append(button);
+    list.append(item);
+  });
+  show(0);
+} catch (error) {
+  cancelTick();
+  status.textContent = `Unable to load playlist. ${error}`;
+  play.disabled = back.disabled = forward.disabled = true;
+}
+</script>
+</html>

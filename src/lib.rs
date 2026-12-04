@@ -1,0 +1,43 @@
+#![doc = include_str!("../README.md")]
+
+pub mod animation;
+pub mod asset;
+pub mod color;
+pub mod compile;
+pub mod diagnostic;
+pub mod gallery;
+pub mod geom;
+pub mod manifest;
+pub mod params;
+pub mod playlist;
+pub mod registry;
+#[cfg(feature = "render")]
+pub mod render;
+pub mod scene;
+pub mod sequence;
+pub mod state;
+pub mod stdlib;
+pub mod storyboard;
+pub mod theme;
+pub mod time;
+pub mod timeline;
+pub mod xml;
+
+pub use animation::{
+    AnimError, Animation, AnimationContext, AnimationKind, Overlay, ParamKind, ParamSpec,
+    Requirements, TargetPath, TargetReq,
+};
+pub use asset::{Asset, AssetInfo, SvgAsset};
+pub use compile::{RenderCtx, Repeat};
+pub use diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Severity};
+pub use geom::{Point, Rect, ViewBox};
+pub use params::{Binding, ParamValue, Params, Value, Values};
+pub use registry::Registry;
+pub use scene::{
+    Caption, InstanceSpec, PlaceholderSpec, Scene, SceneBuilder, SceneSpec, StandardScene, StepSpec,
+};
+pub use sequence::{Fade, MismatchPolicy, Sequence, SequenceBuilder};
+pub use state::SceneState;
+pub use theme::{Theme, ThemeSpec};
+pub use time::{Ease, Easing, EasingFn};
+pub use xml::Svg;

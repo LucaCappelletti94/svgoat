@@ -1,0 +1,32 @@
+id = "s2-mix"
+view_box = { x = 0.0, y = 0.0, width = 480.0, height = 270.0 }
+duration = 4.0
+caption = { step = "S2", text = "Flask shaken at {oven.temperature} °C" }
+
+[[instances]]
+id = "bottle"
+asset = "bottle"
+at = [140.0, 230.0]
+state = "open"
+slots = { liquid = "fluid" }
+parts = { liquid = { scale_y = 0.0 } }
+
+[[instances]]
+id = "flask"
+asset = "flask"
+at = [300.0, 230.0]
+slots = { liquid = "fluid" }
+
+[[steps]]
+animation = "shake"
+targets = ["flask"]
+start = 0.5
+end = 2.5
+params = { contents = "liquid" }
+
+[[steps]]
+animation = "cold"
+targets = ["flask"]
+start = 0.5
+end = 3.5
+params = { intensity = { placeholder = "oven.temperature", from = [0.0, -80.0], to = [0.0, 8.0] } }

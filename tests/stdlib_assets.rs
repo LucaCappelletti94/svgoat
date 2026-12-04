@@ -1,0 +1,184 @@
+//! Standard assets compose through their public geometry contracts.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::timeline::Prop;
+use svgoat::{InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, Theme};
+
+type Contract = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+const CONTRACTS: &[Contract] = &[
+    (
+        "tube",
+        &["liquid", "powder", "solid", "cap"],
+        &["open", "capped"],
+        &["mouth", "label", "bottom", "pivot-cap", "pivot-liquid"],
+    ),
+    (
+        "vial",
+        &["liquid", "powder", "solid", "cap"],
+        &["open", "capped"],
+        &["mouth", "label", "bottom", "pivot-cap", "pivot-liquid"],
+    ),
+    (
+        "bottle",
+        &["liquid", "cap"],
+        &["open", "capped"],
+        &["mouth", "label", "pivot-cap", "pivot-liquid"],
+    ),
+    (
+        "beaker",
+        &["liquid"],
+        &[],
+        &["mouth", "label", "pivot-liquid"],
+    ),
+    ("box", &["lid"], &["open", "closed"], &["inside", "label"]),
+    ("rotor", &["rotor"], &[], &["pivot-rotor"]),
+    ("surface", &[], &[], &[]),
+    ("lcd", &[], &[], &[]),
+    ("dial", &["needle"], &[], &["pivot-needle"]),
+    ("tag", &[], &[], &[]),
+    ("qr-label", &[], &["blank", "coded"], &[]),
+    (
+        "phone",
+        &["screen"],
+        &["idle", "viewfinder"],
+        &["lens", "screen"],
+    ),
+    ("hand", &[], &["open", "pinch", "point"], &["grip"]),
+    (
+        "person",
+        &["leg-left", "leg-right", "arm-left", "arm-right"],
+        &["standing", "crouching", "walking", "carrying"],
+        &[
+            "pivot-leg-left",
+            "pivot-leg-right",
+            "pivot-arm-left",
+            "pivot-arm-right",
+        ],
+    ),
+    ("arrow", &[], &[], &[]),
+    ("loop-arrow", &[], &[], &[]),
+];
+
+fn theme() -> Theme {
+    let roles = [
+        ("ink", "#1A1A1A"),
+        ("paper", "#FFFFFF"),
+        ("sample", "#56B4E9"),
+    ]
+    .into_iter()
+    .map(|(name, colour)| {
+        (
+            name.to_owned(),
+            Role {
+                color: colour.parse().unwrap(),
+                pattern: None,
+            },
+        )
+    })
+    .collect::<BTreeMap<_, _>>();
+    Theme::new(ThemeSpec {
+        min_delta_e: 10.0,
+        roles,
+    })
+    .unwrap()
+}
+
+#[test]
+fn standard_assets_compose_in_every_state() {
+    let registry = Registry::standard();
+    let theme = theme();
+    for &(name, parts, states, anchors) in CONTRACTS {
+        let asset = registry
+            .asset(name)
+            .unwrap_or_else(|| panic!("missing asset {name}"));
+        let information = asset.info();
+        for part in parts {
+            assert!(information.part(part).is_some(), "{name} lacks part {part}");
+        }
+        for anchor in anchors.iter().copied().chain(["origin"]) {
+            assert!(
+                information.anchors.contains_key(anchor),
+                "{name} lacks anchor {anchor}"
+            );
+        }
+        for state in states {
+            assert!(information.has_state(state), "{name} lacks state {state}");
+        }
+        let variants =
+            std::iter::once(None).chain(states.iter().map(|state| Some((*state).to_owned())));
+        for state in variants {
+            let mut instance = InstanceSpec::new("subject", name, [350.0, 200.0]);
+            instance.state = state;
+            for slot in &information.slots {
+                instance = instance.slot(slot, "sample");
+            }
+            let scene = SceneBuilder::new(
+                "asset",
+                Rect::new(0.0, 0.0, 700.0, 250.0),
+                Duration::from_secs(1),
+                &registry,
+                &theme,
+            )
+            .instance_spec(instance)
+            .build()
+            .unwrap_or_else(|error| panic!("{name} cannot compose {error}"))
+            .output;
+            let rendered = scene.render(&RenderCtx::default()).into_string();
+            assert!(!rendered.contains("role:"), "{name} has unresolved roles");
+            assert!(!rendered.contains("slot:"), "{name} has unresolved slots");
+        }
+    }
+}
+
+#[test]
+fn moving_tube_sloshes_liquid_and_settles() {
+    let registry = Registry::standard();
+    let theme = theme();
+    let scene = SceneBuilder::new(
+        "move",
+        Rect::new(0.0, 0.0, 400.0, 200.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("tube", "tube", [60.0, 150.0])
+            .slot("liquid", "sample")
+            .slot("powder", "sample")
+            .slot("solid", "sample"),
+    )
+    .step(
+        "move",
+        &["tube"],
+        0.0,
+        2.0,
+        Params::new().with("to", [300.0, 150.0]),
+    )
+    .build()
+    .unwrap()
+    .output;
+    let liquid = scene
+        .timeline()
+        .tracks
+        .iter()
+        .find(|(name, _)| name.contains("part-liquid"))
+        .unwrap()
+        .1;
+    assert!(
+        liquid
+            .channels
+            .iter()
+            .any(|channel| channel.prop == Prop::SkewX && !channel.is_constant())
+    );
+    assert!(liquid.pose_at(0.4).skew_x.abs() > 1.0);
+    assert!(scene.exit_state().instances["tube"].parts.is_empty());
+}

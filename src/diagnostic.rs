@@ -1,0 +1,256 @@
+//! Build results: hard failures in [`BuildError`], everything else as [`Diagnostic`]s.
+
+use std::fmt;
+
+use serde::Serialize;
+
+use crate::state::StateDifference;
+use crate::theme::PaintError;
+
+/// How serious a diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Severity {
+    /// Likely a visible defect.
+    Warning,
+    /// Worth knowing, harmless.
+    Note,
+}
+
+/// What a diagnostic is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiagnosticCode {
+    /// Consecutive scenes do not join; a fade was inserted.
+    StateMismatch,
+    /// An instance leaves the view box.
+    OutOfBounds,
+    /// A placeholder has no value and renders as `—`.
+    MissingPlaceholder,
+    /// Two steps drive the same property of the same element at once.
+    PropertyConflict,
+    /// The scene has more elements than its limit.
+    ElementLimit,
+    /// An instance is never visible.
+    NeverVisible,
+    /// A colour slot has no role binding and falls back to a grey of ink.
+    UnboundSlot,
+    /// An animation reported something.
+    Animation,
+}
+
+/// Where a diagnostic points.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct Location {
+    /// Scene id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    /// Instance id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    /// Asset registry name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    /// Time range in seconds within the scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<(f64, f64)>,
+}
+
+/// A non-fatal finding returned next to the build output.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Diagnostic {
+    /// Category.
+    pub code: DiagnosticCode,
+    /// Seriousness.
+    pub severity: Severity,
+    /// Human-readable description.
+    pub message: String,
+    /// Where it applies.
+    pub location: Location,
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let severity = match self.severity {
+            Severity::Warning => "warning",
+            Severity::Note => "note",
+        };
+        write!(formatter, "{severity}[{:?}]", self.code)?;
+        let location = &self.location;
+        for part in [&location.scene, &location.instance, &location.asset]
+            .into_iter()
+            .flatten()
+        {
+            write!(formatter, " {part}")?;
+        }
+        if let Some((from, to)) = location.time {
+            write!(formatter, " @{from:.2}–{to:.2}s")?;
+        }
+        write!(formatter, ": {}", self.message)
+    }
+}
+
+/// A successful build and its diagnostics.
+#[derive(Debug, Clone)]
+pub struct Built<T> {
+    /// The built value.
+    pub output: T,
+    /// Warnings and notes, never fatal.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl<T> Built<T> {
+    /// Diagnostics of one severity.
+    pub fn with_severity(&self, severity: Severity) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics
+            .iter()
+            .filter(move |diagnostic| diagnostic.severity == severity)
+    }
+}
+
+/// A build that cannot produce output.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum BuildError {
+    /// No asset is registered under the name.
+    #[error("scene `{scene}`: unknown asset `{name}`")]
+    UnknownAsset {
+        /// Scene id.
+        scene: String,
+        /// Requested name.
+        name: String,
+    },
+    /// No animation is registered under the name.
+    #[error("scene `{scene}`: unknown animation `{name}`")]
+    UnknownAnimation {
+        /// Scene id.
+        scene: String,
+        /// Requested name.
+        name: String,
+    },
+    /// A step names an instance the scene lacks.
+    #[error("scene `{scene}`: step {step} targets unknown instance `{name}`")]
+    UnknownInstance {
+        /// Scene id.
+        scene: String,
+        /// Step index.
+        step: usize,
+        /// Requested instance.
+        name: String,
+    },
+    /// An instance or step names a state its asset lacks.
+    #[error("scene `{scene}`: asset of `{instance}` has no state `{state}`")]
+    UnknownState {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Requested state.
+        state: String,
+    },
+    /// An instance poses a part its asset lacks.
+    #[error("scene `{scene}`: asset of `{instance}` has no part `{part}`")]
+    UnknownPart {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Requested part.
+        part: String,
+    },
+    /// Two instances share an id, or an id is not a lowercase identifier.
+    #[error("scene `{scene}`: instance id `{id}` is duplicated or not [a-z][a-z0-9-]*")]
+    InvalidInstanceId {
+        /// Scene id.
+        scene: String,
+        /// Offending id.
+        id: String,
+    },
+    /// An animation needs a part or anchor the target lacks.
+    #[error("scene `{scene}`: `{animation}` needs {kind} `{name}` on `{instance}`")]
+    MissingPart {
+        /// Scene id.
+        scene: String,
+        /// Animation name.
+        animation: String,
+        /// Instance id.
+        instance: String,
+        /// `part` or `anchor`.
+        kind: &'static str,
+        /// Missing name.
+        name: String,
+    },
+    /// A step passes the wrong number of targets.
+    #[error("scene `{scene}`: `{animation}` got {got} target(s), expects {expected}")]
+    TargetCount {
+        /// Scene id.
+        scene: String,
+        /// Animation name.
+        animation: String,
+        /// Number passed.
+        got: usize,
+        /// Accepted count, as text.
+        expected: String,
+    },
+    /// A step lies outside the scene or ends before it starts.
+    #[error(
+        "scene `{scene}`: step {step} span {start}–{end}s is outside 0–{duration}s or reversed"
+    )]
+    InvalidSpan {
+        /// Scene id.
+        scene: String,
+        /// Step index.
+        step: usize,
+        /// Start in seconds.
+        start: f64,
+        /// End in seconds.
+        end: f64,
+        /// Scene length in seconds.
+        duration: f64,
+    },
+    /// A colour is outside the theme.
+    #[error("scene `{scene}`, `{instance}`: {error}")]
+    Paint {
+        /// Scene id.
+        scene: String,
+        /// Instance, overlay or caption.
+        instance: String,
+        /// The colour problem.
+        error: PaintError,
+    },
+    /// An animation rejected its input.
+    #[error("scene `{scene}`: `{animation}` in step {step}: {message}")]
+    Animation {
+        /// Scene id.
+        scene: String,
+        /// Step index.
+        step: usize,
+        /// Animation name.
+        animation: String,
+        /// Its message.
+        message: String,
+    },
+    /// Consecutive scenes differ and the policy forbids fading.
+    #[error("`{from}` → `{to}`: exit and entry states differ ({} difference(s))", differences.len())]
+    StateMismatch {
+        /// Earlier scene.
+        from: String,
+        /// Later scene.
+        to: String,
+        /// What differs.
+        differences: Vec<StateDifference>,
+    },
+    /// Scenes of a sequence use different view boxes.
+    #[error("`{scene}` uses a different viewBox than `{first}`")]
+    ViewBoxMismatch {
+        /// First scene.
+        first: String,
+        /// Offending scene.
+        scene: String,
+    },
+    /// A sequence with no scenes.
+    #[error("sequence `{0}` has no scenes")]
+    EmptySequence(String),
+    /// Warnings were promoted to errors.
+    #[error("{} warning(s) denied, first: {}", .0.len(), .0[0])]
+    DeniedWarnings(Vec<Diagnostic>),
+}
