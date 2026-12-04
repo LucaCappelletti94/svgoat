@@ -10,7 +10,7 @@ use crate::animation::{
     Target, TargetPath,
 };
 use crate::asset::{Asset, paint_attributes};
-use crate::compile::{self, RenderCtx};
+use crate::compile::{self, RenderCtx, Repeat};
 use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location, Severity};
 use crate::geom::{Point, Rect, ViewBox};
 use crate::params::{Params, Value, Values, substitute};
@@ -49,6 +49,10 @@ pub trait Scene: Send + Sync {
     fn steps(&self) -> &[StepSpec] {
         &[]
     }
+    /// Pause and fade between iterations of an infinite repeat, `None` when the loop is seamless.
+    fn seam(&self) -> Option<Seam> {
+        None
+    }
     /// Animated SVG whose names start with the options' prefix and this scene's id.
     fn render(&self, options: &RenderCtx) -> Svg {
         let identifier = self.id();
@@ -71,12 +75,60 @@ pub trait Scene: Send + Sync {
             }
         }
         prefix.push_str("--");
-        let options = RenderCtx {
+        let mut options = RenderCtx {
             prefix,
             ..options.clone()
         };
-        compile::animated(self.timeline(), &options)
+        match self.seam() {
+            Some(seam) if options.repeat == Repeat::Infinite => {
+                let poster = options.poster.unwrap_or(self.timeline().duration);
+                options.poster = Some(seam.fade.as_secs_f64() + poster);
+                compile::animated(&seamed(self.timeline(), seam), &options)
+            }
+            _ => compile::animated(self.timeline(), &options),
+        }
     }
+}
+
+/// Id of the group an infinite repeat fades; `--` keeps it apart from every instance id.
+const SEAM_ID: &str = "scene--seam";
+
+/// One iteration of an infinite repeat: fade in on the first frame, the scene, a hold on its last
+/// frame, fade out.
+fn seamed(timeline: &Timeline, seam: Seam) -> Timeline {
+    let fade = seam.fade.as_secs_f64();
+    let end = fade + timeline.duration + seam.hold.as_secs_f64();
+    let mut looped = timeline.clone();
+    looped.shift(fade);
+    looped.duration = end + fade;
+    let mut group = Element::new("g").with("id", SEAM_ID);
+    group.children = std::mem::take(&mut looped.root.children);
+    looped.root.push(group);
+    if fade > 0.0 {
+        let mut track = Track::new(Point::default());
+        track.channels.push(Channel::new(
+            Prop::Opacity,
+            vec![
+                Key::new(0.0, 0.0),
+                Key::new(fade, 1.0),
+                Key::new(end, 1.0),
+                Key::new(end + fade, 0.0),
+            ],
+        ));
+        looped.tracks.insert(SEAM_ID.to_owned(), track);
+    }
+    looped
+}
+
+/// What an infinitely repeated scene inserts between its last frame and its first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seam {
+    /// Time the last frame stays on screen.
+    #[serde(with = "crate::time::seconds")]
+    pub hold: Duration,
+    /// Length of the fade out after the hold and of the fade in that starts the next iteration.
+    #[serde(with = "crate::time::seconds")]
+    pub fade: Duration,
 }
 
 /// Step id and one-line description, drawn bottom-left.
@@ -257,6 +309,10 @@ pub struct SceneSpec {
     /// Element count above which the build warns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_limit: Option<usize>,
+    /// Pause and fade between iterations of an infinite repeat, skipped when the scene ends where it
+    /// starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seam: Option<Seam>,
 }
 
 /// Element limit when a scene sets none.
@@ -290,6 +346,7 @@ impl<'a> SceneBuilder<'a> {
                 steps: Vec::new(),
                 placeholders: Vec::new(),
                 element_limit: None,
+                seam: None,
             },
             registry,
             theme,
@@ -371,6 +428,14 @@ impl<'a> SceneBuilder<'a> {
         self
     }
 
+    /// Holds the last frame for `hold` and fades through `fade` between iterations of an infinite
+    /// repeat.
+    #[must_use]
+    pub fn seam(mut self, hold: Duration, fade: Duration) -> Self {
+        self.spec.seam = Some(Seam { hold, fade });
+        self
+    }
+
     /// Composes and checks the scene.
     ///
     /// # Errors
@@ -435,6 +500,10 @@ impl Scene for StandardScene {
 
     fn steps(&self) -> &[StepSpec] {
         &self.spec.steps
+    }
+
+    fn seam(&self) -> Option<Seam> {
+        self.spec.seam.filter(|_| self.entry != self.exit)
     }
 }
 
