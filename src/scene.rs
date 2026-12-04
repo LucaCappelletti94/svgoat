@@ -16,7 +16,7 @@ use crate::geom::{Affine, Point, Rect, ViewBox};
 use crate::params::{Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{InstanceState, OverlayState, PartState, SceneState};
-use crate::theme::{Paint, PaintError, Theme};
+use crate::theme::{INK, Paint, PaintError, Theme};
 use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
 use crate::xml::{Element, Node, Svg};
@@ -167,6 +167,12 @@ pub struct InstanceSpec {
     /// Parent instance and anchor it rides on, drawn over the parent and following every motion of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<Attach>,
+    /// Role its `ink` paints and tints take, the binding where it rides when attached and unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Part → role its `ink` takes, the innermost binding winning in nested parts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub part_roles: BTreeMap<String, String>,
 }
 
 /// Where an instance is attached.
@@ -200,6 +206,8 @@ impl InstanceSpec {
             parts: BTreeMap::new(),
             pose: PartState::default(),
             attach: None,
+            role: None,
+            part_roles: BTreeMap::new(),
         }
     }
 
@@ -245,6 +253,20 @@ impl InstanceSpec {
             to: to.into(),
             anchor: anchor.into(),
         });
+        self
+    }
+
+    /// Turns its `ink` into `role`, tints following.
+    #[must_use]
+    pub fn role(mut self, role: impl Into<String>) -> Self {
+        self.role = Some(role.into());
+        self
+    }
+
+    /// Turns the `ink` of `part` into `role`, tints following.
+    #[must_use]
+    pub fn part_role(mut self, part: impl Into<String>, role: impl Into<String>) -> Self {
+        self.part_roles.insert(part.into(), role.into());
         self
     }
 }
@@ -806,6 +828,93 @@ fn overlay_id(index: usize) -> String {
     format!("ov{index}")
 }
 
+/// Paints an element passes to its children.
+const INHERITED_PAINTS: [&str; 3] = ["fill", "stroke", "color"];
+
+/// Tint suffix of an `ink` paint, empty when untinted, absent for any other paint.
+fn ink_tint(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("currentcolor") {
+        return Some("");
+    }
+    let tint = value.strip_prefix("role:")?.strip_prefix(INK)?;
+    (tint.is_empty() || tint.starts_with('/')).then_some(tint)
+}
+
+/// Paint `property` set on `element`, its `style` declaration winning over its attribute.
+fn declared<'e>(element: &'e Element, property: &str) -> Option<&'e str> {
+    element
+        .get("style")
+        .and_then(|style| {
+            style
+                .split(';')
+                .filter_map(|declaration| declaration.split_once(':'))
+                .rfind(|(name, _)| name.trim() == property)
+                .map(|(_, value)| value.trim())
+        })
+        .or_else(|| element.get(property))
+}
+
+/// Turns the `ink` paints of `element` into `role`, a bound part's role replacing it inside that
+/// part. Where a binding starts, the `ink` paints the element inherits, given as tints in
+/// `inherited`, are set on it.
+fn rebind(
+    element: &mut Element,
+    role: Option<&str>,
+    part_roles: &BTreeMap<String, String>,
+    inherited: &[Option<String>; 3],
+) {
+    let outer = role;
+    let role = element
+        .id()
+        .and_then(|id| id.strip_prefix("part-"))
+        .and_then(|name| part_roles.get(name))
+        .map(String::as_str)
+        .or(role);
+    let mut inks = inherited.clone();
+    for (ink, property) in inks.iter_mut().zip(INHERITED_PAINTS) {
+        if let Some(value) = declared(element, property) {
+            *ink = ink_tint(value).map(str::to_owned);
+        } else if let (Some(role), Some(tint)) = (role.filter(|_| role != outer), ink.as_deref()) {
+            element.set(property, format!("role:{role}{tint}"));
+        }
+    }
+    if let Some(role) = role {
+        for (key, value) in &mut element.attrs {
+            let rebound = if key == "style" {
+                Some(rebound_style(value, role))
+            } else if paint_attributes().contains(&key.as_str()) {
+                ink_tint(value).map(|tint| format!("role:{role}{tint}"))
+            } else {
+                None
+            };
+            if let Some(rebound) = rebound {
+                *value = rebound;
+            }
+        }
+    }
+    for child in element.elements_mut() {
+        rebind(child, role, part_roles, &inks);
+    }
+}
+
+/// `style` with its `ink` paint declarations turned into `role`.
+fn rebound_style(style: &str, role: &str) -> String {
+    style
+        .split(';')
+        .map(|declaration| match declaration.split_once(':') {
+            Some((property, value)) if paint_attributes().contains(&property.trim()) => {
+                match ink_tint(value) {
+                    Some(tint) => format!("{}:role:{role}{tint}", property.trim()),
+                    None => declaration.to_owned(),
+                }
+            }
+            _ => declaration.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 /// A `style` attribute whose paint declarations hold the literal colour and then the page-variable one.
 fn themed_style(
     theme: &Theme,
@@ -939,6 +1048,7 @@ impl<'a> Compositor<'a> {
                         .map(|channel| (Slot::Part(instances.len(), part.clone()), channel)),
                 );
             }
+            Self::check_roles(&scene, instance, asset, theme)?;
             instances.push(Placed {
                 spec: instance.clone(),
                 asset,
@@ -1020,6 +1130,61 @@ impl<'a> Compositor<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Fails when `instance` binds a part its asset lacks or a role the theme lacks.
+    fn check_roles(
+        scene: &str,
+        instance: &InstanceSpec,
+        asset: &dyn Asset,
+        theme: &Theme,
+    ) -> Result<(), BuildError> {
+        if let Some(part) = instance
+            .part_roles
+            .keys()
+            .find(|part| asset.info().part(part).is_none())
+        {
+            return Err(BuildError::UnknownPart {
+                scene: scene.to_owned(),
+                instance: instance.id.clone(),
+                part: part.clone(),
+            });
+        }
+        match instance
+            .role
+            .iter()
+            .chain(instance.part_roles.values())
+            .find(|role| theme.role(role).is_none())
+        {
+            Some(role) => Err(BuildError::Paint {
+                scene: scene.to_owned(),
+                instance: instance.id.clone(),
+                error: PaintError::UnknownRole(role.clone()),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Role instance `index`'s ink takes, its own binding or else the one where it rides.
+    fn bound_role(&self, index: usize) -> Option<&str> {
+        let placed = &self.instances[index];
+        if let Some(role) = &placed.spec.role {
+            return Some(role);
+        }
+        let mount = placed.mount.as_ref()?;
+        let parent = &self.instances[mount.parent];
+        let mut part = mount.part.as_deref();
+        while let Some(name) = part {
+            if let Some(role) = parent.spec.part_roles.get(name) {
+                return Some(role);
+            }
+            part = parent
+                .asset
+                .info()
+                .part(name)
+                .and_then(|part| part.within.as_deref());
+        }
+        self.bound_role(mount.parent)
     }
 
     fn location(&self, instance: Option<&str>, time: Option<(f64, f64)>) -> Location {
@@ -1777,7 +1942,14 @@ impl<'a> Compositor<'a> {
                         .and_then(|mount| mount.part.clone())
                 }))
                 .collect();
-            let mut drawing = Self::import(asset.render(), &format!("{id}-"), &animated_parts);
+            let mut raw = asset.render();
+            rebind(
+                &mut raw,
+                self.bound_role(index),
+                &self.instances[index].spec.part_roles,
+                &Default::default(),
+            );
+            let mut drawing = Self::import(raw, &format!("{id}-"), &animated_parts);
             self.finish_drawing(&mut drawing, &id, &slots)?;
             let affine = placement.affine().matrix();
             let mut placed = Element::new("g").with(
@@ -2077,6 +2249,8 @@ impl<'a> Compositor<'a> {
                     bounds: frame.affine.apply_rect(&info.view_box),
                     state,
                     slots: instance.slots.clone(),
+                    role: self.bound_role(index).map(str::to_owned),
+                    part_roles: instance.part_roles.clone(),
                     parts,
                 },
             );

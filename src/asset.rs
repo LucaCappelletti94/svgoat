@@ -21,6 +21,8 @@ pub struct Part {
     pub axis: f64,
     /// Anchors drawn inside this part and no part nested in it, so they move with it.
     pub anchors: Vec<String>,
+    /// Innermost part this part is drawn inside, absent at the asset's top level.
+    pub within: Option<String>,
 }
 
 /// What an asset offers to scenes and animations.
@@ -239,6 +241,7 @@ impl SvgAsset {
         collect_groups(
             &root,
             Affine::default(),
+            None,
             &anchors,
             &mut parts,
             &mut states,
@@ -394,12 +397,14 @@ fn extract_anchors(
 fn collect_groups(
     element: &Element,
     transform: Affine,
+    within: Option<&str>,
     anchors: &BTreeMap<String, Point>,
     parts: &mut Vec<Part>,
     states: &mut Vec<String>,
     seen: &mut BTreeSet<(&'static str, String)>,
 ) -> Result<(), AssetError> {
     for child in element.elements() {
+        let mut child_within = within;
         let child_transform = transform.then(&local_transform(child));
         if let Some(id) = child.id() {
             if let Some(name) = id.strip_prefix("part-") {
@@ -427,7 +432,9 @@ fn collect_groups(
                     pivot,
                     axis,
                     anchors: Vec::new(),
+                    within: within.map(str::to_owned),
                 });
+                child_within = Some(name);
             } else if let Some(name) = id.strip_prefix("state-") {
                 if !seen.insert(("state", name.to_owned())) {
                     return Err(AssetError::Duplicate {
@@ -438,7 +445,15 @@ fn collect_groups(
                 states.push(name.to_owned());
             }
         }
-        collect_groups(child, child_transform, anchors, parts, states, seen)?;
+        collect_groups(
+            child,
+            child_transform,
+            child_within,
+            anchors,
+            parts,
+            states,
+            seen,
+        )?;
     }
     Ok(())
 }

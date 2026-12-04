@@ -103,6 +103,12 @@ pub struct InstanceState {
     /// Colour slot bindings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slots: BTreeMap<String, String>,
+    /// Role its `ink` takes, bound on it or where it rides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Part → role its `ink` takes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub part_roles: BTreeMap<String, String>,
     /// Parts posed away from the drawing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<String, PartState>,
@@ -212,6 +218,8 @@ pub enum DifferenceKind {
     Parent,
     /// Slot bindings.
     Slots,
+    /// Role bindings.
+    Roles,
     /// A part's pose.
     Part,
     /// An overlay's drawing, parent, placement, opacity or text.
@@ -244,6 +252,42 @@ fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
         && close(before.skew_x, after.skew_x, 0.5)
         && close(before.opacity, after.opacity, 0.02)
         && close(before.draw, after.draw, 0.02)
+}
+
+/// State group, parent, slot and role bindings that differ, with before and after as text.
+fn binding_differences(
+    before: &InstanceState,
+    after: &InstanceState,
+) -> Vec<(DifferenceKind, String)> {
+    let mut differences = Vec::new();
+    if before.state != after.state {
+        differences.push((
+            DifferenceKind::State,
+            format!("{:?} → {:?}", before.state, after.state),
+        ));
+    }
+    if before.parent != after.parent {
+        differences.push((
+            DifferenceKind::Parent,
+            format!("{:?} → {:?}", before.parent, after.parent),
+        ));
+    }
+    if before.slots != after.slots {
+        differences.push((
+            DifferenceKind::Slots,
+            format!("{:?} → {:?}", before.slots, after.slots),
+        ));
+    }
+    if before.role != after.role || before.part_roles != after.part_roles {
+        differences.push((
+            DifferenceKind::Roles,
+            format!(
+                "{:?} {:?} → {:?} {:?}",
+                before.role, before.part_roles, after.role, after.part_roles
+            ),
+        ));
+    }
+    differences
 }
 
 /// Scale, rotation and skew, as text.
@@ -311,26 +355,8 @@ impl SceneState {
                     format!("{:.2} → {:.2}", before.opacity, after.opacity),
                 );
             }
-            if before.state != after.state {
-                push(
-                    id,
-                    DifferenceKind::State,
-                    format!("{:?} → {:?}", before.state, after.state),
-                );
-            }
-            if before.parent != after.parent {
-                push(
-                    id,
-                    DifferenceKind::Parent,
-                    format!("{:?} → {:?}", before.parent, after.parent),
-                );
-            }
-            if before.slots != after.slots {
-                push(
-                    id,
-                    DifferenceKind::Slots,
-                    format!("{:?} → {:?}", before.slots, after.slots),
-                );
+            for (kind, detail) in binding_differences(before, after) {
+                push(id, kind, detail);
             }
             let neutral = PartState::from(Pose::default());
             for name in before.parts.keys().chain(after.parts.keys()) {
@@ -476,6 +502,8 @@ mod tests {
             bounds: crate::geom::Rect::default(),
             state: Some(state.into()),
             slots: BTreeMap::new(),
+            role: None,
+            part_roles: BTreeMap::new(),
             parts: BTreeMap::new(),
         }
     }
