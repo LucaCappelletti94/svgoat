@@ -229,6 +229,18 @@ pub enum OverlaySource {
     Drawing(Element),
 }
 
+/// Which renderings draw an overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Showing {
+    /// The animation and the static poster frame.
+    #[default]
+    Both,
+    /// The animation only, hidden in the static poster frame.
+    Animation,
+    /// The static poster frame only, while its step covers the poster time.
+    Poster,
+}
+
 /// A drawing an animation adds next to or on its targets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Overlay {
@@ -246,6 +258,8 @@ pub struct Overlay {
     pub pivot: Option<Point>,
     /// Draw under the parent's drawing instead of over it.
     pub behind: bool,
+    /// Renderings that draw it.
+    pub showing: Showing,
 }
 
 impl Overlay {
@@ -276,6 +290,7 @@ impl Overlay {
             slots: BTreeMap::new(),
             pivot: None,
             behind: false,
+            showing: Showing::Both,
         }
     }
 
@@ -320,6 +335,13 @@ impl Overlay {
     #[must_use]
     pub fn behind(mut self) -> Self {
         self.behind = true;
+        self
+    }
+
+    /// Sets the renderings that draw it.
+    #[must_use]
+    pub fn showing(mut self, showing: Showing) -> Self {
+        self.showing = showing;
         self
     }
 }

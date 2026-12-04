@@ -252,6 +252,9 @@ pub struct Track {
     pub axis: f64,
     /// Driving channels.
     pub channels: Vec<Channel>,
+    /// Opacity channels the static poster frame composes in place of those in `channels`, empty when
+    /// the poster is the animation's frame at the poster time.
+    pub poster: Vec<Channel>,
 }
 
 impl Track {
@@ -262,7 +265,18 @@ impl Track {
             pivot,
             axis: 0.0,
             channels: Vec::new(),
+            poster: Vec::new(),
         }
+    }
+
+    /// Opacity of the static poster frame shown at `time`, `None` when it is the animated one.
+    #[must_use]
+    pub fn poster_opacity(&self, time: f64) -> Option<f64> {
+        (!self.poster.is_empty()).then(|| {
+            self.poster
+                .iter()
+                .fold(1.0, |opacity, channel| opacity * channel.value_at(time))
+        })
     }
 
     /// Composed pose at `time`.
@@ -323,7 +337,7 @@ impl Timeline {
     /// Delays every channel by `offset` seconds.
     pub fn shift(&mut self, offset: f64) {
         for track in self.tracks.values_mut() {
-            for channel in &mut track.channels {
+            for channel in track.channels.iter_mut().chain(&mut track.poster) {
                 channel.shift(offset);
             }
         }

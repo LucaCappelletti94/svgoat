@@ -537,6 +537,7 @@ fn timeline() -> Timeline {
             Channel::new(Prop::Opacity, vec![Key::new(0.0, 0.0), Key::new(2.0, 1.0)]),
             Channel::constant(Prop::SkewX, 15.0),
         ],
+        poster: Vec::new(),
     };
     Timeline {
         view_box: Rect::new(10.0, 20.0, 100.0, 50.0),
@@ -969,6 +970,7 @@ fn empty_channels_preserve_neutral_composition() {
             Channel::constant(Prop::Opacity, 0.4),
             Channel::new(Prop::Opacity, vec![]),
         ],
+        poster: Vec::new(),
     };
     let pose = track.pose_at(1.0);
     assert!((pose.translate_x - 7.0).abs() < f64::EPSILON);

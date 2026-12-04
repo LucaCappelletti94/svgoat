@@ -26,7 +26,7 @@ pub mod xml;
 
 pub use animation::{
     AnimError, Animation, AnimationContext, AnimationKind, Overlay, ParamKind, ParamSpec,
-    Requirements, TargetPath, TargetReq,
+    Requirements, Showing, TargetPath, TargetReq,
 };
 pub use asset::{Asset, AssetInfo, SvgAsset};
 pub use compile::{RenderCtx, Repeat};
