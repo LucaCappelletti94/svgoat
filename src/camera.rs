@@ -1,0 +1,299 @@
+//! The camera: the framing of a scene, sampled into the track of a group around its content.
+
+use serde::{Deserialize, Serialize};
+
+use crate::geom::{Point, ViewBox};
+use crate::state::CameraState;
+use crate::time::Easing;
+use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
+
+/// Id of the group the camera moves, which no instance, part or overlay can take.
+pub const CAMERA_ID: &str = "camera--frame";
+
+/// Id of the clip path cutting the content at the frame.
+pub(crate) const CLIP_ID: &str = "camera--clip";
+
+/// Camera samples per second of a move.
+const RATE: f64 = 30.0;
+
+/// Samples per curve segment when measuring its length.
+const SEGMENT_SAMPLES: u32 = 64;
+
+/// A scene's entry framing, `target`'s `anchor-focus`, or else its box centre, at `zoom`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraSpec {
+    /// Instance framed.
+    pub target: String,
+    /// Magnification, 1 showing the whole view box.
+    pub zoom: f64,
+}
+
+/// The framing that shows the whole of `view`.
+#[must_use]
+pub(crate) fn whole(view: ViewBox) -> CameraState {
+    let centre = view.center();
+    CameraState {
+        x: centre.x,
+        y: centre.y,
+        zoom: 1.0,
+    }
+}
+
+/// `camera`, or `None` when it shows the whole of `view`.
+pub(crate) fn framed(camera: CameraState, view: ViewBox) -> Option<CameraState> {
+    let whole = whole(view);
+    let same = (camera.x - whole.x).abs() < 1e-9
+        && (camera.y - whole.y).abs() < 1e-9
+        && (camera.zoom - 1.0).abs() < 1e-9;
+    (!same).then_some(camera)
+}
+
+/// Framings at sample times, linear between samples and held outside them.
+#[derive(Debug, Clone)]
+pub(crate) struct Shots {
+    samples: Vec<(f64, CameraState)>,
+}
+
+impl Shots {
+    /// A camera holding `start`.
+    pub(crate) fn new(start: CameraState) -> Self {
+        Self {
+            samples: vec![(0.0, start)],
+        }
+    }
+
+    /// Time the last sample is at.
+    pub(crate) fn last(&self) -> f64 {
+        self.samples.last().map_or(0.0, |(time, _)| *time)
+    }
+
+    /// Framing the camera opens on.
+    pub(crate) fn opening(&self) -> CameraState {
+        self.samples[0].1
+    }
+
+    /// Framing the camera holds after its last move.
+    pub(crate) fn closing(&self) -> CameraState {
+        self.samples[self.samples.len() - 1].1
+    }
+
+    /// Samples from `start` to `end`, the framing `shot` gives each eased progress, after holding
+    /// the framing reached so far until `start`.
+    pub(crate) fn record(
+        &mut self,
+        start: f64,
+        end: f64,
+        easing: &Easing,
+        shot: &mut dyn FnMut(f64, f64) -> CameraState,
+    ) {
+        if start > self.last() + 1e-9 {
+            let held = self.closing();
+            self.samples.push((start, held));
+        }
+        let steps = ((end - start) * RATE).ceil().clamp(1.0, 10_000.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 1..=10000"
+        )]
+        let count = steps as u32;
+        for index in 1..=count {
+            let fraction = f64::from(index) / f64::from(count);
+            let time = start + (end - start) * fraction;
+            self.samples
+                .push((time, shot(time, easing.apply(fraction))));
+        }
+    }
+
+    /// Track of the camera group in `view`.
+    pub(crate) fn track(&self, view: ViewBox) -> Track {
+        let mut track = Track::new(view.center());
+        for prop in PROPS {
+            let keys = self
+                .samples
+                .iter()
+                .map(|(time, camera)| Key::new(*time, value(prop, *camera, view)))
+                .collect();
+            let mut channel = Channel::new(prop, keys);
+            if channel.is_constant() {
+                channel.keys.truncate(1);
+            }
+            track.channels.push(channel);
+        }
+        track
+    }
+}
+
+/// Props of the camera track.
+const PROPS: [Prop; 5] = [
+    Prop::TranslateX,
+    Prop::TranslateY,
+    Prop::ScaleX,
+    Prop::ScaleY,
+    Prop::Stroke,
+];
+
+/// Value of `prop` that puts the centre of `camera` at the centre of `view` at its zoom.
+fn value(prop: Prop, camera: CameraState, view: ViewBox) -> f64 {
+    let centre = view.center();
+    match prop {
+        Prop::TranslateX => camera.zoom * (centre.x - camera.x),
+        Prop::TranslateY => camera.zoom * (centre.y - camera.y),
+        Prop::Stroke => 1.0 / camera.zoom,
+        _ => camera.zoom,
+    }
+}
+
+/// Appends to camera `track` a move from `from` to `to` over `duration` seconds from `start`.
+pub(crate) fn extend(
+    track: &mut Track,
+    view: ViewBox,
+    (from, to): (CameraState, CameraState),
+    start: f64,
+    duration: f64,
+) {
+    let mut shots = Shots::new(from);
+    shots.samples[0].0 = start;
+    shots.record(
+        start,
+        start + duration,
+        &Easing::SMOOTH,
+        &mut |_, progress| between(from, to, progress),
+    );
+    for channel in &mut track.channels {
+        channel.keys.extend(
+            shots
+                .samples
+                .iter()
+                .map(|(time, camera)| Key::new(*time, value(channel.prop, *camera, view))),
+        );
+    }
+}
+
+/// The framing `progress` of the way from `from` to `to`.
+fn between(from: CameraState, to: CameraState, progress: f64) -> CameraState {
+    CameraState {
+        x: from.x + (to.x - from.x) * progress,
+        y: from.y + (to.y - from.y) * progress,
+        zoom: from.zoom + (to.zoom - from.zoom) * progress,
+    }
+}
+
+/// `timeline`'s first frame held still while the camera moves from `from` to its framing there,
+/// over `duration` seconds.
+pub(crate) fn clip(timeline: &Timeline, from: CameraState, duration: f64) -> Timeline {
+    let mut clip = timeline.clone();
+    clip.duration = duration;
+    for (id, track) in &mut clip.tracks {
+        if id == CAMERA_ID {
+            let to = framing(track, timeline.view_box, 0.0);
+            *track = Track::new(timeline.view_box.center());
+            for prop in PROPS {
+                track.channels.push(Channel::constant(
+                    prop,
+                    value(prop, from, timeline.view_box),
+                ));
+            }
+            extend(track, timeline.view_box, (from, to), 0.0, duration);
+        } else {
+            let pose = track.pose_at(0.0);
+            track.poster.clear();
+            track.channels = still(&pose).collect();
+        }
+    }
+    clip
+}
+
+/// Constant channels holding `pose`.
+fn still(pose: &Pose) -> impl Iterator<Item = Channel> {
+    [
+        (Prop::TranslateX, pose.translate_x),
+        (Prop::TranslateY, pose.translate_y),
+        (Prop::Rotate, pose.rotate),
+        (Prop::ScaleX, pose.scale_x),
+        (Prop::ScaleY, pose.scale_y),
+        (Prop::SkewX, pose.skew_x),
+        (Prop::Opacity, pose.opacity),
+        (Prop::Draw, pose.draw),
+        (Prop::Stroke, pose.stroke),
+    ]
+    .into_iter()
+    .filter(|(prop, value)| (value - prop.neutral()).abs() > 1e-12)
+    .map(|(prop, value)| Channel::constant(prop, value))
+}
+
+/// Framing camera `track` shows in `view` at `time`.
+fn framing(track: &Track, view: ViewBox, time: f64) -> CameraState {
+    let pose = track.pose_at(time);
+    let centre = view.center();
+    CameraState {
+        x: centre.x - pose.translate_x / pose.scale_x,
+        y: centre.y - pose.translate_y / pose.scale_x,
+        zoom: pose.scale_x,
+    }
+}
+
+/// Point at `progress` along the Catmull-Rom curve through at least two `points`, measured by
+/// length.
+pub(crate) fn along(points: &[Point], progress: f64) -> Point {
+    let segments = points.len() - 1;
+    let point = |segment: usize, local: f64| {
+        catmull_rom(
+            [
+                points[segment.saturating_sub(1)],
+                points[segment],
+                points[segment + 1],
+                points[(segment + 2).min(segments)],
+            ],
+            local,
+        )
+    };
+    let mut lengths = Vec::with_capacity(segments * SEGMENT_SAMPLES as usize);
+    let mut total = 0.0;
+    let mut previous = points[0];
+    for segment in 0..segments {
+        for sample in 1..=SEGMENT_SAMPLES {
+            let current = point(segment, f64::from(sample) / f64::from(SEGMENT_SAMPLES));
+            total += previous.distance(current);
+            lengths.push((
+                segment,
+                f64::from(sample) / f64::from(SEGMENT_SAMPLES),
+                total,
+            ));
+            previous = current;
+        }
+    }
+    let wanted = progress.clamp(0.0, 1.0) * total;
+    let index = lengths.partition_point(|&(_, _, length)| length < wanted);
+    let (segment, local, length) = lengths[index];
+    let (from_segment, from_local, from_length) = index
+        .checked_sub(1)
+        .map_or((0, 0.0, 0.0), |previous| lengths[previous]);
+    let from_local = if from_segment == segment {
+        from_local
+    } else {
+        0.0
+    };
+    let share = if length > from_length {
+        (wanted - from_length) / (length - from_length)
+    } else {
+        1.0
+    };
+    point(segment, from_local + (local - from_local) * share)
+}
+
+/// Uniform Catmull-Rom point between `points[1]` and `points[2]`.
+fn catmull_rom(points: [Point; 4], local: f64) -> Point {
+    let (squared, cubed) = (local * local, local * local * local);
+    let blend = |values: [f64; 4]| {
+        0.5 * (2.0 * values[1]
+            + (values[2] - values[0]) * local
+            + (2.0 * values[0] - 5.0 * values[1] + 4.0 * values[2] - values[3]) * squared
+            + (3.0 * values[1] - values[0] - 3.0 * values[2] + values[3]) * cubed)
+    };
+    Point::new(
+        blend(points.map(|point| point.x)),
+        blend(points.map(|point| point.y)),
+    )
+}

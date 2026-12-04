@@ -86,7 +86,7 @@ fn manifest_records_inventory_motion_and_join_fades() {
     let value: serde_json::Value = serde_json::from_str(&manifest.to_json()).unwrap();
     assert_eq!(
         value["playlists"],
-        json!([{ "id": "procedure", "scenes": ["first", "second", "third"], "fades": [null, 0.5], "cuts": [false, false] }])
+        json!([{ "id": "procedure", "scenes": ["first", "second", "third"], "fades": [null, 0.5], "cuts": [false, false], "cameras": [null, null] }])
     );
     assert_eq!(value["scenes"][0]["id"], "first");
     assert_eq!(value["scenes"][0]["duration"], 2.0);
@@ -156,7 +156,7 @@ fn cut_joins_reach_the_manifest_and_the_player_playlist() {
     let value: serde_json::Value = serde_json::from_str(&manifest.to_json()).unwrap();
     assert_eq!(
         value["playlists"],
-        json!([{ "id": "procedure", "scenes": ["first", "third", "first"], "fades": [null, null], "cuts": [true, true] }])
+        json!([{ "id": "procedure", "scenes": ["first", "third", "first"], "fades": [null, null], "cuts": [true, true], "cameras": [null, null] }])
     );
     let playlist = Playlist::from_sequence(&sequence);
     let cuts: Vec<bool> = playlist.scenes.iter().map(|scene| scene.cut).collect();

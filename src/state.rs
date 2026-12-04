@@ -197,6 +197,30 @@ pub struct SceneState {
     /// Visible overlays by name, such as `cold:flask:1` or `placeholder:oven.temperature:1`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overlays: BTreeMap<String, OverlayState>,
+    /// Framing, `None` when the frame shows the whole view box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CameraState>,
+}
+
+/// What the camera frames.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CameraState {
+    /// Frame centre, horizontal, in scene units.
+    pub x: f64,
+    /// Frame centre, vertical, in scene units.
+    pub y: f64,
+    /// Magnification, 1 showing the whole view box.
+    pub zoom: f64,
+}
+
+impl fmt::Display for CameraState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "({:.1}, {:.1}) ×{:.2}",
+            self.x, self.y, self.zoom
+        )
+    }
 }
 
 /// Which aspect of an instance differs between two states.
@@ -231,6 +255,8 @@ pub enum DifferenceKind {
     Overlay,
     /// Two instances, or two overlays on one instance, swap drawing order.
     Order,
+    /// The camera frames another centre or zoom.
+    Camera,
 }
 
 /// One difference between an exit state and the next entry state.
@@ -313,6 +339,31 @@ impl SceneState {
     /// Differences from `self` (an exit) to `next` (an entry); positions compare within `tolerance` units.
     #[must_use]
     pub fn diff(&self, next: &Self, tolerance: f64) -> Vec<StateDifference> {
+        let mut differences = self.content_diff(next, tolerance);
+        let close_camera = match (self.camera, next.camera) {
+            (Some(before), Some(after)) => {
+                close(before.x, after.x, tolerance)
+                    && close(before.y, after.y, tolerance)
+                    && close(before.zoom, after.zoom, 1e-6)
+            }
+            (before, after) => before == after,
+        };
+        if !close_camera {
+            let text = |camera: Option<CameraState>| {
+                camera.map_or_else(|| "whole view".to_owned(), |camera| camera.to_string())
+            };
+            differences.push(StateDifference {
+                instance: "camera".to_owned(),
+                kind: DifferenceKind::Camera,
+                detail: format!("{} → {}", text(self.camera), text(next.camera)),
+            });
+        }
+        differences
+    }
+
+    /// [`Self::diff`] with the camera left out, for a join that moves the camera.
+    #[must_use]
+    pub fn content_diff(&self, next: &Self, tolerance: f64) -> Vec<StateDifference> {
         let mut differences = Vec::new();
         let mut push = |subject: &str, kind, detail: String| {
             differences.push(StateDifference {
@@ -527,6 +578,7 @@ mod tests {
                 .map(|(id, instance)| ((*id).to_owned(), instance.clone()))
                 .collect(),
             overlays: BTreeMap::new(),
+            camera: None,
         }
     }
 

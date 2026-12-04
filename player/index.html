@@ -50,6 +50,7 @@ let ended = false;
 let elapsed = 0;
 let lastTime = 0;
 let fadeDuration = 0;
+let leadDuration = 0;
 let current;
 let outgoing;
 
@@ -83,7 +84,11 @@ function scheduleTick() {
       outgoing.remove();
       outgoing = undefined;
     }
-    if (playing && elapsed >= scenes[index].duration * 1000 + fadeDuration) {
+    if (playing && current.dataset.lead && elapsed >= fadeDuration + leadDuration) {
+      delete current.dataset.lead;
+      current.shadowRoot.innerHTML = frame + scenes[index].svg;
+    }
+    if (playing && elapsed >= scenes[index].duration * 1000 + fadeDuration + leadDuration) {
       if (index + 1 < scenes.length) show(index + 1);
       else {
         playing = false;
@@ -94,9 +99,12 @@ function scheduleTick() {
   }, 50);
 }
 
+const frame = '<style>svg { display: block; width: 100%; height: auto; }</style>';
+
 function show(nextIndex, checkJoin = true) {
   cancelTick();
   const differences = index >= 0 && checkJoin ? player.differences(index, nextIndex) : '';
+  const move = checkJoin && playing && !preference.matches && nextIndex === index + 1 ? scenes[nextIndex].camera : undefined;
   warning.textContent = differences ? `Scene join differs\n${differences}` : '';
   outgoing?.remove();
   outgoing = current;
@@ -104,11 +112,13 @@ function show(nextIndex, checkJoin = true) {
   elapsed = 0;
   ended = false;
   fadeDuration = differences && !preference.matches ? 500 : 0;
+  leadDuration = move ? move.duration * 1000 : 0;
   current = document.createElement('div');
   current.className = 'scene';
   current.dataset.sceneIndex = String(index);
+  if (move) current.dataset.lead = 'camera';
   const shadow = current.attachShadow({ mode: 'open' });
-  shadow.innerHTML = '<style>svg { display: block; width: 100%; height: auto; }</style>' + scenes[index].svg;
+  shadow.innerHTML = frame + (move ? move.svg : scenes[index].svg);
   stage.append(current);
   if (outgoing && fadeDuration) {
     animations(outgoing).forEach(animation => animation.pause());

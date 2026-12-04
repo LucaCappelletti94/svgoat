@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
@@ -109,6 +110,8 @@ struct PlaylistEntry {
     scene: String,
     #[serde(default)]
     cut: bool,
+    /// Seconds of the camera move into the scene.
+    camera: Option<f64>,
 }
 
 impl PlaylistItem {
@@ -118,8 +121,37 @@ impl PlaylistItem {
         }
     }
 
-    fn cut(&self) -> bool {
-        matches!(self, Self::Entry(PlaylistEntry { cut: true, .. }))
+    /// `builder` with this scene appended through its entrance.
+    fn append(
+        &self,
+        builder: SequenceBuilder,
+        scene: Arc<dyn Scene>,
+        playlist: &str,
+    ) -> Result<SequenceBuilder, CliError> {
+        match self {
+            Self::Scene(_)
+            | Self::Entry(PlaylistEntry {
+                cut: false,
+                camera: None,
+                ..
+            }) => Ok(builder.scene(scene)),
+            Self::Entry(PlaylistEntry {
+                cut: true,
+                camera: None,
+                ..
+            }) => Ok(builder.cut(scene)),
+            Self::Entry(PlaylistEntry {
+                cut: false,
+                camera: Some(seconds),
+                ..
+            }) if seconds.is_finite() && *seconds > 0.0 => {
+                Ok(builder.camera(scene, Duration::from_secs_f64(*seconds)))
+            }
+            Self::Entry(entry) => Err(CliError::Entrance {
+                playlist: playlist.to_owned(),
+                scene: entry.scene.clone(),
+            }),
+        }
     }
 }
 
@@ -144,6 +176,10 @@ enum CliError {
     Theme(#[from] svgoat::theme::ThemeError),
     #[error("playlist `{playlist}` names unknown scene `{scene}`")]
     UnknownScene { playlist: String, scene: String },
+    #[error(
+        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds, not both"
+    )]
+    Entrance { playlist: String, scene: String },
     #[error("no scene `{0}`")]
     NoScene(String),
     #[error("scene `{scene}` continues unknown scene `{continues}`")]
@@ -366,11 +402,7 @@ fn compile(project_path: &Path, deny_warnings: bool) -> Result<Compiled, CliErro
                     playlist: playlist.id.clone(),
                     scene: item.scene().to_owned(),
                 })?;
-            builder = if item.cut() {
-                builder.cut(Arc::clone(scene) as Arc<dyn Scene>)
-            } else {
-                builder.scene(Arc::clone(scene) as Arc<dyn Scene>)
-            };
+            builder = item.append(builder, Arc::clone(scene) as Arc<dyn Scene>, &playlist.id)?;
             members.push(Arc::clone(scene) as Arc<dyn Scene>);
         }
         if deny_warnings {

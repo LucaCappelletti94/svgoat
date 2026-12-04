@@ -217,6 +217,16 @@ pub enum BuildError {
         /// Why.
         error: CompositeError,
     },
+    /// A framing or a `camera` step cannot be played.
+    #[error("scene `{scene}`: {}camera {error}", step.map(|step| format!("step {step}: ")).unwrap_or_default())]
+    Camera {
+        /// Scene id.
+        scene: String,
+        /// Index of the `camera` step, `None` for the scene's entry framing.
+        step: Option<usize>,
+        /// Why.
+        error: CameraError,
+    },
     /// A param names a mark the scene does not define.
     #[error("scene `{scene}`: step {step} names unknown mark `{mark}`")]
     UnknownMark {
@@ -357,6 +367,27 @@ pub enum BuildError {
     /// Warnings were promoted to errors.
     #[error("{} warning(s) denied, first: {}", .0.len(), .0[0])]
     DeniedWarnings(Vec<Diagnostic>),
+}
+
+/// Why the camera cannot frame or move.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum CameraError {
+    /// The step starts before the previous `camera` step ends.
+    #[error("starts before the previous camera step ends")]
+    Overlap,
+    /// The step both follows its target and travels `via` points.
+    #[error("cannot both follow and travel `via` points")]
+    FollowVia,
+    /// The zoom is not a positive number.
+    #[error("zoom {0} is not positive")]
+    Zoom(f64),
+    /// A param has the wrong kind of value, `zoom` taking a number, `follow` a flag, `via` a list
+    /// of points and `easing` an easing name.
+    #[error("param `{0}` has the wrong kind of value")]
+    Param(String),
+    /// The framing names an instance the scene lacks.
+    #[error("frames unknown instance `{0}`")]
+    UnknownTarget(String),
 }
 
 /// Why a composite step cannot be expanded.

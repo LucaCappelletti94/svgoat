@@ -568,3 +568,46 @@ fn project_animations_register_composites_by_file_name() {
     fs::write(project.0.join("animations/decant.toml"), "roles = []\n").unwrap();
     assert_failure(&project.run("build", &["output"]), "animations/decant.toml");
 }
+
+#[test]
+fn camera_entries_move_the_framing_between_playlist_scenes() {
+    let project = ProjectDirectory::new();
+    project.replace(
+        "scenes/s2-mix.toml",
+        "duration = 4.0\n",
+        "duration = 4.0\ncamera = { target = \"flask\", zoom = 1.5 }\n",
+    );
+    project.replace(
+        "playlists.toml",
+        "\"s2-mix\"",
+        "{ scene = \"s2-mix\", camera = 0.5 }",
+    );
+    let output = project.run("build", &["output", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["playlists"][0]["cameras"], json!([0.5]));
+    let playlist: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
+            .unwrap();
+    assert_eq!(playlist["scenes"][1]["camera"]["duration"], 0.5);
+    for entry in [
+        "{ scene = \"s2-mix\", camera = 0.5, cut = true }",
+        "{ scene = \"s2-mix\", camera = -1.0 }",
+    ] {
+        project.replace(
+            "playlists.toml",
+            "{ scene = \"s2-mix\", camera = 0.5 }",
+            entry,
+        );
+        assert_failure(
+            &project.run("build", &["output"]),
+            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds, not both",
+        );
+        project.replace(
+            "playlists.toml",
+            entry,
+            "{ scene = \"s2-mix\", camera = 0.5 }",
+        );
+    }
+}

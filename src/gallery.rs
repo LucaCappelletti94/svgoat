@@ -241,6 +241,9 @@ impl Gallery {
                     let _ = write!(body, " · fade {} s", fade.duration.as_secs_f64());
                 }
                 Some(Join::Cut) => body.push_str(" · cut"),
+                Some(Join::Camera(duration)) => {
+                    let _ = write!(body, " · camera {} s", duration.as_secs_f64());
+                }
                 Some(Join::Matched) | None => {}
             }
             body.push_str("</li>");

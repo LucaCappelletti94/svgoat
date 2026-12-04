@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use svgoat::playlist::Playlist;
 use svgoat::theme::{Role, ThemeSpec};
-use svgoat::{Params, Rect, Registry, SceneBuilder, SequenceBuilder, SvgAsset, Theme};
+use svgoat::{
+    Params, Rect, Registry, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
+};
 use svgoat_player::Player;
 
-#[test]
-fn player_loads_rendered_scenes_and_compares_exit_to_entry() {
+fn fixture() -> (Registry, Theme) {
     let roles = [("ink", "#202020"), ("paper", "#ffffff")].map(|(name, color)| {
         (
             name.to_owned(),
@@ -33,26 +34,43 @@ fn player_loads_rendered_scenes_and_compares_exit_to_entry() {
         )
         .unwrap(),
     );
+    (registry, theme)
+}
+
+/// A scene moving the marker from `start` to `finish` along the middle line.
+fn moving(
+    registry: &Registry,
+    theme: &Theme,
+    identity: &str,
+    start: f64,
+    finish: f64,
+) -> StandardScene {
+    SceneBuilder::new(
+        identity,
+        Rect::new(0.0, 0.0, 200.0, 100.0),
+        Duration::from_secs(2),
+        registry,
+        theme,
+    )
+    .caption(identity, "Move marker")
+    .instance("marker", "marker", [start, 50.0])
+    .step(
+        "move",
+        &["marker"],
+        0.0,
+        2.0,
+        Params::new().with("to", [finish, 50.0]),
+    )
+    .build()
+    .unwrap()
+    .output
+}
+
+#[test]
+fn player_loads_rendered_scenes_and_compares_exit_to_entry() {
+    let (registry, theme) = fixture();
     let scene = |identity: &str, start: f64, finish: f64| {
-        SceneBuilder::new(
-            identity,
-            Rect::new(0.0, 0.0, 200.0, 100.0),
-            Duration::from_secs(2),
-            &registry,
-            &theme,
-        )
-        .caption(identity, "Move marker")
-        .instance("marker", "marker", [start, 50.0])
-        .step(
-            "move",
-            &["marker"],
-            0.0,
-            2.0,
-            Params::new().with("to", [finish, 50.0]),
-        )
-        .build()
-        .unwrap()
-        .output
+        moving(&registry, &theme, identity, start, finish)
     };
     let first = scene("first", 20.0, 60.0);
     let second = scene("second", 60.0, 100.0);
@@ -93,4 +111,32 @@ fn player_loads_rendered_scenes_and_compares_exit_to_entry() {
             .unwrap()
             .starts_with("marker — Position — ")
     );
+}
+
+#[test]
+fn camera_moves_leave_the_framing_out_of_the_join_report() {
+    let (registry, theme) = fixture();
+    let zoomed = SceneBuilder::new(
+        "zoomed",
+        Rect::new(0.0, 0.0, 200.0, 100.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance("marker", "marker", [60.0, 50.0])
+    .camera("marker", 2.0)
+    .build()
+    .unwrap()
+    .output;
+    let moved = SequenceBuilder::new("moved")
+        .scene(Arc::new(moving(&registry, &theme, "first", 20.0, 60.0)))
+        .camera(Arc::new(zoomed), Duration::from_millis(500))
+        .build()
+        .unwrap()
+        .output;
+    let player =
+        Player::new(&serde_json::to_string(&Playlist::from_sequence(&moved)).unwrap()).unwrap();
+    assert_eq!(player.differences(0, 1).unwrap(), "");
+    let back = player.differences(1, 0).unwrap();
+    assert!(back.contains("camera — Camera — "), "{back}");
 }

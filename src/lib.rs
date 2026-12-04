@@ -2,6 +2,7 @@
 
 pub mod animation;
 pub mod asset;
+pub mod camera;
 pub mod color;
 pub mod compile;
 pub mod composite;
@@ -33,8 +34,8 @@ pub use asset::{Asset, AssetInfo, SvgAsset};
 pub use compile::{RenderCtx, Repeat};
 pub use composite::{Composite, CompositeStep};
 pub use diagnostic::{
-    BuildError, Built, CompositeError, Diagnostic, DiagnosticCode, PlaceError, ReleaseError,
-    Severity,
+    BuildError, Built, CameraError, CompositeError, Diagnostic, DiagnosticCode, PlaceError,
+    ReleaseError, Severity,
 };
 pub use geom::{Point, Rect, ViewBox};
 pub use params::{Binding, ParamValue, Params, Value, Values};
