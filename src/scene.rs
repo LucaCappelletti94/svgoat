@@ -1794,7 +1794,9 @@ impl<'a> Compositor<'a> {
                         .tracks
                         .get(&part_id(&instance.id, &part.name))?
                         .pose_at(time);
-                    let neutral = pose.is_identity_transform() && (pose.opacity - 1.0).abs() < 1e-6;
+                    let neutral = pose.is_identity_transform()
+                        && (pose.opacity - 1.0).abs() < 1e-6
+                        && (pose.draw - 1.0).abs() < 1e-6;
                     (!neutral).then(|| (part.name.clone(), PartState::from(pose)))
                 })
                 .collect();

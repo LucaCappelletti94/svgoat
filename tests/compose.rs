@@ -406,6 +406,63 @@ fn continuation_starts_from_the_exit_state_with_its_cast_edits() {
     assert_eq!(rebuilt.entry_state(), next.entry_state());
 }
 
+#[test]
+fn continuation_preserves_a_draw_only_part_pose() {
+    let (registry, theme) = (registry(), theme());
+    let previous = SceneBuilder::new("a", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]).part(
+            "liquid",
+            svgoat::state::PartState {
+                draw: 0.0,
+                ..Default::default()
+            },
+        ))
+        .build()
+        .unwrap()
+        .output;
+    let next = SceneBuilder::new("b", VIEW, Duration::from_secs(2), &registry, &theme)
+        .continues(&previous)
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(
+        previous.timeline().tracks["jar--part-liquid"]
+            .pose_at(2.0)
+            .draw,
+        0.0
+    );
+    assert_eq!(
+        next.timeline().tracks["jar--part-liquid"].pose_at(0.0).draw,
+        0.0
+    );
+    assert_eq!(previous.exit_state().diff(next.entry_state(), 1e-6), []);
+}
+
+#[test]
+fn join_comparison_reports_a_draw_only_part_difference() {
+    let (registry, theme) = (registry(), theme());
+    let previous = SceneBuilder::new("a", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]).part(
+            "liquid",
+            svgoat::state::PartState {
+                draw: 0.0,
+                ..Default::default()
+            },
+        ))
+        .build()
+        .unwrap()
+        .output;
+    let next = SceneBuilder::new("b", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]))
+        .build()
+        .unwrap()
+        .output;
+    let differences = previous.exit_state().diff(next.entry_state(), 1e-6);
+    assert_eq!(differences.len(), 1);
+    assert_eq!(differences[0].instance, "jar");
+    assert_eq!(differences[0].kind, DifferenceKind::Part);
+}
+
 #[cfg(feature = "render")]
 #[test]
 fn continuation_first_frame_matches_the_previous_last_frame() {
