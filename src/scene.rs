@@ -1,0 +1,1525 @@
+//! The [`Scene`] trait and the standard compositor behind [`SceneBuilder`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::animation::{
+    Animation, AnimationContext, Overlay, OverlaySource, Placement, StateChange, StepOutput,
+    Target, TargetPath,
+};
+use crate::asset::{Asset, paint_attributes};
+use crate::compile::{self, RenderCtx};
+use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location, Severity};
+use crate::geom::{Point, Rect, ViewBox};
+use crate::params::{Params, Value, Values, substitute};
+use crate::registry::Registry;
+use crate::state::{InstanceState, PartState, SceneState};
+use crate::theme::{Paint, Theme};
+use crate::time::{Easing, fmt_num};
+use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
+use crate::xml::{Element, Node, Svg};
+
+/// A playable, chainable unit.
+pub trait Scene: Send + Sync {
+    /// Identifier, unique within a procedure.
+    fn id(&self) -> &str;
+    /// Visible area.
+    fn view_box(&self) -> ViewBox;
+    /// Length.
+    fn duration(&self) -> Duration;
+    /// What is on screen at the first frame.
+    fn entry_state(&self) -> &SceneState;
+    /// What is on screen at the last frame.
+    fn exit_state(&self) -> &SceneState;
+    /// The composed content, for sequencing and frame rendering.
+    fn timeline(&self) -> &Timeline;
+    /// Step id and description, placeholders already filled in.
+    fn caption(&self) -> Option<&Caption> {
+        None
+    }
+    /// Registry names of every asset drawn, for the caller's version records.
+    fn assets_used(&self) -> Vec<&str>;
+    /// Number of SVG elements.
+    fn element_count(&self) -> usize {
+        self.timeline().root.count()
+    }
+    /// The steps that built it, when it has a data description.
+    fn steps(&self) -> &[StepSpec] {
+        &[]
+    }
+    /// Animated SVG.
+    fn render(&self, options: &RenderCtx) -> Svg {
+        compile::animated(self.timeline(), options)
+    }
+}
+
+/// Step id and one-line description, drawn bottom-left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caption {
+    /// Step id, such as `A1`.
+    pub step: String,
+    /// One-line description; may contain `{placeholder}` tokens.
+    pub text: String,
+}
+
+/// One asset placed in a scene.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstanceSpec {
+    /// Instance id, `[a-z][a-z0-9-]*`; scenes chain by matching ids.
+    pub id: String,
+    /// Registry name of the asset.
+    pub asset: String,
+    /// Scene position of the asset origin.
+    pub at: [f64; 2],
+    /// Uniform scale.
+    #[serde(default = "one")]
+    pub scale: f64,
+    /// Initial state; the asset default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Colour slot → role token, such as `liquid` → `solvent`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slots: BTreeMap<String, String>,
+    /// Part → initial pose, composed with every animation of that part.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<String, PartState>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl InstanceSpec {
+    /// Places `asset` at `at` with scale 1 and its default state.
+    #[must_use]
+    pub fn new(id: impl Into<String>, asset: impl Into<String>, at: [f64; 2]) -> Self {
+        Self {
+            id: id.into(),
+            asset: asset.into(),
+            at,
+            scale: 1.0,
+            state: None,
+            slots: BTreeMap::new(),
+            parts: BTreeMap::new(),
+        }
+    }
+
+    /// Sets the scale.
+    #[must_use]
+    pub fn scale(mut self, scale: f64) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Sets the initial state.
+    #[must_use]
+    pub fn state(mut self, state: impl Into<String>) -> Self {
+        self.state = Some(state.into());
+        self
+    }
+
+    /// Binds a colour slot to a role token.
+    #[must_use]
+    pub fn slot(mut self, slot: impl Into<String>, role: impl Into<String>) -> Self {
+        self.slots.insert(slot.into(), role.into());
+        self
+    }
+
+    /// Starts `part` at `pose`, such as a liquid already partly drained by an earlier scene.
+    #[must_use]
+    pub fn part(mut self, part: impl Into<String>, pose: PartState) -> Self {
+        self.parts.insert(part.into(), pose);
+        self
+    }
+}
+
+/// One animation applied to targets over a time span.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepSpec {
+    /// Registry name of the animation.
+    pub animation: String,
+    /// Instance ids, in the order the animation expects.
+    pub targets: Vec<String>,
+    /// Parameters.
+    #[serde(default, skip_serializing_if = "is_empty_params")]
+    pub params: Params,
+    /// Start in seconds.
+    pub start: f64,
+    /// End in seconds.
+    pub end: f64,
+}
+
+fn is_empty_params(params: &Params) -> bool {
+    params.0.is_empty()
+}
+
+/// How a placeholder value is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DisplayStyle {
+    /// Instrument readout, asset `lcd`.
+    Lcd,
+    /// Dial with needle, asset `dial`; the needle sweeps from `min` to `max`.
+    Dial {
+        /// Value at the left end.
+        min: f64,
+        /// Value at the right end.
+        max: f64,
+    },
+    /// Label next to the object, asset `tag`.
+    Tag,
+}
+
+impl DisplayStyle {
+    /// Registry name of the display asset.
+    #[must_use]
+    pub fn asset_name(&self) -> &'static str {
+        match self {
+            Self::Lcd => "lcd",
+            Self::Dial { .. } => "dial",
+            Self::Tag => "tag",
+        }
+    }
+}
+
+/// A named value slot drawn on or next to an instance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaceholderSpec {
+    /// Value key, such as `oven.temperature`.
+    pub key: String,
+    /// Unit text.
+    #[serde(default)]
+    pub unit: String,
+    /// Drawing style.
+    pub display: DisplayStyle,
+    /// Instance carrying the display; scene level when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    /// Anchor on the instance, `display` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    /// Scene position when there is no instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    /// Size relative to the display asset.
+    #[serde(default = "one")]
+    pub scale: f64,
+}
+
+/// A scene as data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneSpec {
+    /// Identifier.
+    pub id: String,
+    /// Visible area.
+    pub view_box: ViewBox,
+    /// Length in seconds.
+    #[serde(with = "crate::time::seconds")]
+    pub duration: Duration,
+    /// Caption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<Caption>,
+    /// Instances in drawing order.
+    #[serde(default)]
+    pub instances: Vec<InstanceSpec>,
+    /// Steps; order among equal start times is kept.
+    #[serde(default)]
+    pub steps: Vec<StepSpec>,
+    /// Placeholder displays.
+    #[serde(default)]
+    pub placeholders: Vec<PlaceholderSpec>,
+    /// Element count above which the build warns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element_limit: Option<usize>,
+}
+
+/// Element limit when a scene sets none.
+pub const DEFAULT_ELEMENT_LIMIT: usize = 600;
+
+/// Builds a [`StandardScene`] from instances and steps, validating in [`SceneBuilder::build`].
+pub struct SceneBuilder<'a> {
+    spec: SceneSpec,
+    registry: &'a Registry,
+    theme: &'a Theme,
+    values: Option<&'a Values>,
+}
+
+impl<'a> SceneBuilder<'a> {
+    /// An empty scene.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        view_box: ViewBox,
+        duration: Duration,
+        registry: &'a Registry,
+        theme: &'a Theme,
+    ) -> Self {
+        Self::from_spec(
+            SceneSpec {
+                id: id.into(),
+                view_box,
+                duration,
+                caption: None,
+                instances: Vec::new(),
+                steps: Vec::new(),
+                placeholders: Vec::new(),
+                element_limit: None,
+            },
+            registry,
+            theme,
+        )
+    }
+
+    /// A scene from loaded data.
+    #[must_use]
+    pub fn from_spec(spec: SceneSpec, registry: &'a Registry, theme: &'a Theme) -> Self {
+        Self {
+            spec,
+            registry,
+            theme,
+            values: None,
+        }
+    }
+
+    /// Placeholder values.
+    #[must_use]
+    pub fn values(mut self, values: &'a Values) -> Self {
+        self.values = Some(values);
+        self
+    }
+
+    /// Sets the caption.
+    #[must_use]
+    pub fn caption(mut self, step: impl Into<String>, text: impl Into<String>) -> Self {
+        self.spec.caption = Some(Caption {
+            step: step.into(),
+            text: text.into(),
+        });
+        self
+    }
+
+    /// Places an asset at `at` with default scale and state.
+    #[must_use]
+    pub fn instance(self, id: impl Into<String>, asset: impl Into<String>, at: [f64; 2]) -> Self {
+        self.instance_spec(InstanceSpec::new(id, asset, at))
+    }
+
+    /// Places an asset.
+    #[must_use]
+    pub fn instance_spec(mut self, instance: InstanceSpec) -> Self {
+        self.spec.instances.push(instance);
+        self
+    }
+
+    /// Adds a step from `start` to `end` seconds.
+    #[must_use]
+    pub fn step(
+        mut self,
+        animation: impl Into<String>,
+        targets: &[&str],
+        start: f64,
+        end: f64,
+        params: Params,
+    ) -> Self {
+        self.spec.steps.push(StepSpec {
+            animation: animation.into(),
+            targets: targets.iter().map(|target| (*target).to_owned()).collect(),
+            params,
+            start,
+            end,
+        });
+        self
+    }
+
+    /// Adds a placeholder display.
+    #[must_use]
+    pub fn placeholder(mut self, placeholder: PlaceholderSpec) -> Self {
+        self.spec.placeholders.push(placeholder);
+        self
+    }
+
+    /// Sets the element count above which the build warns.
+    #[must_use]
+    pub fn element_limit(mut self, limit: usize) -> Self {
+        self.spec.element_limit = Some(limit);
+        self
+    }
+
+    /// Composes and checks the scene.
+    ///
+    /// # Errors
+    /// [`BuildError`] for unknown names, missing parts, invalid spans or ids, colours outside the theme,
+    /// and animations that reject their input.
+    pub fn build(self) -> Result<Built<StandardScene>, BuildError> {
+        Compositor::new(&self.spec, self.registry, self.theme, self.values)?.run(self.spec.clone())
+    }
+}
+
+/// The scene [`SceneBuilder`] produces.
+#[derive(Debug, Clone)]
+pub struct StandardScene {
+    spec: SceneSpec,
+    timeline: Timeline,
+    entry: SceneState,
+    exit: SceneState,
+    assets_used: Vec<String>,
+    caption: Option<Caption>,
+}
+
+impl StandardScene {
+    /// The description it was built from.
+    #[must_use]
+    pub fn spec(&self) -> &SceneSpec {
+        &self.spec
+    }
+}
+
+impl Scene for StandardScene {
+    fn id(&self) -> &str {
+        &self.spec.id
+    }
+
+    fn view_box(&self) -> ViewBox {
+        self.spec.view_box
+    }
+
+    fn duration(&self) -> Duration {
+        self.spec.duration
+    }
+
+    fn entry_state(&self) -> &SceneState {
+        &self.entry
+    }
+
+    fn exit_state(&self) -> &SceneState {
+        &self.exit
+    }
+
+    fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    fn caption(&self) -> Option<&Caption> {
+        self.caption.as_ref()
+    }
+
+    fn assets_used(&self) -> Vec<&str> {
+        self.assets_used.iter().map(String::as_str).collect()
+    }
+
+    fn steps(&self) -> &[StepSpec] {
+        &self.spec.steps
+    }
+}
+
+/// Where a channel goes, across all steps.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Slot {
+    Root(usize),
+    Part(usize, String),
+    Overlay(usize),
+}
+
+/// Scene slot of a step's target path; a path past the step's targets maps to `usize::MAX`.
+fn slot_for(indices: &[usize], overlay_base: usize, path: &TargetPath) -> Slot {
+    match path {
+        TargetPath::Root(index) => Slot::Root(indices.get(*index).copied().unwrap_or(usize::MAX)),
+        TargetPath::Part(index, name) => Slot::Part(
+            indices.get(*index).copied().unwrap_or(usize::MAX),
+            name.clone(),
+        ),
+        TargetPath::Overlay(overlay) => Slot::Overlay(overlay_base + overlay),
+    }
+}
+
+/// Rotates a dial's `part-needle` to `value` on a 240° sweep from `min` to `max`.
+fn point_needle(dial: &mut Element, asset: &dyn Asset, value: Option<&Value>, min: f64, max: f64) {
+    let Some(needle) = asset.info().part("needle") else {
+        return;
+    };
+    let fraction = match value {
+        Some(Value::Number(number)) if (max - min).abs() > f64::EPSILON => {
+            ((number - min) / (max - min)).clamp(0.0, 1.0)
+        }
+        _ => 0.0,
+    };
+    let pivot = needle.pivot;
+    let angle = -120.0 + 240.0 * fraction;
+    dial.walk_mut(&mut |element| {
+        if element.id() == Some("part-needle") {
+            let existing = element.get("transform").unwrap_or_default().to_owned();
+            element.set(
+                "transform",
+                format!(
+                    "rotate({} {} {}) {existing}",
+                    fmt_num(angle),
+                    fmt_num(pivot.x),
+                    fmt_num(pivot.y)
+                ),
+            );
+        }
+    });
+}
+
+struct PlacedOverlay {
+    overlay: Overlay,
+    parent: Option<usize>,
+}
+
+struct Compositor<'a> {
+    scene: String,
+    view_box: ViewBox,
+    duration: f64,
+    registry: &'a Registry,
+    theme: &'a Theme,
+    values: Option<&'a Values>,
+    instances: Vec<(&'a InstanceSpec, &'a dyn Asset, Placement)>,
+    channels: Vec<(Slot, Channel)>,
+    states: Vec<StateChange>,
+    overlays: Vec<PlacedOverlay>,
+    diagnostics: Vec<Diagnostic>,
+    assets_used: BTreeSet<String>,
+    missing_placeholders: BTreeSet<String>,
+}
+
+fn valid_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars.next().is_some_and(|first| first.is_ascii_lowercase())
+        && chars.all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+        && !id.contains("--")
+        && !id.ends_with('-')
+}
+
+fn root_id(instance: &str) -> String {
+    instance.to_owned()
+}
+
+fn part_id(instance: &str, part: &str) -> String {
+    format!("{instance}--part-{part}")
+}
+
+fn state_id(instance: &str, state: &str) -> String {
+    format!("{instance}--state-{state}")
+}
+
+fn overlay_id(index: usize) -> String {
+    format!("ov{index}")
+}
+
+/// Opacity of one state group: 1 while it is the shown state, cross-fading at each change.
+fn state_channel(state: &str, initial: &str, changes: &[&StateChange]) -> Channel {
+    let shown = |name: &str| if name == state { 1.0 } else { 0.0 };
+    let mut keys = vec![Key::new(0.0, shown(initial))];
+    let mut current = shown(initial);
+    for change in changes {
+        let target = shown(&change.state);
+        if (target - current).abs() < f64::EPSILON {
+            continue;
+        }
+        if change.fade > 0.0 {
+            keys.push(Key::new(change.time, current));
+        } else {
+            if let Some(last) = keys.last_mut() {
+                last.easing = Easing::Steps(1);
+            }
+            keys.push(Key::new(change.time, current).eased(Easing::Steps(1)));
+        }
+        keys.push(Key::new(change.time + change.fade.max(1e-3), target));
+        current = target;
+    }
+    Channel::new(Prop::Opacity, keys)
+}
+
+impl<'a> Compositor<'a> {
+    fn new(
+        spec: &'a SceneSpec,
+        registry: &'a Registry,
+        theme: &'a Theme,
+        values: Option<&'a Values>,
+    ) -> Result<Self, BuildError> {
+        let scene = spec.id.clone();
+        let mut seen = BTreeSet::new();
+        let mut instances = Vec::with_capacity(spec.instances.len());
+        let mut channels = Vec::new();
+        let mut assets_used = BTreeSet::new();
+        for instance in &spec.instances {
+            if !valid_id(&instance.id)
+                || !seen.insert(instance.id.as_str())
+                || instance.id.starts_with("ov")
+                    && instance.id[2..]
+                        .chars()
+                        .all(|character| character.is_ascii_digit())
+            {
+                return Err(BuildError::InvalidInstanceId {
+                    scene,
+                    id: instance.id.clone(),
+                });
+            }
+            let asset =
+                registry
+                    .asset(&instance.asset)
+                    .ok_or_else(|| BuildError::UnknownAsset {
+                        scene: scene.clone(),
+                        name: instance.asset.clone(),
+                    })?;
+            if let Some(state) = &instance.state
+                && !asset.info().has_state(state)
+            {
+                return Err(BuildError::UnknownState {
+                    scene,
+                    instance: instance.id.clone(),
+                    state: state.clone(),
+                });
+            }
+            assets_used.insert(instance.asset.clone());
+            let placement = Placement {
+                at: Point::new(instance.at[0], instance.at[1]),
+                scale: instance.scale,
+                origin: asset.info().origin,
+            };
+            for (part, pose) in &instance.parts {
+                if asset.info().part(part).is_none() {
+                    return Err(BuildError::UnknownPart {
+                        scene,
+                        instance: instance.id.clone(),
+                        part: part.clone(),
+                    });
+                }
+                channels.extend(
+                    pose.channels()
+                        .map(|channel| (Slot::Part(instances.len(), part.clone()), channel)),
+                );
+            }
+            instances.push((instance, asset, placement));
+        }
+        Ok(Self {
+            scene,
+            view_box: spec.view_box,
+            duration: spec.duration.as_secs_f64(),
+            registry,
+            theme,
+            values,
+            instances,
+            channels,
+            states: Vec::new(),
+            overlays: Vec::new(),
+            diagnostics: Vec::new(),
+            assets_used,
+            missing_placeholders: BTreeSet::new(),
+        })
+    }
+
+    fn location(&self, instance: Option<&str>, time: Option<(f64, f64)>) -> Location {
+        Location {
+            scene: Some(self.scene.clone()),
+            instance: instance.map(str::to_owned),
+            asset: None,
+            time,
+        }
+    }
+
+    fn diagnose(
+        &mut self,
+        code: DiagnosticCode,
+        severity: Severity,
+        message: String,
+        location: Location,
+    ) {
+        self.diagnostics.push(Diagnostic {
+            code,
+            severity,
+            message,
+            location,
+        });
+    }
+
+    fn pose(channels: &[(Slot, Channel)], slot: &Slot, time: f64) -> Pose {
+        let mut track = Track::default();
+        track.channels.extend(
+            channels
+                .iter()
+                .filter(|(key, _)| key == slot)
+                .map(|(_, channel)| channel.clone()),
+        );
+        track.pose_at(time)
+    }
+
+    fn run(mut self, spec: SceneSpec) -> Result<Built<StandardScene>, BuildError> {
+        let mut order: Vec<usize> = (0..spec.steps.len()).collect();
+        order.sort_by(|&first, &second| {
+            spec.steps[first].start.total_cmp(&spec.steps[second].start)
+        });
+        for index in order {
+            self.apply_step(index, &spec.steps[index])?;
+        }
+        self.add_placeholders(&spec.placeholders)?;
+        let (root, tracks) = self.compose(spec.caption.as_ref())?;
+        let mut defs = Vec::new();
+        let mut text = String::new();
+        root.write(&mut text);
+        for pattern in self.theme.pattern_defs() {
+            if pattern
+                .id()
+                .is_some_and(|id| text.contains(&format!("url(#{id})")))
+            {
+                defs.push(pattern);
+            }
+        }
+        let timeline = Timeline {
+            view_box: self.view_box,
+            duration: self.duration,
+            defs,
+            root,
+            tracks,
+        };
+        self.check_conflicts(&timeline);
+        self.check_bounds();
+        let count = timeline.root.count() + timeline.defs.iter().map(Element::count).sum::<usize>();
+        let limit = spec.element_limit.unwrap_or(DEFAULT_ELEMENT_LIMIT);
+        if count > limit {
+            let location = self.location(None, None);
+            self.diagnose(
+                DiagnosticCode::ElementLimit,
+                Severity::Warning,
+                format!("{count} elements, limit {limit}"),
+                location,
+            );
+        }
+        let entry = self.state_at(&timeline, 0.0);
+        let exit = self.state_at(&timeline, self.duration);
+        let assets_used = self.assets_used.iter().cloned().collect();
+        let values = self.values;
+        let caption = spec.caption.as_ref().map(|caption| Caption {
+            step: caption.step.clone(),
+            text: substitute(&caption.text, &|key| {
+                values
+                    .and_then(|values| values.get(key))
+                    .map(ToString::to_string)
+            })
+            .0,
+        });
+        Ok(Built {
+            output: StandardScene {
+                spec,
+                timeline,
+                entry,
+                exit,
+                assets_used,
+                caption,
+            },
+            diagnostics: self.diagnostics,
+        })
+    }
+
+    /// Instance indices of a step's targets, checked against the animation's requirements.
+    fn resolve_targets(
+        &self,
+        index: usize,
+        step: &StepSpec,
+        animation: &dyn Animation,
+    ) -> Result<Vec<usize>, BuildError> {
+        let scene = || self.scene.clone();
+        let mut indices = Vec::with_capacity(step.targets.len());
+        for name in &step.targets {
+            let found = self
+                .instances
+                .iter()
+                .position(|(instance, _, _)| &instance.id == name);
+            indices.push(found.ok_or_else(|| BuildError::UnknownInstance {
+                scene: scene(),
+                step: index,
+                name: name.clone(),
+            })?);
+        }
+        let requirements = animation.requirements(&step.params);
+        let expected = requirements.targets.len();
+        let count_ok = if requirements.variadic {
+            indices.len() >= expected
+        } else {
+            indices.len() == expected
+        };
+        if !count_ok {
+            let expected = if requirements.variadic {
+                format!("at least {expected}")
+            } else {
+                expected.to_string()
+            };
+            return Err(BuildError::TargetCount {
+                scene: scene(),
+                animation: step.animation.clone(),
+                got: indices.len(),
+                expected,
+            });
+        }
+        for (position, &instance_index) in indices.iter().enumerate() {
+            let Some(requirement) = requirements.for_target(position) else {
+                continue;
+            };
+            let (instance, asset, _) = &self.instances[instance_index];
+            let info = asset.info();
+            let missing_part = requirement
+                .parts
+                .iter()
+                .find(|part| info.part(part).is_none())
+                .map(|name| ("part", name));
+            let missing_anchor = requirement
+                .anchors
+                .iter()
+                .find(|anchor| !info.anchors.contains_key(*anchor))
+                .map(|name| ("anchor", name));
+            if let Some((kind, name)) = missing_part.or(missing_anchor) {
+                return Err(BuildError::MissingPart {
+                    scene: scene(),
+                    animation: step.animation.clone(),
+                    instance: instance.id.clone(),
+                    kind,
+                    name: name.clone(),
+                });
+            }
+        }
+        Ok(indices)
+    }
+
+    fn apply_step(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+        let scene = self.scene.clone();
+        if !(step.start >= -1e-9 && step.start <= step.end && step.end <= self.duration + 1e-9) {
+            return Err(BuildError::InvalidSpan {
+                scene,
+                step: index,
+                start: step.start,
+                end: step.end,
+                duration: self.duration,
+            });
+        }
+        let animation = self.registry.animation(&step.animation).ok_or_else(|| {
+            BuildError::UnknownAnimation {
+                scene: scene.clone(),
+                name: step.animation.clone(),
+            }
+        })?;
+        let indices = self.resolve_targets(index, step, animation)?;
+        let targets: Vec<Target<'_>> = indices
+            .iter()
+            .map(|&index| {
+                let (instance, asset, placement) = &self.instances[index];
+                Target {
+                    instance: &instance.id,
+                    asset_name: &instance.asset,
+                    asset: *asset,
+                    placement: *placement,
+                    slots: &instance.slots,
+                }
+            })
+            .collect();
+        let overlay_base = self.overlays.len();
+        let empty = Values::new();
+        let channels = &self.channels;
+        let earlier = |path: &TargetPath, time: f64| {
+            Self::pose(channels, &slot_for(&indices, overlay_base, path), time)
+        };
+        let mut context = AnimationContext {
+            start: step.start,
+            end: step.end,
+            view_box: self.view_box,
+            targets: &targets,
+            params: &step.params,
+            values: self.values.unwrap_or(&empty),
+            registry: self.registry,
+            earlier: &earlier,
+            out: StepOutput::default(),
+        };
+        animation
+            .apply(&mut context)
+            .map_err(|error| BuildError::Animation {
+                scene,
+                step: index,
+                animation: step.animation.clone(),
+                message: error.0,
+            })?;
+        let output = context.out;
+        drop(targets);
+        self.merge_output(index, step, &indices, overlay_base, output)
+    }
+
+    /// Records one step's channels, state changes, overlays and diagnostics against the scene's instances.
+    fn merge_output(
+        &mut self,
+        index: usize,
+        step: &StepSpec,
+        indices: &[usize],
+        overlay_base: usize,
+        output: StepOutput,
+    ) -> Result<(), BuildError> {
+        let StepOutput {
+            channels,
+            states,
+            overlays,
+            warnings,
+            notes,
+        } = output;
+        let failure = |message: String| BuildError::Animation {
+            scene: self.scene.clone(),
+            step: index,
+            animation: step.animation.clone(),
+            message,
+        };
+        let mut placed = Vec::with_capacity(channels.len());
+        for (path, mut channel) in channels {
+            let slot = slot_for(indices, overlay_base, &path);
+            match &slot {
+                Slot::Root(instance) | Slot::Part(instance, _) if *instance == usize::MAX => {
+                    return Err(failure(format!("{path:?} is not a target")));
+                }
+                Slot::Part(instance, name)
+                    if self.instances[*instance].1.info().part(name).is_none() =>
+                {
+                    return Err(BuildError::MissingPart {
+                        scene: self.scene.clone(),
+                        animation: step.animation.clone(),
+                        instance: self.instances[*instance].0.id.clone(),
+                        kind: "part",
+                        name: name.clone(),
+                    });
+                }
+                Slot::Overlay(overlay) if *overlay >= overlay_base + overlays.len() => {
+                    return Err(failure(format!("{path:?} does not exist")));
+                }
+                _ => {}
+            }
+            channel.step = Some(index);
+            placed.push((slot, channel));
+        }
+        let mut parented = Vec::with_capacity(overlays.len());
+        for overlay in overlays {
+            let parent = match overlay.parent {
+                Some(parent_index) => Some(*indices.get(parent_index).ok_or_else(|| {
+                    failure(format!("overlay parent #{parent_index} is not a target"))
+                })?),
+                None => None,
+            };
+            parented.push(PlacedOverlay { overlay, parent });
+        }
+        self.channels.extend(placed);
+        self.overlays.extend(parented);
+        for mut change in states {
+            change.target = indices[change.target];
+            self.states.push(change);
+        }
+        let time = Some((step.start, step.end));
+        for (severity, messages) in [(Severity::Warning, warnings), (Severity::Note, notes)] {
+            for message in messages {
+                let location = self.location(step.targets.first().map(String::as_str), time);
+                self.diagnose(
+                    DiagnosticCode::Animation,
+                    severity,
+                    format!("{}: {message}", step.animation),
+                    location,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Parent instance, position and scale of a placeholder display.
+    fn placeholder_position(
+        &self,
+        placeholder: &PlaceholderSpec,
+    ) -> Result<(Option<usize>, Point, f64), BuildError> {
+        let Some(name) = &placeholder.instance else {
+            let [x, y] = placeholder.at.unwrap_or([self.view_box.x, self.view_box.y]);
+            return Ok((None, Point::new(x, y), placeholder.scale));
+        };
+        let index = self
+            .instances
+            .iter()
+            .position(|(instance, _, _)| &instance.id == name)
+            .ok_or_else(|| BuildError::UnknownInstance {
+                scene: self.scene.clone(),
+                step: usize::MAX,
+                name: name.clone(),
+            })?;
+        let (_, parent_asset, placement) = &self.instances[index];
+        let anchor = placeholder.anchor.as_deref().unwrap_or("display");
+        let point = parent_asset
+            .info()
+            .anchors
+            .get(anchor)
+            .copied()
+            .ok_or_else(|| BuildError::MissingPart {
+                scene: self.scene.clone(),
+                animation: format!("placeholder {}", placeholder.key),
+                instance: name.clone(),
+                kind: "anchor",
+                name: anchor.to_owned(),
+            })?;
+        Ok((Some(index), point, placeholder.scale / placement.scale))
+    }
+
+    fn add_placeholders(&mut self, placeholders: &[PlaceholderSpec]) -> Result<(), BuildError> {
+        for placeholder in placeholders {
+            let scene = self.scene.clone();
+            let asset_name = placeholder.display.asset_name();
+            let asset =
+                self.registry
+                    .asset(asset_name)
+                    .ok_or_else(|| BuildError::UnknownAsset {
+                        scene: scene.clone(),
+                        name: asset_name.to_owned(),
+                    })?;
+            let (parent, at, scale) = self.placeholder_position(placeholder)?;
+            let value = self
+                .values
+                .and_then(|values| values.get(&placeholder.key))
+                .cloned();
+            if value.is_none() && self.missing_placeholders.insert(placeholder.key.clone()) {
+                let location = self.location(placeholder.instance.as_deref(), None);
+                self.diagnose(
+                    DiagnosticCode::MissingPlaceholder,
+                    Severity::Warning,
+                    format!(
+                        "placeholder `{}` has no value, rendered as {}",
+                        placeholder.key,
+                        crate::params::MISSING
+                    ),
+                    location,
+                );
+            }
+            let mut drawing = asset.render();
+            let shown = value
+                .as_ref()
+                .map_or_else(|| crate::params::MISSING.to_owned(), ToString::to_string);
+            drawing.walk_text_mut(&mut |text| {
+                *text = text
+                    .replace("{value}", &shown)
+                    .replace("{unit}", &placeholder.unit);
+            });
+            let origin = asset.info().origin;
+            let mut placed = Element::new("g")
+                .with(
+                    "transform",
+                    format!(
+                        "translate({} {}) scale({}) translate({} {})",
+                        fmt_num(at.x),
+                        fmt_num(at.y),
+                        fmt_num(scale),
+                        fmt_num(-origin.x),
+                        fmt_num(-origin.y)
+                    ),
+                )
+                .child(drawing);
+            if let DisplayStyle::Dial { min, max } = placeholder.display {
+                point_needle(&mut placed, asset, value.as_ref(), min, max);
+            }
+            self.assets_used.insert(asset_name.to_owned());
+            let overlay = Overlay {
+                parent: None,
+                ..Overlay::drawing(placed)
+            };
+            self.overlays.push(PlacedOverlay { overlay, parent });
+        }
+        Ok(())
+    }
+
+    /// Resolves colour tokens and `{key}` text in an imported drawing.
+    fn finish_drawing(
+        &mut self,
+        element: &mut Element,
+        owner: &str,
+        slots: &BTreeMap<String, String>,
+    ) -> Result<(), BuildError> {
+        let mut error = None;
+        let mut unbound = BTreeSet::new();
+        let theme = self.theme;
+        let slot = |name: &str| -> String {
+            slots.get(name).cloned().unwrap_or_else(|| {
+                unbound.insert(name.to_owned());
+                "ink/35".to_owned()
+            })
+        };
+        let slot_cell = std::cell::RefCell::new(slot);
+        let lookup = |name: &str| (slot_cell.borrow_mut())(name);
+        element.walk_mut(&mut |node| {
+            for (key, value) in &mut node.attrs {
+                if paint_attributes().contains(&key.as_str()) {
+                    match theme.resolve(value, key == "fill", &lookup) {
+                        Ok(Paint::Value(resolved)) => *value = resolved,
+                        Ok(Paint::Keep) => {}
+                        Err(paint) => error = error.take().or(Some(paint)),
+                    }
+                } else if key == "style" {
+                    let mut rebuilt = Vec::new();
+                    for declaration in value
+                        .split(';')
+                        .filter(|declaration| !declaration.trim().is_empty())
+                    {
+                        let Some((property, raw)) = declaration.split_once(':') else {
+                            continue;
+                        };
+                        let property = property.trim();
+                        if paint_attributes().contains(&property) {
+                            match theme.resolve(raw, property == "fill", &lookup) {
+                                Ok(Paint::Value(resolved)) => {
+                                    rebuilt.push(format!("{property}:{resolved}"));
+                                }
+                                Ok(Paint::Keep) => {
+                                    rebuilt.push(format!("{property}:{}", raw.trim()));
+                                }
+                                Err(paint) => error = error.take().or(Some(paint)),
+                            }
+                        } else {
+                            rebuilt.push(format!("{property}:{}", raw.trim()));
+                        }
+                    }
+                    *value = rebuilt.join(";");
+                }
+            }
+        });
+        if let Some(error) = error {
+            return Err(BuildError::Paint {
+                scene: self.scene.clone(),
+                instance: owner.to_owned(),
+                error,
+            });
+        }
+        for name in unbound {
+            let location = self.location(Some(owner), None);
+            self.diagnose(
+                DiagnosticCode::UnboundSlot,
+                Severity::Warning,
+                format!("slot `{name}` has no role, drawn as ink/35"),
+                location,
+            );
+        }
+        let values = self.values;
+        let mut missing = Vec::new();
+        element.walk_text_mut(&mut |text| {
+            let (replaced, absent) = substitute(text, &|key| {
+                values
+                    .and_then(|values| values.get(key))
+                    .map(ToString::to_string)
+            });
+            *text = replaced;
+            missing.extend(absent);
+        });
+        for key in missing {
+            if self.missing_placeholders.insert(key.clone()) {
+                let location = self.location(Some(owner), None);
+                self.diagnose(
+                    DiagnosticCode::MissingPlaceholder,
+                    Severity::Warning,
+                    format!(
+                        "placeholder `{key}` has no value, rendered as {}",
+                        crate::params::MISSING
+                    ),
+                    location,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Wraps `part-*` groups listed in `parts` and every `state-*` group in id-bearing `<g>`s, then prefixes ids.
+    fn import(mut drawing: Element, prefix: &str, parts: &BTreeSet<String>) -> Element {
+        fn wrap(element: &mut Element, parts: &BTreeSet<String>) {
+            for child in &mut element.children {
+                let Node::Element(inner) = child else {
+                    continue;
+                };
+                wrap(inner, parts);
+                let wrapper_id = match inner.id() {
+                    Some(id)
+                        if id
+                            .strip_prefix("part-")
+                            .is_some_and(|name| parts.contains(name)) =>
+                    {
+                        format!("-{id}")
+                    }
+                    Some(id) if id.starts_with("state-") => format!("-{id}"),
+                    _ => continue,
+                };
+                let taken = std::mem::take(inner);
+                *inner = Element::new("g").with("id", wrapper_id).child(taken);
+            }
+        }
+        wrap(&mut drawing, parts);
+        drawing.prefix_ids(prefix);
+        drawing
+    }
+
+    fn overlay_element(&mut self, index: usize) -> Result<(Element, Track), BuildError> {
+        let PlacedOverlay {
+            overlay, parent, ..
+        } = &self.overlays[index];
+        let overlay = overlay.clone();
+        let parent = *parent;
+        let id = match parent {
+            Some(instance) => format!("{}--{}", self.instances[instance].0.id, overlay_id(index)),
+            None => overlay_id(index),
+        };
+        let owner = id.clone();
+        let mut content = match &overlay.source {
+            OverlaySource::Asset { name, state } => {
+                let asset = self
+                    .registry
+                    .asset(name)
+                    .ok_or_else(|| BuildError::UnknownAsset {
+                        scene: self.scene.clone(),
+                        name: name.clone(),
+                    })?;
+                self.assets_used.insert(name.clone());
+                let mut drawing = match state {
+                    Some(state) => asset.render_state(state),
+                    None => match &asset.info().default_state {
+                        Some(state) => asset.render_state(state),
+                        None => asset.render(),
+                    },
+                };
+                drawing = Self::import(drawing, &format!("{id}-"), &BTreeSet::new());
+                let origin = asset.info().origin;
+                Element::new("g")
+                    .with(
+                        "transform",
+                        format!(
+                            "translate({} {}) scale({}) translate({} {})",
+                            fmt_num(overlay.at.x),
+                            fmt_num(overlay.at.y),
+                            fmt_num(overlay.scale),
+                            fmt_num(-origin.x),
+                            fmt_num(-origin.y)
+                        ),
+                    )
+                    .child(drawing)
+            }
+            OverlaySource::Drawing(element) => {
+                let mut drawing = element.clone();
+                drawing.prefix_ids(&format!("{id}-"));
+                drawing
+            }
+        };
+        self.finish_drawing(&mut content, &owner, &overlay.slots)?;
+        let wrapper = Element::new("g").with("id", id).child(content);
+        Ok((wrapper, Track::new(overlay.pivot.unwrap_or(overlay.at))))
+    }
+
+    /// One opacity track per state group of instance `index`, switching at its state changes.
+    fn add_state_tracks(&self, index: usize, tracks: &mut BTreeMap<String, Track>) {
+        let (instance, asset, _) = self.instances[index];
+        let info = asset.info();
+        if info.states.is_empty() {
+            return;
+        }
+        let initial = instance
+            .state
+            .clone()
+            .or_else(|| info.default_state.clone())
+            .unwrap_or_default();
+        let mut changes: Vec<&StateChange> = self
+            .states
+            .iter()
+            .filter(|change| change.target == index)
+            .collect();
+        changes.sort_by(|first, second| first.time.total_cmp(&second.time));
+        for state in &info.states {
+            let mut track = Track::new(Point::default());
+            track
+                .channels
+                .push(state_channel(state, &initial, &changes));
+            tracks.insert(state_id(&instance.id, state), track);
+        }
+    }
+
+    /// Adds every recorded channel to the track of the element it drives.
+    fn attach_channels(&self, tracks: &mut BTreeMap<String, Track>) {
+        for (slot, channel) in &self.channels {
+            let id = match slot {
+                Slot::Root(index) => root_id(&self.instances[*index].0.id),
+                Slot::Part(index, name) => part_id(&self.instances[*index].0.id, name),
+                Slot::Overlay(overlay) => match self.overlays[*overlay].parent {
+                    Some(instance) => format!(
+                        "{}--{}",
+                        self.instances[instance].0.id,
+                        overlay_id(*overlay)
+                    ),
+                    None => overlay_id(*overlay),
+                },
+            };
+            if let Some(track) = tracks.get_mut(&id) {
+                track.channels.push(channel.clone());
+            }
+        }
+    }
+
+    fn compose(
+        &mut self,
+        caption: Option<&Caption>,
+    ) -> Result<(Element, BTreeMap<String, Track>), BuildError> {
+        let mut tracks: BTreeMap<String, Track> = BTreeMap::new();
+        let mut root = Element::new("g");
+        let mut scene_overlays = Vec::new();
+        let mut instance_overlays: BTreeMap<usize, (Vec<Element>, Vec<Element>)> = BTreeMap::new();
+        for index in 0..self.overlays.len() {
+            let (element, track) = self.overlay_element(index)?;
+            let id = element.id().unwrap_or_default().to_owned();
+            tracks.insert(id, track);
+            let PlacedOverlay {
+                overlay, parent, ..
+            } = &self.overlays[index];
+            match parent {
+                Some(instance) => {
+                    let entry = instance_overlays.entry(*instance).or_default();
+                    if overlay.behind {
+                        entry.0.push(element);
+                    } else {
+                        entry.1.push(element);
+                    }
+                }
+                None => scene_overlays.push(element),
+            }
+        }
+        for index in 0..self.instances.len() {
+            let (instance, asset, placement) = self.instances[index];
+            let info = asset.info();
+            let animated_parts: BTreeSet<String> = self
+                .channels
+                .iter()
+                .filter_map(|(slot, _)| match slot {
+                    Slot::Part(owner, name) if *owner == index => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            let mut drawing = Self::import(
+                asset.render(),
+                &format!("{}-", instance.id),
+                &animated_parts,
+            );
+            self.finish_drawing(&mut drawing, &instance.id, &instance.slots)?;
+            let affine = placement.affine().matrix();
+            let mut placed = Element::new("g").with(
+                "transform",
+                format!("matrix({})", affine.map(fmt_num).join(" ")),
+            );
+            let (behind, front) = instance_overlays.remove(&index).unwrap_or_default();
+            placed
+                .children
+                .extend(behind.into_iter().map(Node::Element));
+            placed.push(drawing);
+            placed.children.extend(front.into_iter().map(Node::Element));
+            root.push(
+                Element::new("g")
+                    .with("id", root_id(&instance.id))
+                    .child(placed),
+            );
+            tracks.insert(
+                root_id(&instance.id),
+                Track::new(placement.to_scene(info.pivot)),
+            );
+            for part in &animated_parts {
+                let pivot = info
+                    .part(part)
+                    .map_or_else(Point::default, |part| part.pivot);
+                tracks.insert(part_id(&instance.id, part), Track::new(pivot));
+            }
+            self.add_state_tracks(index, &mut tracks);
+        }
+        root.children
+            .extend(scene_overlays.into_iter().map(Node::Element));
+        self.attach_channels(&mut tracks);
+        if let Some(caption) = caption {
+            let mut element = self.caption_element(caption);
+            self.finish_drawing(&mut element, "caption", &BTreeMap::new())?;
+            root.push(element);
+        }
+        Ok((root, tracks))
+    }
+
+    fn caption_element(&self, caption: &Caption) -> Element {
+        let height = self.view_box.height;
+        let size = (height * 0.045).max(8.0);
+        Element::new("g")
+            .with("class", compile::CAPTION_CLASS)
+            .child(
+                Element::new("text")
+                    .with("x", fmt_num(self.view_box.x + size * 0.8))
+                    .with("y", fmt_num(self.view_box.bottom() - size * 0.8))
+                    .with("font-family", "sans-serif")
+                    .with("font-size", fmt_num(size))
+                    .with("fill", "role:ink")
+                    .child(
+                        Element::new("tspan")
+                            .with("font-weight", "bold")
+                            .child(caption.step.as_str()),
+                    )
+                    .child(Node::Text(format!(" {}", caption.text))),
+            )
+    }
+
+    fn check_conflicts(&mut self, timeline: &Timeline) {
+        let mut found = Vec::new();
+        for (id, track) in &timeline.tracks {
+            for (index, first) in track.channels.iter().enumerate() {
+                for second in &track.channels[index + 1..] {
+                    if first.prop != second.prop
+                        || first.step.is_none()
+                        || second.step.is_none()
+                        || first.step == second.step
+                    {
+                        continue;
+                    }
+                    let (Some(first_span), Some(second_span)) =
+                        (first.active_span(), second.active_span())
+                    else {
+                        continue;
+                    };
+                    if first_span.0 < second_span.1 - 1e-6 && second_span.0 < first_span.1 - 1e-6 {
+                        found.push((
+                            id.clone(),
+                            first.prop,
+                            (
+                                first_span.0.max(second_span.0),
+                                first_span.1.min(second_span.1),
+                            ),
+                            first.step,
+                            second.step,
+                        ));
+                    }
+                }
+            }
+        }
+        found.dedup_by(|first, second| first.0 == second.0 && first.1 == second.1);
+        for (id, prop, span, first, second) in found {
+            let instance = id.split("--").next().unwrap_or(&id).to_owned();
+            let location = self.location(Some(&instance), Some(span));
+            self.diagnose(
+                DiagnosticCode::PropertyConflict,
+                Severity::Warning,
+                format!(
+                    "steps {} and {} both drive {prop:?} of `{id}`",
+                    first.unwrap_or_default(),
+                    second.unwrap_or_default()
+                ),
+                location,
+            );
+        }
+    }
+
+    fn sample_times(&self) -> Vec<f64> {
+        let steps = (self.duration * 20.0).ceil().max(1.0);
+        debug_assert!(
+            steps < f64::from(u32::MAX),
+            "scene durations are seconds to minutes"
+        );
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "positive whole number below u32::MAX"
+        )]
+        let count = steps as u32;
+        (0..=count)
+            .map(|sample| self.duration * f64::from(sample) / f64::from(count))
+            .collect()
+    }
+
+    fn check_bounds(&mut self) {
+        let times = self.sample_times();
+        let mut found = Vec::new();
+        for (index, (instance, asset, placement)) in self.instances.iter().enumerate() {
+            let slot = Slot::Root(index);
+            let pivot = placement.to_scene(asset.info().pivot);
+            let mut outside: Option<(f64, f64)> = None;
+            let mut ever_visible = false;
+            for &time in &times {
+                let pose = Self::pose(&self.channels, &slot, time);
+                let bounds: Rect = pose
+                    .affine(pivot)
+                    .then(&placement.affine())
+                    .apply_rect(&asset.info().view_box);
+                if pose.opacity > 0.01 && bounds.intersects(&self.view_box) {
+                    ever_visible = true;
+                }
+                if !self.view_box.contains_rect(&bounds, 0.5) {
+                    outside = Some(outside.map_or((time, time), |(from, _)| (from, time)));
+                }
+            }
+            found.push((instance.id.clone(), outside, ever_visible));
+        }
+        for (instance, outside, ever_visible) in found {
+            if let Some(span) = outside {
+                let location = self.location(Some(&instance), Some(span));
+                self.diagnose(
+                    DiagnosticCode::OutOfBounds,
+                    Severity::Warning,
+                    "leaves the scene's view box".to_owned(),
+                    location,
+                );
+            }
+            if !ever_visible {
+                let location = self.location(Some(&instance), None);
+                self.diagnose(
+                    DiagnosticCode::NeverVisible,
+                    Severity::Note,
+                    "never visible".to_owned(),
+                    location,
+                );
+            }
+        }
+    }
+
+    fn state_at(&self, timeline: &Timeline, time: f64) -> SceneState {
+        let mut instances = BTreeMap::new();
+        for (instance, asset, placement) in &self.instances {
+            let info = asset.info();
+            let pose = timeline
+                .tracks
+                .get(&root_id(&instance.id))
+                .map(|track| track.pose_at(time))
+                .unwrap_or_default();
+            if pose.opacity <= 0.01 {
+                continue;
+            }
+            let state = info
+                .states
+                .iter()
+                .map(|state| {
+                    let opacity = timeline
+                        .tracks
+                        .get(&state_id(&instance.id, state))
+                        .map_or(0.0, |track| track.pose_at(time).opacity);
+                    (state, opacity)
+                })
+                .max_by(|first, second| first.1.total_cmp(&second.1))
+                .map(|(state, _)| state.clone());
+            let parts = info
+                .parts
+                .iter()
+                .filter_map(|part| {
+                    let pose = timeline
+                        .tracks
+                        .get(&part_id(&instance.id, &part.name))?
+                        .pose_at(time);
+                    let neutral = pose.is_identity_transform() && (pose.opacity - 1.0).abs() < 1e-6;
+                    (!neutral).then(|| (part.name.clone(), PartState::from(pose)))
+                })
+                .collect();
+            instances.insert(
+                instance.id.clone(),
+                InstanceState {
+                    asset: instance.asset.clone(),
+                    x: placement.at.x + pose.translate_x,
+                    y: placement.at.y + pose.translate_y,
+                    scale_x: placement.scale * pose.scale_x,
+                    scale_y: placement.scale * pose.scale_y,
+                    rotate: pose.rotate,
+                    opacity: pose.opacity,
+                    state,
+                    slots: instance.slots.clone(),
+                    parts,
+                },
+            );
+        }
+        SceneState { instances }
+    }
+}

@@ -1,0 +1,153 @@
+//! A serialisable inventory of assets, animations, scenes and playlists.
+
+use serde::Serialize;
+
+use crate::animation::{AnimationKind, ParamSpec, Requirements};
+use crate::asset::AssetInfo;
+use crate::geom::ViewBox;
+use crate::params::Params;
+use crate::registry::Registry;
+use crate::scene::{Caption, Scene, StepSpec};
+use crate::sequence::Sequence;
+use crate::state::SceneState;
+
+/// One registered asset.
+#[derive(Debug, Clone, Serialize)]
+pub struct AssetEntry {
+    /// Registry name.
+    pub id: String,
+    /// Parts, states, anchors and slots.
+    #[serde(flatten)]
+    pub info: AssetInfo,
+}
+
+/// One registered animation.
+#[derive(Debug, Clone, Serialize)]
+pub struct AnimationEntry {
+    /// Registry name.
+    pub id: String,
+    /// Motion or indicator.
+    pub kind: AnimationKind,
+    /// Declared parameters.
+    pub params: Vec<ParamSpec>,
+    /// Targets with default parameters.
+    pub requirements: Requirements,
+}
+
+/// One scene.
+#[derive(Debug, Clone, Serialize)]
+pub struct SceneEntry {
+    /// Scene id.
+    pub id: String,
+    /// Visible area.
+    pub view_box: ViewBox,
+    /// Length in seconds.
+    pub duration: f64,
+    /// Caption.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<Caption>,
+    /// First-frame state.
+    pub entry: SceneState,
+    /// Last-frame state.
+    pub exit: SceneState,
+    /// SVG element count.
+    pub element_count: usize,
+    /// Registry names of drawn assets.
+    pub assets_used: Vec<String>,
+    /// Steps with their parameters.
+    pub steps: Vec<StepSpec>,
+}
+
+/// One playlist.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaylistEntry {
+    /// Playlist id.
+    pub id: String,
+    /// Scene ids in play order.
+    pub scenes: Vec<String>,
+    /// Inserted fade lengths in seconds after each scene but the last, `null` where scenes join.
+    pub fades: Vec<Option<f64>>,
+}
+
+/// The whole inventory, serialisable to `manifest.json`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Manifest {
+    /// Assets.
+    pub assets: Vec<AssetEntry>,
+    /// Animations.
+    pub animations: Vec<AnimationEntry>,
+    /// Scenes.
+    pub scenes: Vec<SceneEntry>,
+    /// Playlists.
+    pub playlists: Vec<PlaylistEntry>,
+}
+
+impl Manifest {
+    /// Lists every asset and animation in `registry`.
+    #[must_use]
+    pub fn new(registry: &Registry) -> Self {
+        Self {
+            assets: registry
+                .assets()
+                .map(|(id, asset)| AssetEntry {
+                    id: id.to_owned(),
+                    info: asset.info().clone(),
+                })
+                .collect(),
+            animations: registry
+                .animations()
+                .map(|(id, animation)| AnimationEntry {
+                    id: id.to_owned(),
+                    kind: animation.kind(),
+                    params: animation.params(),
+                    requirements: animation.requirements(&Params::new()),
+                })
+                .collect(),
+            scenes: Vec::new(),
+            playlists: Vec::new(),
+        }
+    }
+
+    /// Adds a scene.
+    pub fn add_scene(&mut self, scene: &dyn Scene) -> &mut Self {
+        self.scenes.push(SceneEntry {
+            id: scene.id().to_owned(),
+            view_box: scene.view_box(),
+            duration: scene.duration().as_secs_f64(),
+            caption: scene.caption().cloned(),
+            entry: scene.entry_state().clone(),
+            exit: scene.exit_state().clone(),
+            element_count: scene.element_count(),
+            assets_used: scene.assets_used().into_iter().map(str::to_owned).collect(),
+            steps: scene.steps().to_vec(),
+        });
+        self
+    }
+
+    /// Adds a playlist.
+    pub fn add_playlist(&mut self, sequence: &Sequence) -> &mut Self {
+        self.playlists.push(PlaylistEntry {
+            id: sequence.id().to_owned(),
+            scenes: sequence
+                .scenes()
+                .iter()
+                .map(|scene| scene.id().to_owned())
+                .collect(),
+            fades: sequence
+                .fades()
+                .iter()
+                .map(|fade| fade.as_ref().map(|fade| fade.duration.as_secs_f64()))
+                .collect(),
+        });
+        self
+    }
+
+    /// Pretty JSON.
+    ///
+    /// # Panics
+    /// Never: every field serialises to JSON.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("manifest types serialise to JSON")
+    }
+}
