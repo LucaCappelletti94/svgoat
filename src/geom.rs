@@ -1,0 +1,233 @@
+//! Points, rectangles and affine transforms in SVG user units.
+
+use serde::{Deserialize, Serialize};
+
+/// A point in SVG user units.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Point {
+    /// Horizontal coordinate.
+    pub x: f64,
+    /// Vertical coordinate, growing downwards.
+    pub y: f64,
+}
+
+impl Point {
+    /// Builds a point.
+    #[must_use]
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+
+    /// Euclidean distance to `other`.
+    #[must_use]
+    pub fn distance(self, other: Self) -> f64 {
+        (self.x - other.x).hypot(self.y - other.y)
+    }
+}
+
+/// An axis-aligned rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Rect {
+    /// Left edge.
+    pub x: f64,
+    /// Top edge.
+    pub y: f64,
+    /// Width, never negative.
+    pub width: f64,
+    /// Height, never negative.
+    pub height: f64,
+}
+
+/// The visible area of a scene, in SVG `viewBox` order.
+pub type ViewBox = Rect;
+
+impl Rect {
+    /// Builds a rectangle.
+    #[must_use]
+    pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Smallest rectangle containing every point, `None` for no points.
+    #[must_use]
+    pub fn from_points(points: impl IntoIterator<Item = Point>) -> Option<Self> {
+        let mut iter = points.into_iter();
+        let first = iter.next()?;
+        let (mut min, mut max) = (first, first);
+        for point in iter {
+            min.x = min.x.min(point.x);
+            min.y = min.y.min(point.y);
+            max.x = max.x.max(point.x);
+            max.y = max.y.max(point.y);
+        }
+        Some(Self::new(min.x, min.y, max.x - min.x, max.y - min.y))
+    }
+
+    /// Right edge.
+    #[must_use]
+    pub fn right(&self) -> f64 {
+        self.x + self.width
+    }
+
+    /// Bottom edge.
+    #[must_use]
+    pub fn bottom(&self) -> f64 {
+        self.y + self.height
+    }
+
+    /// Centre point.
+    #[must_use]
+    pub fn center(&self) -> Point {
+        Point::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
+
+    /// The four corners, clockwise from top-left.
+    #[must_use]
+    pub fn corners(&self) -> [Point; 4] {
+        [
+            Point::new(self.x, self.y),
+            Point::new(self.right(), self.y),
+            Point::new(self.right(), self.bottom()),
+            Point::new(self.x, self.bottom()),
+        ]
+    }
+
+    /// Smallest rectangle containing both.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        Self::from_points(self.corners().into_iter().chain(other.corners())).unwrap_or(*self)
+    }
+
+    /// Whether `other` lies entirely inside, with `tolerance` units of slack.
+    #[must_use]
+    pub fn contains_rect(&self, other: &Self, tolerance: f64) -> bool {
+        other.x >= self.x - tolerance
+            && other.y >= self.y - tolerance
+            && other.right() <= self.right() + tolerance
+            && other.bottom() <= self.bottom() + tolerance
+    }
+
+    /// Whether the two rectangles share any area.
+    #[must_use]
+    pub fn intersects(&self, other: &Self) -> bool {
+        self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+}
+
+/// A 2D affine transform `[a b c d e f]` in SVG matrix order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Affine {
+    m: [f64; 6],
+}
+
+impl Default for Affine {
+    fn default() -> Self {
+        Self::from_matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    }
+}
+
+impl Affine {
+    /// Builds a transform from SVG `matrix(a b c d e f)` components.
+    #[must_use]
+    pub const fn from_matrix(m: [f64; 6]) -> Self {
+        Self { m }
+    }
+
+    /// SVG `matrix(a b c d e f)` components.
+    #[must_use]
+    pub const fn matrix(&self) -> [f64; 6] {
+        self.m
+    }
+
+    /// Translation.
+    #[must_use]
+    pub const fn translate(x: f64, y: f64) -> Self {
+        Self::from_matrix([1.0, 0.0, 0.0, 1.0, x, y])
+    }
+
+    /// Scaling about the origin.
+    #[must_use]
+    pub const fn scale(x: f64, y: f64) -> Self {
+        Self::from_matrix([x, 0.0, 0.0, y, 0.0, 0.0])
+    }
+
+    /// Rotation about the origin, in degrees, clockwise on screen.
+    #[must_use]
+    pub fn rotate(degrees: f64) -> Self {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Self::from_matrix([cos, sin, -sin, cos, 0.0, 0.0])
+    }
+
+    /// Horizontal skew, in degrees.
+    #[must_use]
+    pub fn skew_x(degrees: f64) -> Self {
+        Self::from_matrix([1.0, 0.0, degrees.to_radians().tan(), 1.0, 0.0, 0.0])
+    }
+
+    /// `self` applied after `inner`, as SVG nests `transform="self inner"`.
+    #[must_use]
+    #[expect(clippy::many_single_char_names, reason = "SVG matrix component names")]
+    pub fn then(&self, inner: &Self) -> Self {
+        let [a, b, c, d, e, f] = self.m;
+        let [a2, b2, c2, d2, e2, f2] = inner.m;
+        Self::from_matrix([
+            a * a2 + c * b2,
+            b * a2 + d * b2,
+            a * c2 + c * d2,
+            b * c2 + d * d2,
+            a * e2 + c * f2 + e,
+            b * e2 + d * f2 + f,
+        ])
+    }
+
+    /// Maps a point.
+    #[must_use]
+    #[expect(clippy::many_single_char_names, reason = "SVG matrix component names")]
+    pub fn apply(&self, point: Point) -> Point {
+        let [a, b, c, d, e, f] = self.m;
+        Point::new(a * point.x + c * point.y + e, b * point.x + d * point.y + f)
+    }
+
+    /// Bounding box of a mapped rectangle.
+    #[must_use]
+    pub fn apply_rect(&self, rect: &Rect) -> Rect {
+        Rect::from_points(rect.corners().map(|corner| self.apply(corner))).unwrap_or(*rect)
+    }
+
+    /// Parses an SVG `transform` attribute.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let parsed: svgtypes::Transform = text.parse().ok()?;
+        Some(Self::from_matrix([
+            parsed.a, parsed.b, parsed.c, parsed.d, parsed.e, parsed.f,
+        ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composition_matches_svg_nesting_order() {
+        let outer = Affine::translate(10.0, 0.0);
+        let inner = Affine::scale(2.0, 2.0);
+        let point = outer.then(&inner).apply(Point::new(1.0, 1.0));
+        assert_eq!(point, Point::new(12.0, 2.0));
+    }
+
+    #[test]
+    fn parsed_transform_matches_composition() {
+        let parsed = Affine::parse("translate(5 5) rotate(90)").unwrap();
+        let point = parsed.apply(Point::new(1.0, 0.0));
+        assert!((point.x - 5.0).abs() < 1e-9 && (point.y - 6.0).abs() < 1e-9);
+    }
+}
