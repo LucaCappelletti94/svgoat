@@ -944,7 +944,7 @@ fn asset_style_paints_override_presentation_paints() {
     let document = roxmltree::Document::parse(&svg).unwrap();
     let rectangle = document
         .descendants()
-        .find(|node| node.has_tag_name("rect"))
+        .find(|node| node.has_tag_name("rect") && node.attribute("fill").is_some())
         .unwrap();
     assert_eq!(
         rectangle.attribute("style"),

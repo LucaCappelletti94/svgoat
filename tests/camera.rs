@@ -1,4 +1,4 @@
-//! The camera: entry framings, `camera` steps, frame-unit strokes and camera joins.
+//! Camera entry framings, steps, frame-unit strokes and joins.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -204,6 +204,20 @@ fn stroke_widths(svg: &str) -> Vec<f64> {
         .skip(1)
         .map(|rest| rest.split('"').next().unwrap().parse().unwrap())
         .collect()
+}
+
+#[test]
+fn scaled_instance_overlays_keep_scene_stroke_widths() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(svgoat::InstanceSpec::new("item", "box", [100.0, 200.0]).scale(2.0))
+        .step("pulse", &["item"], 0.0, 2.0, Params::new())
+        .build()
+        .unwrap()
+        .output;
+    let svg = scene.render(&RenderCtx::default()).into_string();
+    assert!(stroke_widths(&svg).contains(&1.5), "{svg}");
+    assert!(!stroke_widths(&svg).contains(&3.0), "{svg}");
 }
 
 #[test]

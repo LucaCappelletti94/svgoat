@@ -1,4 +1,4 @@
-//! The camera: the framing of a scene, sampled into the track of a group around its content.
+//! Scene framing sampled into the track around its content.
 
 use serde::{Deserialize, Serialize};
 

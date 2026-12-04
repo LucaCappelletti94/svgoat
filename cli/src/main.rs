@@ -143,9 +143,14 @@ impl PlaylistItem {
             Self::Entry(PlaylistEntry {
                 cut: false,
                 camera: Some(seconds),
-                ..
+                scene: name,
             }) if seconds.is_finite() && *seconds > 0.0 => {
-                Ok(builder.camera(scene, Duration::from_secs_f64(*seconds)))
+                let duration =
+                    Duration::try_from_secs_f64(*seconds).map_err(|_| CliError::Entrance {
+                        playlist: playlist.to_owned(),
+                        scene: name.clone(),
+                    })?;
+                Ok(builder.camera(scene, duration))
             }
             Self::Entry(entry) => Err(CliError::Entrance {
                 playlist: playlist.to_owned(),

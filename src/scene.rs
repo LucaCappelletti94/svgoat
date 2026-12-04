@@ -880,7 +880,7 @@ struct Compositor<'a> {
     /// Framings over the scene.
     shots: Shots,
     /// `camera` steps, played once every other step has moved its targets.
-    camera_steps: Vec<(usize, StepSpec)>,
+    camera_steps: Vec<(usize, usize, StepSpec)>,
     /// End of the last `camera` step played.
     camera_end: f64,
 }
@@ -1329,6 +1329,27 @@ fn state_channel(state: &str, initial: &str, changes: &[&StateChange]) -> Channe
 }
 
 impl<'a> Compositor<'a> {
+    /// Mount of `instance` on the instance it is attached to or contained in, if any.
+    fn parent_mount(
+        spec: &SceneSpec,
+        registry: &Registry,
+        scene: &str,
+        instance: &InstanceSpec,
+    ) -> Result<Option<Mount>, BuildError> {
+        let (to, anchor, contained) = match (&instance.attach, &instance.inside) {
+            (Some(_), Some(_)) => {
+                return Err(BuildError::TwoParents {
+                    scene: scene.to_owned(),
+                    instance: instance.id.clone(),
+                });
+            }
+            (Some(attach), None) => (attach.to.as_str(), attach.anchor.as_str(), false),
+            (None, Some(container)) => (container.as_str(), "inside", true),
+            (None, None) => return Ok(None),
+        };
+        Self::mount(spec, registry, to, anchor, contained).map(Some)
+    }
+
     fn new(
         spec: &'a SceneSpec,
         registry: &'a Registry,
@@ -1372,28 +1393,13 @@ impl<'a> Compositor<'a> {
                 scale: instance.scale,
                 origin: asset.info().origin,
             };
-            let parent = match (&instance.attach, &instance.inside) {
-                (Some(_), Some(_)) => {
-                    return Err(BuildError::TwoParents {
-                        scene,
-                        instance: instance.id.clone(),
-                    });
-                }
-                (Some(attach), None) => Some((attach.to.as_str(), attach.anchor.as_str(), false)),
-                (None, Some(container)) => Some((container.as_str(), "inside", true)),
-                (None, None) => None,
-            };
-            let mount = match parent {
-                Some((to, anchor, contained)) => {
-                    let mount = Self::mount(spec, registry, to, anchor, contained)?;
-                    placement.at = Point::new(
-                        mount.anchor.x + placement.at.x,
-                        mount.anchor.y + placement.at.y,
-                    );
-                    Some(mount)
-                }
-                None => None,
-            };
+            let mount = Self::parent_mount(spec, registry, &scene, instance)?;
+            if let Some(mount) = &mount {
+                placement.at = Point::new(
+                    mount.anchor.x + placement.at.x,
+                    mount.anchor.y + placement.at.y,
+                );
+            }
             channels.extend(
                 instance
                     .pose
@@ -1635,6 +1641,7 @@ impl<'a> Compositor<'a> {
         spec: SceneSpec,
         inherited: Option<CameraState>,
     ) -> Result<Built<StandardScene>, BuildError> {
+        let entry_instances = self.instances.len();
         let mut acts: BTreeMap<_, _> = self
             .instances
             .iter()
@@ -1668,9 +1675,9 @@ impl<'a> Compositor<'a> {
             self.apply_step(position, *index, step)?;
         }
         self.check_transfers()?;
-        self.frame_entry(spec.camera.as_ref(), inherited)?;
-        for (index, step) in std::mem::take(&mut self.camera_steps) {
-            self.camera_step(index, &step)?;
+        self.frame_entry(spec.camera.as_ref(), inherited, entry_instances)?;
+        for (index, target, step) in std::mem::take(&mut self.camera_steps) {
+            self.camera_step(index, target, &step)?;
         }
         self.add_placeholders(&spec.placeholders)?;
         let (root, tracks) = self.compose(spec.caption.as_ref())?;
@@ -1868,7 +1875,16 @@ impl<'a> Compositor<'a> {
             return self.place_into(index, step);
         }
         if step.animation == CAMERA {
-            self.camera_steps.push((index, step.clone()));
+            let [name] = step.targets.as_slice() else {
+                return Err(BuildError::TargetCount {
+                    scene,
+                    animation: CAMERA.to_owned(),
+                    got: step.targets.len(),
+                    expected: "1".to_owned(),
+                });
+            };
+            let target = self.find_instance(index, name)?;
+            self.camera_steps.push((index, target, step.clone()));
             return Ok(());
         }
         let animation = self.registry.animation(&step.animation).ok_or_else(|| {
@@ -2429,7 +2445,10 @@ impl<'a> Compositor<'a> {
                 "transform",
                 format!("matrix({})", affine.map(fmt_num).join(" ")),
             );
-            let (behind, front) = instance_overlays.remove(&index).unwrap_or_default();
+            let (mut behind, mut front) = instance_overlays.remove(&index).unwrap_or_default();
+            for overlay in behind.iter_mut().chain(&mut front) {
+                divide_strokes(overlay, self.total_scale(index));
+            }
             placed
                 .children
                 .extend(behind.into_iter().map(Node::Element));
@@ -3423,6 +3442,7 @@ impl<'a> Compositor<'a> {
         &mut self,
         spec: Option<&CameraSpec>,
         inherited: Option<CameraState>,
+        entry_instances: usize,
     ) -> Result<(), BuildError> {
         let fail = |error| BuildError::Camera {
             scene: self.scene.clone(),
@@ -3431,8 +3451,7 @@ impl<'a> Compositor<'a> {
         };
         let start = match spec {
             Some(spec) => {
-                let target = self
-                    .instances
+                let target = self.instances[..entry_instances]
                     .iter()
                     .rposition(|placed| placed.spec.id == spec.target)
                     .ok_or_else(|| fail(CameraError::UnknownTarget(spec.target.clone())))?;
@@ -3454,17 +3473,13 @@ impl<'a> Compositor<'a> {
 
     /// Moves the camera to frame the step's target at `zoom` along the `via` points, or keeps it
     /// on the target with the offset it starts with when `follow`.
-    fn camera_step(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+    fn camera_step(
+        &mut self,
+        index: usize,
+        target: usize,
+        step: &StepSpec,
+    ) -> Result<(), BuildError> {
         let scene = self.scene.clone();
-        let [name] = step.targets.as_slice() else {
-            return Err(BuildError::TargetCount {
-                scene,
-                animation: CAMERA.to_owned(),
-                got: step.targets.len(),
-                expected: "1".to_owned(),
-            });
-        };
-        let target = self.find_instance(index, name)?;
         let fail = |error| BuildError::Camera {
             scene: scene.clone(),
             step: Some(index),

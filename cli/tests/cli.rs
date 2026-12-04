@@ -594,6 +594,7 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
     for entry in [
         "{ scene = \"s2-mix\", camera = 0.5, cut = true }",
         "{ scene = \"s2-mix\", camera = -1.0 }",
+        "{ scene = \"s2-mix\", camera = 1e20 }",
     ] {
         project.replace(
             "playlists.toml",

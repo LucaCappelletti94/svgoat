@@ -83,6 +83,41 @@ fn position(text: &str, id: &str) -> usize {
 }
 
 #[test]
+fn camera_targets_precede_later_containment_copies() {
+    let (registry, theme) = (registry(), theme());
+    for entry in [false, true] {
+        let builder = SceneBuilder::new("shot", VIEW, Duration::from_secs(3), &registry, &theme)
+            .instance("pebble", "pebble", [100.0, 200.0])
+            .instance("jar", "jar", [300.0, 250.0]);
+        let builder = if entry {
+            builder.camera("pebble", 2.0)
+        } else {
+            builder.step(
+                "camera",
+                &["pebble"],
+                0.0,
+                1.0,
+                Params::new().with("zoom", 2.0),
+            )
+        };
+        let scene = builder
+            .step("place-into", &["pebble", "jar"], 1.0, 3.0, Params::new())
+            .build()
+            .unwrap()
+            .output;
+        let framing = if entry {
+            scene.entry_state()
+        } else {
+            scene.exit_state()
+        }
+        .camera
+        .unwrap();
+        assert!((framing.x - 100.0).abs() < 1e-6, "{framing:?}");
+        assert!((framing.y - 190.0).abs() < 1e-6, "{framing:?}");
+    }
+}
+
+#[test]
 fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
     let (registry, theme) = (registry(), theme());
     let built = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)

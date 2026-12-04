@@ -87,6 +87,7 @@ function scheduleTick() {
     if (playing && current.dataset.lead && elapsed >= fadeDuration + leadDuration) {
       delete current.dataset.lead;
       current.shadowRoot.innerHTML = frame + scenes[index].svg;
+      animations(current).forEach(animation => { animation.currentTime = elapsed - fadeDuration - leadDuration; });
     }
     if (playing && elapsed >= scenes[index].duration * 1000 + fadeDuration + leadDuration) {
       if (index + 1 < scenes.length) show(index + 1);
