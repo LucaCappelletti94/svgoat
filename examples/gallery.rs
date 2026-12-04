@@ -33,6 +33,7 @@ const DEMO_ASSETS: &[(&str, &str)] = &[
     ("cold", "tube"),
     ("cross-fade", "tube"),
     ("done", "tube"),
+    ("draw-on", "dial"),
     ("drying", "tube"),
     ("fade", "tube"),
     ("hazard", "bottle"),
@@ -83,11 +84,14 @@ fn demo(
     let mut targets = Vec::new();
     let count = f64::from(u32::try_from(requirements.targets.len()).unwrap_or(u32::MAX));
     for (index, requirement) in requirements.targets.iter().enumerate() {
-        let needs_state = specifications.iter().any(|parameter| {
-            parameter.kind == ParamKind::Text
-                && parameter.default.is_none()
-                && parameter.name == "to"
-        });
+        let required = |name: &str| {
+            specifications.iter().any(|parameter| {
+                parameter.kind == ParamKind::Text
+                    && parameter.default.is_none()
+                    && parameter.name == name
+            })
+        };
+        let (needs_state, needs_part) = (required("to"), required("part"));
         let compatible = |asset: &dyn svgoat::Asset| {
             requirement
                 .parts
@@ -98,6 +102,7 @@ fn demo(
                     .iter()
                     .all(|anchor| asset.info().anchors.contains_key(anchor))
                 && (!needs_state || asset.info().states.len() > 1)
+                && (!needs_part || !asset.info().parts.is_empty())
         };
         let preferred = DEMO_ASSETS
             .iter()
@@ -125,6 +130,9 @@ fn demo(
         }
         if needs_state && let Some(state) = asset.info().states.last() {
             params = params.with("to", ParamValue::Text(state.clone()));
+        }
+        if needs_part && let Some(part) = asset.info().parts.first() {
+            params = params.with("part", ParamValue::Text(part.name.clone()));
         }
         builder = builder.instance_spec(instance);
         targets.push(identifier);
