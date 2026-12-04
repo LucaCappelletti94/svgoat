@@ -1,4 +1,4 @@
-//! Standard composites: an act, the `done` check on what the act changed, and a hold.
+//! Standard composites combine optional acts with a `done` check and a hold.
 
 use crate::composite::{Composite, CompositeStep};
 use crate::params::Params;

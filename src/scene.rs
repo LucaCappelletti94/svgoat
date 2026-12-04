@@ -1584,7 +1584,14 @@ impl<'a> Compositor<'a> {
             .iter()
             .map(|placed| (placed.spec.id.as_str(), placed.asset.info().act.as_deref()))
             .collect();
-        let steps = composite::expand(&self.scene, &spec.steps, self.registry, &spec.marks, &acts)?;
+        let steps = composite::expand(
+            &self.scene,
+            self.duration,
+            &spec.steps,
+            self.registry,
+            &spec.marks,
+            &acts,
+        )?;
         let mut order: Vec<usize> = (0..steps.len()).collect();
         order.sort_by(|&first, &second| {
             let (first, second) = (&steps[first].1, &steps[second].1);
@@ -1595,7 +1602,7 @@ impl<'a> Compositor<'a> {
         });
         for position in order {
             let (index, step) = &steps[position];
-            self.apply_step(*index, step)?;
+            self.apply_step(position, *index, step)?;
         }
         self.check_transfers()?;
         self.add_placeholders(&spec.placeholders)?;
@@ -1618,7 +1625,7 @@ impl<'a> Compositor<'a> {
             root,
             tracks,
         };
-        self.check_conflicts(&timeline);
+        self.check_conflicts(&timeline, &steps);
         self.check_bounds();
         let count = timeline.root.count() + timeline.defs.iter().map(Element::count).sum::<usize>();
         let limit = spec.element_limit.unwrap_or(DEFAULT_ELEMENT_LIMIT);
@@ -1771,17 +1778,13 @@ impl<'a> Compositor<'a> {
         Ok(indices)
     }
 
-    fn apply_step(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+    fn apply_step(
+        &mut self,
+        position: usize,
+        index: usize,
+        step: &StepSpec,
+    ) -> Result<(), BuildError> {
         let scene = self.scene.clone();
-        if !(step.start >= -1e-9 && step.start <= step.end && step.end <= self.duration + 1e-9) {
-            return Err(BuildError::InvalidSpan {
-                scene,
-                step: index,
-                start: step.start,
-                end: step.end,
-                duration: self.duration,
-            });
-        }
         if step.animation == RELEASE {
             return self.release(index, step);
         }
@@ -1833,7 +1836,10 @@ impl<'a> Compositor<'a> {
                 animation: step.animation.clone(),
                 message: error.0,
             })?;
-        let output = context.out;
+        let mut output = context.out;
+        for (_, channel) in &mut output.channels {
+            channel.step = Some(position);
+        }
         drop(targets);
         self.merge_output(index, step, &indices, overlay_base, output)
     }
@@ -1861,7 +1867,7 @@ impl<'a> Compositor<'a> {
             message,
         };
         let mut placed = Vec::with_capacity(channels.len());
-        for (path, mut channel) in channels {
+        for (path, channel) in channels {
             let slot = slot_for(indices, overlay_base, &path);
             match &slot {
                 Slot::Root(instance) | Slot::Part(instance, _) if *instance == usize::MAX => {
@@ -1883,7 +1889,6 @@ impl<'a> Compositor<'a> {
                 }
                 _ => {}
             }
-            channel.step = Some(index);
             placed.push((slot, channel));
         }
         let base = format!("{}:{}", step.animation, step.targets.join("+"));
@@ -2631,7 +2636,7 @@ impl<'a> Compositor<'a> {
             )
     }
 
-    fn check_conflicts(&mut self, timeline: &Timeline) {
+    fn check_conflicts(&mut self, timeline: &Timeline, steps: &[(usize, StepSpec)]) {
         let mut found = Vec::new();
         for (id, track) in &timeline.tracks {
             for (index, first) in track.channels.iter().enumerate() {
@@ -2672,8 +2677,8 @@ impl<'a> Compositor<'a> {
                 Severity::Warning,
                 format!(
                     "steps {} and {} both drive {prop:?} of `{id}`",
-                    first.unwrap_or_default(),
-                    second.unwrap_or_default()
+                    steps[first.unwrap_or_default()].0,
+                    steps[second.unwrap_or_default()].0
                 ),
                 location,
             );

@@ -64,10 +64,12 @@ fn is_empty(params: &Params) -> bool {
 /// Returns [`BuildError::Composite`] for a composite that calls itself, has no positive length,
 /// places an inner step outside its beats, names an unknown role, lacks a param or plays the act
 /// of a drawing naming none, [`BuildError::TargetCount`] for a call whose targets do not match the
-/// roles, [`BuildError::UnknownInstance`] for an act of an instance missing from `acts`, and
-/// [`BuildError::UnknownMark`] for a mark the scene lacks.
+/// roles, [`BuildError::UnknownInstance`] for an unknown composite target,
+/// [`BuildError::InvalidSpan`] for a step outside the scene, and [`BuildError::UnknownMark`]
+/// for a mark the scene lacks.
 pub(crate) fn expand(
     scene: &str,
+    duration: f64,
     steps: &[StepSpec],
     registry: &Registry,
     marks: &BTreeMap<String, [f64; 2]>,
@@ -75,6 +77,7 @@ pub(crate) fn expand(
 ) -> Result<Vec<(usize, StepSpec)>, BuildError> {
     let mut expansion = Expansion {
         scene,
+        duration,
         index: 0,
         registry,
         marks,
@@ -91,6 +94,7 @@ pub(crate) fn expand(
 /// Expansion of one scene's steps.
 struct Expansion<'a> {
     scene: &'a str,
+    duration: f64,
     /// Index of the scene step being expanded.
     index: usize,
     registry: &'a Registry,
@@ -113,6 +117,15 @@ impl Expansion<'_> {
     /// Adds `step`, or the steps it expands to when it names a composite, `within` holding the
     /// composites being expanded around it.
     fn unfold(&mut self, step: StepSpec, within: &mut Vec<String>) -> Result<(), BuildError> {
+        if !(step.start >= -1e-9 && step.start <= step.end && step.end <= self.duration + 1e-9) {
+            return Err(BuildError::InvalidSpan {
+                scene: self.scene.to_owned(),
+                step: self.index,
+                start: step.start,
+                end: step.end,
+                duration: self.duration,
+            });
+        }
         let Some(composite) = self.registry.composite(&step.animation) else {
             let params = self.marked(&step.params)?;
             self.out.push((self.index, StepSpec { params, ..step }));
@@ -129,6 +142,15 @@ impl Expansion<'_> {
                 got: step.targets.len(),
                 expected: composite.roles.len().to_string(),
             });
+        }
+        for target in &step.targets {
+            if !self.acts.contains_key(target.as_str()) {
+                return Err(BuildError::UnknownInstance {
+                    scene: self.scene.to_owned(),
+                    step: self.index,
+                    name: target.clone(),
+                });
+            }
         }
         if !(composite.beats.is_finite() && composite.beats > 0.0) {
             return Err(self.fail(name, CompositeError::Beats(composite.beats)));
@@ -185,15 +207,12 @@ impl Expansion<'_> {
 
     /// The act the drawing of `instance`, bound in composite `name`, names.
     fn act(&self, name: &str, instance: &str) -> Result<String, BuildError> {
-        match self.acts.get(instance) {
-            Some(Some(act)) => Ok((*act).to_owned()),
-            Some(None) => Err(self.fail(name, CompositeError::NoAct(instance.to_owned()))),
-            None => Err(BuildError::UnknownInstance {
-                scene: self.scene.to_owned(),
-                step: self.index,
-                name: instance.to_owned(),
-            }),
-        }
+        self.acts
+            .get(instance)
+            .copied()
+            .flatten()
+            .map(str::to_owned)
+            .ok_or_else(|| self.fail(name, CompositeError::NoAct(instance.to_owned())))
     }
 
     /// `params` with every `mark:NAME` value replaced by the point of mark `NAME`.

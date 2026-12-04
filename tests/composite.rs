@@ -626,3 +626,98 @@ fn an_inner_step_plays_the_act_its_tool_drawing_names() {
         }
     );
 }
+
+#[test]
+fn overlapping_inner_moves_report_the_scene_step() {
+    let mut registry = registry();
+    registry.register_composite(
+        "conflicting",
+        Composite {
+            roles: vec!["item".to_owned()],
+            beats: 1.0,
+            params: Params::new(),
+            steps: vec![
+                inner(
+                    "move",
+                    &["item"],
+                    Params::new().with("to", [120.0, 100.0]),
+                    0.0,
+                    1.0,
+                ),
+                inner(
+                    "move",
+                    &["item"],
+                    Params::new().with("to", [140.0, 100.0]),
+                    0.0,
+                    1.0,
+                ),
+            ],
+        },
+    );
+    let theme = theme();
+    let built = SceneBuilder::new("dock", VIEW, Duration::from_secs(4), &registry, &theme)
+        .instance("item", "box", [100.0, 100.0])
+        .step("confirm", &["item"], 0.0, 1.0, Params::new())
+        .step("conflicting", &["item"], 1.0, 3.0, Params::new())
+        .build()
+        .unwrap();
+    let conflict = built
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == svgoat::DiagnosticCode::PropertyConflict)
+        .expect("overlapping inner moves must conflict");
+    assert!(conflict.message.starts_with("steps 1 and 1 both drive"));
+}
+
+#[test]
+fn unused_composite_roles_require_known_instances() {
+    assert_eq!(
+        scene(
+            &registry(),
+            &[("photograph", &["ghost", "item"], 0.0, 4.0, Params::new())]
+        )
+        .unwrap_err(),
+        BuildError::UnknownInstance {
+            scene: "dock".to_owned(),
+            step: 0,
+            name: "ghost".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn composite_spans_must_fit_the_scene_even_without_inner_steps() {
+    let mut registry = registry();
+    registry.register_composite(
+        "empty",
+        Composite {
+            roles: vec!["item".to_owned()],
+            beats: 1.0,
+            params: Params::new(),
+            steps: Vec::new(),
+        },
+    );
+    for animation in ["confirm", "empty"] {
+        for (start, end) in [(0.0, 6.0), (-1.0, 2.0), (2.0, 1.0)] {
+            assert_eq!(
+                scene(
+                    &registry,
+                    &[(animation, &["item"], start, end, Params::new())]
+                )
+                .unwrap_err(),
+                BuildError::InvalidSpan {
+                    scene: "dock".to_owned(),
+                    step: 0,
+                    start,
+                    end,
+                    duration: 4.0,
+                }
+            );
+        }
+        scene(
+            &registry,
+            &[(animation, &["item"], -0.5e-9, 4.0 + 0.5e-9, Params::new())],
+        )
+        .unwrap();
+    }
+}
