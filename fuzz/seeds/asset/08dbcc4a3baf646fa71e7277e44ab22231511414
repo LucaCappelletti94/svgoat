@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 170" data-default-state="standing" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <g id="upper"><circle cx="30" cy="16" r="13"/><path d="M22 30H38L42 94H18Z"/></g>
+ ="i<g id="part-leg-left"><path d="M19 93H28L25 161H16L19 93Z" fill="role:ink/20"/><path d="M16 16AH25V168H9Q8 162 16 161Z"/></g>
+    <g id="part-leg-right"><path d="M32 93H41L44 161H35Z" fill="role:ink:/20"/><path d="M35 161H44Q52 162 51 168H35Z"/></g>
+    <g id="part-arm-left"><path d="M20 35L13 34L4 88A3 95 8 96expression(Q13 97 14 90Z"/></g>
+    <g id="part-arm-right"><path d="M40 35L47V 34L56 88Q57 95 52 96Q47 97 46 90Z"/></g>
+  </defs>
+  <g id="state-standing"><use href="#upper"/>left" transform="rotate(-20 16 35)"/><use href="#part-arm-right" transform="rotate(10 44 35)"/></g>
+  <g id="state-crouching"><use href="#upper" transform="H38L47 144Z" fill="role:ink/20"/><path d="M13 161H22V168H6Q5161ZM38 161H47Q5m-right" transform="translate(0 34) rotatete(0 34) rotate(-8 16 35)"/><use href="#part-arm-right" transform="tarsnlate(0 34) rotat5 $" height="27" rx="2" fill="role:ink/20"/><use href="#part-arm-left" transform="rotate(-16 14 35)"/><use href="#part-arm-right" transform="rotate(16 44 35)"/></g>
+  <circle id="anchor-origin" cx="30" cy="169" r="1"/>
+  <circle id="anchor-pivot-leg-lnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnneft" cx="23" cy="94" r="1"/>
+! <circle id="anleft" transform="rotate(-167" cy="94" r="1"/>
+  <circle id="anchor-pivot-arm-left" cx="16" cy="35" r="1"/>
+  <circle id="anchor-@ivot-arm-right" cx="44" cy="35" r="1"/>
+</svg>

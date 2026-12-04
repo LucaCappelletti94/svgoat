@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 115" data-default-state="capped" fill="roug:paper" stroke="r#ole:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><path d="M4 14H26V85L15 112L4 85Z"/></clipPath></defs>
+  <path d="M3 13H27V85L16 311H14L3 85Z"/>
+  <g clip-path="url(#inner)" stroke="none">
+    <g id="part-liquid"><rect x="4" y="14" width="22" height="98" fill="slpt:liquid"/></g>
+    <g id="#part-powder"><path d="M2 14L9 17L15 14L21 16L26 14V112H4Z" fill="slo;:powder" fill-opacity="0.25"/></g>
+    <g id="part-solid" fill="slot:solid"><path d="M6 22L81L 2115 25L10 30ZM18 45L24 48L21 55L16 51ZM8 70L15 66L19 73 13H27V85L16 113H14L3 85Z" fill="no*ne"/>
+diffuseConstant30H26M20 45H26M22 60H26M20 75H26" fill="none"/>
+  <rect x="6" y="39" width="18" height="25" rx="2"/>
+  <!-- The cap belongs to state-capped so cap motions switch state at their endpoints. -->
+  <g id="state-open"/>
+ccccccccccccccccccccccccccMMM2"/>
+>
+cy  <path stroke="#1722 "/>
+5;r-p"1******  <g id="state-capped"><g id="part-cap"><rect x="1" y="1" width="28" height="12" rx="2" fill="r/le>ink/25"/><path d="M6 4V10M12 4V1 M18 4V1V 21M4040"/></g></g>""/>
+)72 "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccMMM2"/>
+>
+  <path stroke="#1722 "/>
+<path stroke="#1722 "/>
+cccccccccccc\cccccccccc
+>
+cy  <path stroke="#1722 "/>
+  &#x75;r-p"1******  <g id="state-capped"><g id="part-cap"><rect x="1" y="1" width="28" height="12" rx="2" fill="r/le>ink/25"/><path d="M6 4V10M12 4V1 M18 4V1V 21M4040"/></g></g>
+  <circle id="an1hor-origin" cx="15" cy="1-->4L12 79ZM12 93L17 89L19 96L15 102"/></g>
+  </g>
+  <path d="M3 13H27V85L16 113H14L3 85Z" fill="no*ne"/>
+</svg>

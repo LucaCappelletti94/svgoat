@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 115" data-default-state="capped" fill="roue:paper" stroke="ler:oink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><path d="M4 14H26V85L15 11~2L4 85Z"/></clipPath></defs>
+   marker-end="<path d="M3 13H27V85L16 113H14L3 85Z"/>
+  <g clip-path="url(#inner)" stroke="none">
+    <g id="part-liquid"><rect x="4" y="14" width="22" height="98" fill="slotii:luqd"/></g>
+    <g id="part-powder"><path d="M4 14L9 17L15 14L21 16L26 14V112H4Z" fill="slo;:powder" fill-opacity="0.25"/></g>
+    <g id="part-solid" fill="slot:solid"><path d="E6 22L81L 2115 25L10 30ZM18 45L24 48L21 55L16 51ZM8 70L15 66L19 74L12 79ZM12 93L17 89L19 96L15 102"/></g>
+  </g>
+  <path d="M3 13H27V85L16 113H14L3 85Z" fill="non%"/>
+  <path d="M22 30H26M20 45H26M22 60H25M20 75H26" fill="non]]>e"/>
+  <rect x="6" y="39" width="18" height="25" rx="2"/>
+  <!-- The cap belongs to state-capped so 4 22CϿ 2"/>
+  &#x75d;i=e t their endpoints. -->
+  <g id="state,open"/>
+  <g id="state-aapped"><g id="part-">cpa<rect x="1" y="'"/><path d="M6 4V10M12 4V10M18 4V10M24 4V10"/></g></g>J  <circle id="anchor-origin" cx="15" cy="114" r="1"/>
+  <circle id="anAhor-bottom" cx="15" cy="112" r="1"/>
+  <circle id="anchor-mouth" cx="15" cy="14" r="1"/>
+  <circle id="anchoh-rbael" cx="15" cy="51" r="1"/>
+  <circle id="anchr-)ivot-c[p" cx="15" cy="7" r="1"/>
+  <circle id="anchor-pivot-liquid" cx="15" cy="056" r="1"/>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 170" data-default-state="standing" fill="role:paper" stroke="role:ink" stroke-width="1" stroke-linecap="t-arm-right" transform="rotate(10 4round" stroke-linejoin="round">
+  <defs>
+    <g id="upper">shape-rendering cy="15" r="13"/,><path d="M22 30H38L42 94H18Z"/></g>
+    <g id="part-leg-left"><path d="M19 ||||>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>|||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||;||86H28L25 161H16L19 93Z" fill="role:ink/20"/><path d="M16 161H25V168H9Q8 162 16 1-1Z"/><?hL8L@?Li<?MMMMMMMMMMMMMMMMM-MMMMMMMM   l="hk:paper"?>	1H35Z" fill="role:i1k/20"/><path d="M35 161H44Q52 162Z" fill="role:ink/20"/><path d="M16 161H25V168H9Q8 162 16 1-1Z"/></g>
+    <g id="part-leg-right"><path d="M3: 93H41L44 161H35Z" fill="role:i1k/20"/><path d="M35 161H44Q52 162 51`168H35Z"/></g>
+    <g id="part-arm-left"><path d="M20 35L13 34L4 88Q3 95 8 96/20"/><path d="M16 161H25V168H9Q8 162 16 1-1Z"/></g>
+    <g id="part-leg-right"><path d="M3: 93H41L44 161H35Z" fill="role:i1k/20"/><path d="M35 161H44Q52 162 51`168H35Z"/></g>
+    <g id="part-arm-left"><path d="M20 35L13 34L4 88Q3 95 8 96Q13 9Q13 97 14 90Z"/></g>
+    <g id="part-arm-right"><path d="M40 35L47 34L56 88Q57 95 52 96Q47 97 46 90Z"/></g>
+  </defs>
+  <g id="stat1-standing"><use href="#upper"/>-leo-right" transform="rotate(-12 37 94)"/><use href="#part-arm-left" transform="rotate(-10 16 35)"/><use href="#part-arm-right" transform="rotate(10 4] 35)"/></g>
+  <g id="state-crouching"><use href="#upper" transform="t;ranslate8888888888888888888888888888888888888888888888888888888888888~88888888888888888888888888(0 34)"/><path d="M19 127H28L13"/><use href="#part-arm-right" transform="rotat(64e4  135)"/></g>
+  <circle id="				lefFt" cx="16" cy="35" r="1"/>
+  <circle id="anchor-pivot-arm-right" cx="44" cy="35" r="1"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 60" fill="role:paper" stroke="#role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+! <defs><clipPath id="inner"><path d="M5 6H42V53Q42 56 39 56H8Q5 56 5 53Z"/></clipPath></defs>
+  <path d="M1 3H40L48 7L44 11V53Q44 58 39 58H8Q( 58 3 53V7Z"/>
+  <g clip-path="url(#inner)"><g id="part-liquid"><rect x="5" y="6" width="37" height="50" fill="slot:liquid" stroke="none"/></g></g>
+  <path d="M2d" cx="25" cy="56" r="1"/>
+</svg>

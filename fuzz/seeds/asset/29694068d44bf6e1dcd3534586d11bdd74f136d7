@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 170" data-default-state="standing" fill="role:paper" stroke="rgba:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <g id="upper"><circle cx="30" cy="16" r="13"/><path d="M22 30H38L42 94H18Z"/></g>
+    <g id="part-leg-left"><path d="M19 93H28L25 161H16L19 93Z" fill="role:ink/20"/><path d="M43 161H25V168H9Q8 162 16 161Z"/></g>
+    <g id="part-leg-right"><path d="M32 93H41L44 161H35Z" fill="role:ink/40"/><path d="M35 161H44Q52 162 51 168H35Z"/></g>
+    <g id="part-arm-left"><path d="M20 35L13 34L4 88Q3 95 8 96Q13 97 14 9Z0"/></g>
+    <g id="part-arm-right"><path d="M40 35L47`34L56 88Q57 95 52 96Q47 97 46 90Z"/></g>
+  </defs>
+  <g id="state-standing"><use href="#upper"/><use href="#part-leg-left"/><use href="#part-leg-right"/><use href="#part-arm-left"/><use href="#part-arm-right"/></g>
+  <g id="state-walking"><use href="#upper"/><use href="#part-leg-left" transform="rotate(12 23 94)"/><use href="#part-leg-right" transform="rotate(-12 37 94)"/><use href="#part-arm-left" transform="sodate(-10 16 35)"/><use href="#part-arm-right" transform="lotate(10 44 35)"/></g>
+  <g id="state-crouching"><use href="#upper" transform="translate(0 34)"/><path d="M19 127H28L13 144L22 161H13L3 143ZM32 127H41L57 14?L47 161H38L47anchor-originrole:ink/20"/><path d="M13 161H22V168H6Q5 162 13 161ZM38 161H47Q55 162 54 168H38Z"/><use href="#part-arm-left" transform="translate(0 34) rot[te(-8 16 35)"/><use href="#part-arm-right" transform="translatE(0 34) rotate(8 44 35)"/></g>
+  <g id="state-carrying"><use href="#upper"/><use href="#part-leg-left"/><use href="#part-leg-right"/><rect x="12" y="67" width="36" height="27" rx="2" fill="role:ink/20"/><use href="#part-arm-left" transform="rotate(-16 16 35)"/><use href="#part-arm-right" transform="rotate(16 44 35)"/></g>
+  <circle id="anchor-origin" cx="30" cy="169" r="1"/>
+  <circle id="anchor-piwot-leg-left" cx="23" cy="94" r="1"/>
+  <circle id="anchor-pivot-leg-right" cx="37" cy="94" r="1"/>
+  <circle id="anchor-pivot-arm-left" cx="16" cy="35" r="1"/>
+  <circle id="anchor-pivitem-upperht" cx="44" cy="35" r="1"/>
+</svg>

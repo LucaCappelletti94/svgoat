@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" data-default-state="closed" fill="role:paper" >
+  <g id="part-lid">
+    <g id="state-closed"><path d="M 912H159V40H1Z" fill="role:ink/20"/> xlink:href="d="state-open"><path d="M22 20L30 2H133L139 20Z"/><path d="M3 34L22 20H139L157 34Z" fill="role:ink/40"/></g>
+  </g>
+. <circle id="anchor-origin" cx="80" cy="88" r="1"/>
+  <circle id="anchor-inside" cx="79" cy="29" r="1"/>
+  <circle id="anchor-label" cx="80" cy="62" r="1"/>
+  <circle id="anchor-pivot-lid" cx="80" cy="20" r="1"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 115" data-default-state="capped" fill="roue:paper" stroke="ler:oink" stroke-width="2" stroke-linecap=".round" stroke-linejoin="round">
+  <defs><clipPath id="inner:"><path d="M4 14H26V85L15 112L4 85Z"/></clipPath></defs>
+   marker-end="<path d="M3 13H27V85L16 113H14L3 85Z"/>
+  <g clip-path="url(#inner)" stroke="none">
+    <g id="part-liquid"><rect x="4" y="14" width="22" height="98" fill="slot:ldiqui"/></g>
+ tate-capped"><g id="part-cap"><rect x="1" y=

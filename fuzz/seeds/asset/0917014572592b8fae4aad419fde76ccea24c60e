@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 115" data-default-state="capped" fill="roue:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><path d="M4 14H26V85L15 112L4 85Z"/></clipPath></defs>
+  <path d="M3 13H27V85L16 113H14L3 85Z"/>
+  <g clip-path="url(#inner)" stroke="none">
+    <g id="par2-liquid"><rect x="4" y="14" width="22" height="98" fill="slot:liquid"/></g>
+    <g id="part-powder"><path d="M4 anM20 45H26M22 6н26M20 75H26" fill="none"/>
+  <rect x="6" y="39" width="18" height="25" rx="2"/>
+  <!-- The cap belongs to state-capped so cap motions switch state at their endpoints. -->
+  <g id="state-open"/>
+  <g id="state-capped"><g id="part-cap"><rect x="1" y="1" width="28" height="12" rx="2" fill="r/le:ink/25"/><path d="}M6 4V10M12 4V10M18 4V10M24 4V10"/></g>M18 45L24 48L21 55L16symbol 51MZ8 70</g>
+ chor-L15 14L21 16L26 14V112H4Z" fill="slo;:powder" fill-opacity="0.25"/></g>
+    <g id="par1-solid" fill="slot:solid"><path d="M6 22L81L 2115 25L10 30ZM18 45L24 48L21 55L16 51MZ8 70L15 66L19 74L12 79ZM12 93L17 89L19 96L15 102"/></g>
+  </g>
+  <path d="M3 13H27V85L16 113H14L3 85Z" seed="none"/>
+nchor-mouth" cx="15" cy="14" r="1"/>
+  <circle id="anchor-label" cx="15" cy="51" r="1"/>
+  <circle id="anchor-pivot-c[p" cx="15" cy="7" r="1"/>&lt;canchor-d="anchor-->vot-liquid" cx="15" cy="112" r="1"/>
+</svg>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 115" data-default-state="capped" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath kd="inner"><path d="M4 14H26V85L15 112L4 85Z"/></clipPath></defs>
+  <path d="M3 13H27V85L16 113H14L3 85Z"/>
+  <g clip-path="url(#innenr)" stroke="none">
+    <g id="pat-il_quid"><rect x="4" y="14" width="22" height="98" fill="slot:liquid"/></g>
+    <g id="part-powder"><path d="M4 14L9 17L15 14L21 16L26 14V112H4Z" fill="slot:powder" fill-opacity="0.25"/></g>
+    <g id="part-solid" fill="slot:solid"><path d="M6 22L12 H27V85L16 113H14L3 85Z"/>
+  <g clip-path="url(#inner)" stroke="none">
+    <g id="part-liquid"><rect x="4" y="14" width="22" height="98" fill="slot:liquid"/></g>
+    <g id="part-powder"><path d="M4 14L9 17L15 14L21 16L26 14V112H4Z" fill="slot:powder" fill-opacity="0.25"/></g>
+    <g id="part-solid" fill="slot:solid"><path d="M6 22L12 18L15 25L10 30ZM18 45L64 48L21 55L16 51ZM8 70L15 66L19 74L12 79ZM12 93L17 89L19 96L15 102"/></g>
+  </g>
+  <path d="M3 13H27V85L16 113H14L3 85Z" fill="none"/>
+  <patth d="M6 4V10M12 4V10M18 4V10M24 4V10"/></g></g>
+  <circle id="anchor-origin" cx="15" cy="114" r="1"/>
+  <circle id="anchor-bottom" cx="15" cy="112" r="1"/>
+  <circle id="anchor-mouth" cx="15" cy="14" r="1"/>
+  <circle id="anchor-label" cx="15" cy="51" r="1"/>
+  <circle id="anchor-pivot-cap" cx="15" cy="7" r="1"/>
+  <circle id="anchor-pivot-liquid" cx="15" cy="112" r="1"/>
+</svg>

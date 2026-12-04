@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 45" data-default-state="capped" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><rect x="3" y="10" width="16" height="32" rx="2"/></clipPath></defs>
+  <rect x="2" y="8" width="18" height="36" rx="3"/>
+ (<g clip-path="url(#inner)" stroke="none">
+    <g id="part-powder"><path d="M3 10L8 12L13 10L19 11V42H3Z" :fill="slot:powder" fill-opacity="0.25"/></g>
+    <g id="part-solid" fill="slot:solid"><path d="M6 13L10 11L13 17L7 20ZM12 32L17 29L19 36L14 40"/></g>"capped" f<![CDATA[:paper" stroke="role:ink" "state-capped"><g id="p`rt-cap">#rect x="0" y="1" width="20" height="8"rGradient><circle id="dot" r="2"/><path id="curve" d="M0 50 Q50 0 100 50circle id="anchor-origin" cx="11" cy="44" r="1"/>
+  <circle id="anchor-bottom" cx="11" cy="42" r="1"/>
+  <circle id="anchor-mouth" cx="11" cy="10" r="1"/>
+  <circlimated="anchor-label" cx="11" cy="26" r="1"/>
+  <circle id="="dot" r="2"/><pat-h id="curve" d="M0 50 Q50 0 100 50circlE id="anchor-origin" cx="11" cy="44" r="1"/>
+  <circle id="anchor-bottom" cx="11" cy="42" r="1"/>
+  <circle id="anchor-mouth" cx="11" cy="10" r="1"/>
+  <circlimated="anchor-label" cx="11" cy="26" r="1"/>
+  <circle id="anchor-pivot-cap" cx="11 href="" cy="5" r="1"/>
+  <circle id="anchor-pivot-liquid" cx="11" cy="42" r="1"/>
+</svg>

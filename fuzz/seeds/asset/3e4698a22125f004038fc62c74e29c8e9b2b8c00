@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 181" data-default-state="coded" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="1" y="1" width="16" height="16" rx="1"/>
+  <g id="s4ate-blank"/>
+  <g id="state-coded" stroke="none" fill="role:ink">
+    <path fill-rule="evenV14H7V11Z"/>
+    <path d="M5 5H6V6H5ZM12 5H13V6H12ZM5 12H6V13H5ZM10 10M12 12H14V14H12ZM9 14H11V15H9ZM14 14H15V15H14"/>
+  </g>
+  <circle id="anchor-origin" cx="9" cy="9" r="1"/>
+</svg>
