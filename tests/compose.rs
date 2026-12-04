@@ -770,7 +770,7 @@ fn infinite_renders_hold_the_last_frame_then_fade_through_the_loop() {
     let plain = travelling("looped", false, None);
     let svg = seamed.render(&RenderCtx::default()).into_string();
     assert!(svg.contains("animation-duration:4s"), "{svg}");
-    let fade = keyframes_of(&svg, "svgoat-looped-scene--seam");
+    let fade = keyframes_of(&svg, "svgoat-looped--scene--seam");
     for expected in [
         "0%{opacity:0;",
         "12.5%{opacity:1;",
@@ -779,7 +779,7 @@ fn infinite_renders_hold_the_last_frame_then_fade_through_the_loop() {
     ] {
         assert!(fade.contains(expected), "{expected} missing from {fade}");
     }
-    let travel = keyframes_of(&svg, "svgoat-looped-jar");
+    let travel = keyframes_of(&svg, "svgoat-looped--jar");
     let transforms: Vec<(&str, &str)> = travel
         .split('}')
         .filter_map(|frame| frame.split_once("%{transform:"))
@@ -807,17 +807,17 @@ fn infinite_renders_hold_the_last_frame_then_fade_through_the_loop() {
             .unwrap()
     };
     assert_eq!(
-        poster("svgoat-looped-scene--seam").attribute("opacity"),
+        poster("svgoat-looped--scene--seam").attribute("opacity"),
         None,
         "the still frame shows the scene"
     );
     let plain_svg = plain.render(&RenderCtx::default()).into_string();
     let plain_document = roxmltree::Document::parse(&plain_svg).unwrap();
     assert_eq!(
-        poster("svgoat-looped-jar").attribute("transform"),
+        poster("svgoat-looped--jar").attribute("transform"),
         plain_document
             .descendants()
-            .find(|node| node.attribute("id") == Some("svgoat-looped-jar"))
+            .find(|node| node.attribute("id") == Some("svgoat-looped--jar"))
             .unwrap()
             .attribute("transform"),
         "the still frame is the scene's last frame"
@@ -834,7 +834,7 @@ fn infinite_renders_hold_the_last_frame_then_fade_through_the_loop() {
     let document = roxmltree::Document::parse(&held).unwrap();
     let group = document
         .descendants()
-        .find(|node| node.attribute("id") == Some("svgoat-held-scene--seam"))
+        .find(|node| node.attribute("id") == Some("svgoat-held--scene--seam"))
         .unwrap();
     assert_eq!(
         group.attribute("class"),
@@ -857,5 +857,37 @@ fn scenes_that_end_where_they_start_loop_without_a_seam() {
     assert_eq!(
         seamed.render(&RenderCtx::default()),
         travelling("round", true, None).render(&RenderCtx::default())
+    );
+}
+
+#[test]
+fn relative_round_trips_loop_without_a_seam() {
+    let (registry, theme) = (registry(), theme());
+    let builder = SceneBuilder::new("round", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.4, 250.0]))
+        .step(
+            "move",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new().with("by", [33.3, 0.0]),
+        )
+        .step(
+            "move",
+            &["jar"],
+            1.0,
+            2.0,
+            Params::new().with("by", [-33.3, 0.0]),
+        );
+    let plain = builder.build().unwrap().output;
+    let seamed = SceneBuilder::from_spec(plain.spec().clone(), &registry, &theme)
+        .seam(Duration::from_secs(1), Duration::from_millis(500))
+        .build()
+        .unwrap()
+        .output;
+    assert!(seamed.seam().is_none());
+    assert_eq!(
+        seamed.render(&RenderCtx::default()),
+        plain.render(&RenderCtx::default())
     );
 }

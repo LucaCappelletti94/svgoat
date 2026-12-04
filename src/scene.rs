@@ -90,11 +90,10 @@ pub trait Scene: Send + Sync {
     }
 }
 
-/// Id of the group an infinite repeat fades; `--` keeps it apart from every instance id.
+/// Fade group id whose `--` separates it from instance ids.
 const SEAM_ID: &str = "scene--seam";
 
-/// One iteration of an infinite repeat: fade in on the first frame, the scene, a hold on its last
-/// frame, fade out.
+/// Wraps an iteration with a fade in, a final-frame hold and a fade out.
 fn seamed(timeline: &Timeline, seam: Seam) -> Timeline {
     let fade = seam.fade.as_secs_f64();
     let end = fade + timeline.duration + seam.hold.as_secs_f64();
@@ -503,7 +502,9 @@ impl Scene for StandardScene {
     }
 
     fn seam(&self) -> Option<Seam> {
-        self.spec.seam.filter(|_| self.entry != self.exit)
+        self.spec
+            .seam
+            .filter(|_| !self.entry.diff(&self.exit, 1e-9).is_empty())
     }
 }
 
