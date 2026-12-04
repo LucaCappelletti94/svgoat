@@ -16,7 +16,11 @@ jobs:
           tool: cargo-llvm-cov
       - run: mkdir -p target/coverage
       - run: cargo +nightly llvm-cov --workspace --all-targets --release --no-report
-      - run: cargo +nightly llvm-cov --workspace --doc --release --no-clean --lcov --output-path target/coverage/coverage.lcov
+      - run: cargo +nightly llvm-cov --workspace --doc --release --no-clean --lcov --output-path target/coverage/coverage.lcov --verbose
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: target/coverage/coverage.lcov
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: target/coverage/coverage.lcov
