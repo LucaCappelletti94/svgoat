@@ -19,6 +19,8 @@ pub struct Part {
     /// Angle in degrees of the axis scale stretches along, from the pivot to an
     /// `anchor-axis-NAME` marker, or 0.
     pub axis: f64,
+    /// Anchors drawn inside this part and no part nested in it, so they move with it.
+    pub anchors: Vec<String>,
 }
 
 /// What an asset offers to scenes and animations.
@@ -226,8 +228,10 @@ impl SvgAsset {
         }
         "g".clone_into(&mut root.name);
 
-        let mut anchors = BTreeMap::new();
-        extract_anchors(&mut root, Affine::default(), &mut anchors)?;
+        let FoundAnchors {
+            points: anchors,
+            carried,
+        } = anchors_of(&mut root)?;
 
         let mut parts = Vec::new();
         let mut states = Vec::new();
@@ -240,6 +244,11 @@ impl SvgAsset {
             &mut states,
             &mut seen,
         )?;
+        for (anchor, part) in carried {
+            if let Some(part) = parts.iter_mut().find(|candidate| candidate.name == part) {
+                part.anchors.push(anchor);
+            }
+        }
 
         let mut slots = BTreeSet::new();
         root.walk(&mut |element| {
@@ -317,12 +326,34 @@ fn local_transform(element: &Element) -> Affine {
     transform
 }
 
+/// Anchor points of an asset, and the part carrying each anchor drawn inside one.
+struct FoundAnchors {
+    points: BTreeMap<String, Point>,
+    carried: BTreeMap<String, String>,
+}
+
+/// Anchors of `root`, markers removed.
+fn anchors_of(root: &mut Element) -> Result<FoundAnchors, AssetError> {
+    let mut points = BTreeMap::new();
+    let mut carried = BTreeMap::new();
+    extract_anchors(root, Affine::default(), None, &mut points, &mut carried)?;
+    Ok(FoundAnchors { points, carried })
+}
+
+/// Removes `anchor-NAME` markers, recording their points and the innermost part each sits in.
 fn extract_anchors(
     element: &mut Element,
     transform: Affine,
+    part: Option<&str>,
     anchors: &mut BTreeMap<String, Point>,
+    carried: &mut BTreeMap<String, String>,
 ) -> Result<(), AssetError> {
     let transform = transform.then(&local_transform(element));
+    let part = element
+        .id()
+        .and_then(|id| id.strip_prefix("part-"))
+        .map(str::to_owned)
+        .or_else(|| part.map(str::to_owned));
     let mut index = 0;
     while index < element.children.len() {
         let crate::xml::Node::Element(child) = &mut element.children[index] else {
@@ -348,10 +379,13 @@ fn extract_anchors(
                     name,
                 });
             }
+            if let Some(part) = &part {
+                carried.insert(name, part.clone());
+            }
             element.children.remove(index);
             continue;
         }
-        extract_anchors(child, transform, anchors)?;
+        extract_anchors(child, transform, part.as_deref(), anchors, carried)?;
         index += 1;
     }
     Ok(())
@@ -392,6 +426,7 @@ fn collect_groups(
                     bounds,
                     pivot,
                     axis,
+                    anchors: Vec::new(),
                 });
             } else if let Some(name) = id.strip_prefix("state-") {
                 if !seen.insert(("state", name.to_owned())) {

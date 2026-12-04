@@ -76,6 +76,9 @@ impl PartState {
 pub struct InstanceState {
     /// Registry name of the asset.
     pub asset: String,
+    /// Instance it is attached to, absent when free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// Scene position of the asset origin.
     pub x: f64,
     /// Scene position of the asset origin.
@@ -205,6 +208,8 @@ pub enum DifferenceKind {
     Opacity,
     /// Visible state group.
     State,
+    /// Instance it is attached to.
+    Parent,
     /// Slot bindings.
     Slots,
     /// A part's pose.
@@ -311,6 +316,13 @@ impl SceneState {
                     id,
                     DifferenceKind::State,
                     format!("{:?} → {:?}", before.state, after.state),
+                );
+            }
+            if before.parent != after.parent {
+                push(
+                    id,
+                    DifferenceKind::Parent,
+                    format!("{:?} → {:?}", before.parent, after.parent),
                 );
             }
             if before.slots != after.slots {
@@ -452,6 +464,7 @@ mod tests {
     fn instance(x: f64, state: &str) -> InstanceState {
         InstanceState {
             asset: "jar".into(),
+            parent: None,
             x,
             y: 0.0,
             scale_x: 1.0,

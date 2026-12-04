@@ -207,6 +207,7 @@ impl Scene for ReportScene {
 fn scene(name: &str) -> ReportScene {
     let instance = InstanceState {
         asset: "vial<&\"'>".into(),
+        parent: None,
         x: 12.0,
         y: 34.0,
         scale_x: 2.0,

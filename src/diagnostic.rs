@@ -184,6 +184,14 @@ pub enum BuildError {
         /// Instance id.
         id: String,
     },
+    /// Instances attached to each other in a loop.
+    #[error("scene `{scene}`: `{instance}` is attached, through its parents, to itself")]
+    AttachmentCycle {
+        /// Scene id.
+        scene: String,
+        /// An instance on the loop.
+        instance: String,
+    },
     /// An animation needs a part or anchor the target lacks.
     #[error("scene `{scene}`: `{animation}` needs {kind} `{name}` on `{instance}`")]
     MissingPart {
