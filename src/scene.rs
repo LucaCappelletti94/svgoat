@@ -9,11 +9,13 @@ use crate::animation::{
     Animation, AnimationContext, Overlay, OverlaySource, Placement, Showing, StateChange,
     StepOutput, Target, TargetPath,
 };
-use crate::asset::{Asset, paint_attributes};
+use crate::asset::{Asset, AssetInfo, paint_attributes};
 use crate::compile::{self, RenderCtx, Repeat};
-use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location, Severity};
+use crate::diagnostic::{
+    BuildError, Built, Diagnostic, DiagnosticCode, Location, ReleaseError, Severity,
+};
 use crate::geom::{Affine, Point, Rect, ViewBox};
-use crate::params::{Params, Value, Values, substitute};
+use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{InstanceState, OverlayState, PartState, SceneState};
 use crate::theme::{INK, Paint, PaintError, Theme};
@@ -173,6 +175,9 @@ pub struct InstanceSpec {
     /// Part → role its `ink` takes, the innermost binding winning in nested parts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub part_roles: BTreeMap<String, String>,
+    /// Parts released in an earlier scene, hidden with their `stump-NAME` groups shown.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub released: BTreeSet<String>,
 }
 
 /// Where an instance is attached.
@@ -208,6 +213,7 @@ impl InstanceSpec {
             attach: None,
             role: None,
             part_roles: BTreeMap::new(),
+            released: BTreeSet::new(),
         }
     }
 
@@ -710,6 +716,8 @@ struct PlacedOverlay {
 
 /// An instance as the compositor places it.
 struct Placed<'a> {
+    /// Base of its element ids, its id or, for the copy a release leaves in place, `ID--heldN`.
+    key: String,
     spec: InstanceSpec,
     asset: &'a dyn Asset,
     /// Asset units to the parent's units, the scene's or, when attached, the parent's asset units.
@@ -778,6 +786,8 @@ struct Compositor<'a> {
     missing_placeholders: BTreeSet<String>,
     /// Drawing rank of each instance, bottom first, set when composing.
     layers: Vec<usize>,
+    /// Parts released by a step, with their instance and the time their stumps show from.
+    released: Vec<(usize, String, f64)>,
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -788,6 +798,78 @@ pub(crate) fn valid_id(id: &str) -> bool {
         })
         && !id.contains("--")
         && !id.ends_with('-')
+}
+
+/// Whether `id` can name an instance, which excludes the `ovN` names of overlays.
+fn usable_id(id: &str) -> bool {
+    valid_id(id)
+        && !(id.starts_with("ov") && id[2..].chars().all(|character| character.is_ascii_digit()))
+}
+
+/// Step that swaps an attached instance, or a part, for a free instance at the same pose.
+const RELEASE: &str = "release";
+
+/// Opacity switching from 1 to 0 at `time`, or from 0 to 1 when `appears`.
+fn swap_channel(time: f64, appears: bool) -> Channel {
+    let (before, after) = if appears { (0.0, 1.0) } else { (1.0, 0.0) };
+    Channel::new(
+        Prop::Opacity,
+        vec![
+            Key::new(0.0, before).eased(Easing::Steps(1)),
+            Key::new(time, before).eased(Easing::Steps(1)),
+            Key::new(time + 1e-3, after),
+        ],
+    )
+}
+
+/// Placement and pose that draw an asset whose units `world` maps to the scene, free of any parent.
+fn free_pose(world: &Frame, info: &AssetInfo) -> (Placement, PartState) {
+    let [a, b, c, d, _, _] = world.affine.matrix();
+    let length = a.hypot(b);
+    let (rotate, scale, scale_x) = if length > 1e-9 {
+        (b.atan2(a).to_degrees(), length, 1.0)
+    } else {
+        (0.0, 1.0, 0.0)
+    };
+    let (sin, cos) = rotate.to_radians().sin_cos();
+    let scale_y = (d * cos - c * sin) / scale;
+    let shear = (c * cos + d * sin) / scale;
+    let skew_x = if scale_y.abs() > 1e-9 {
+        (shear / scale_y).atan().to_degrees()
+    } else {
+        0.0
+    };
+    let placement = Placement {
+        at: world.affine.apply(info.origin),
+        scale,
+        origin: info.origin,
+    };
+    let pivot = world.affine.apply(info.pivot);
+    let placed_pivot = placement.to_scene(info.pivot);
+    let pose = PartState {
+        translate_x: pivot.x - placed_pivot.x,
+        translate_y: pivot.y - placed_pivot.y,
+        rotate,
+        scale_x,
+        scale_y,
+        skew_x,
+        opacity: world.opacity,
+        ..PartState::default()
+    };
+    (placement, pose)
+}
+
+/// Shows the `stump-NAME` groups whose `NAME` passes `shown`.
+fn reveal_stumps(drawing: &mut Element, shown: &dyn Fn(&str) -> bool) {
+    drawing.walk_mut(&mut |element| {
+        let stump = element
+            .id()
+            .and_then(|id| id.strip_prefix("stump-"))
+            .is_some_and(shown);
+        if stump {
+            element.remove("display");
+        }
+    });
 }
 
 /// FNV-1a hash, as 16 hex digits, of what an overlay draws apart from its placement.
@@ -822,6 +904,10 @@ fn part_id(instance: &str, part: &str) -> String {
 
 fn state_id(instance: &str, state: &str) -> String {
     format!("{instance}--state-{state}")
+}
+
+fn stump_id(instance: &str, part: &str) -> String {
+    format!("{instance}--stump-{part}")
 }
 
 fn overlay_id(index: usize) -> String {
@@ -984,13 +1070,7 @@ impl<'a> Compositor<'a> {
         let mut channels = Vec::new();
         let mut assets_used = BTreeSet::new();
         for instance in &spec.instances {
-            if !valid_id(&instance.id)
-                || !seen.insert(instance.id.as_str())
-                || instance.id.starts_with("ov")
-                    && instance.id[2..]
-                        .chars()
-                        .all(|character| character.is_ascii_digit())
-            {
+            if !usable_id(&instance.id) || !seen.insert(instance.id.as_str()) {
                 return Err(BuildError::InvalidInstanceId {
                     scene,
                     id: instance.id.clone(),
@@ -1035,21 +1115,15 @@ impl<'a> Compositor<'a> {
                     .channels()
                     .map(|channel| (Slot::Root(instances.len()), channel)),
             );
-            for (part, pose) in &instance.parts {
-                if asset.info().part(part).is_none() {
-                    return Err(BuildError::UnknownPart {
-                        scene,
-                        instance: instance.id.clone(),
-                        part: part.clone(),
-                    });
-                }
-                channels.extend(
-                    pose.channels()
-                        .map(|channel| (Slot::Part(instances.len(), part.clone()), channel)),
-                );
-            }
+            channels.extend(Self::part_channels(
+                &scene,
+                instance,
+                asset,
+                instances.len(),
+            )?);
             Self::check_roles(&scene, instance, asset, theme)?;
             instances.push(Placed {
+                key: instance.id.clone(),
                 spec: instance.clone(),
                 asset,
                 placement,
@@ -1072,7 +1146,36 @@ impl<'a> Compositor<'a> {
             assets_used,
             missing_placeholders: BTreeSet::new(),
             layers: Vec::new(),
+            released: Vec::new(),
         })
+    }
+
+    /// Channels of `instance`'s starting part poses and of its released parts, hidden, `index`
+    /// being its place among the instances.
+    fn part_channels(
+        scene: &str,
+        instance: &InstanceSpec,
+        asset: &dyn Asset,
+        index: usize,
+    ) -> Result<Vec<(Slot, Channel)>, BuildError> {
+        let mut channels = Vec::new();
+        let posed = instance.parts.iter().map(|(part, pose)| (part, Some(pose)));
+        let released = instance.released.iter().map(|part| (part, None));
+        for (part, pose) in posed.chain(released) {
+            if asset.info().part(part).is_none() {
+                return Err(BuildError::UnknownPart {
+                    scene: scene.to_owned(),
+                    instance: instance.id.clone(),
+                    part: part.clone(),
+                });
+            }
+            let slot = || Slot::Part(index, part.clone());
+            match pose {
+                Some(pose) => channels.extend(pose.channels().map(|channel| (slot(), channel))),
+                None => channels.push((slot(), Channel::constant(Prop::Opacity, 0.0))),
+            }
+        }
+        Ok(channels)
     }
 
     /// Parent, carrying part and anchor point of `attach`.
@@ -1172,19 +1275,41 @@ impl<'a> Compositor<'a> {
             return Some(role);
         }
         let mount = placed.mount.as_ref()?;
-        let parent = &self.instances[mount.parent];
-        let mut part = mount.part.as_deref();
-        while let Some(name) = part {
-            if let Some(role) = parent.spec.part_roles.get(name) {
-                return Some(role);
-            }
-            part = parent
-                .asset
-                .info()
-                .part(name)
-                .and_then(|part| part.within.as_deref());
+        match &mount.part {
+            Some(part) => self.part_role(mount.parent, part),
+            None => self.bound_role(mount.parent),
         }
-        self.bound_role(mount.parent)
+    }
+
+    /// Role the ink of `part` of instance `index` takes, the innermost bound part around it winning.
+    fn part_role(&self, index: usize, part: &str) -> Option<&str> {
+        let roles = &self.instances[index].spec.part_roles;
+        self.part_chain(index, part)
+            .iter()
+            .find_map(|name| roles.get(name))
+            .map(String::as_str)
+            .or_else(|| self.bound_role(index))
+    }
+
+    /// `part` of instance `index` and the parts it is drawn inside, innermost first.
+    fn part_chain(&self, index: usize, part: &str) -> Vec<String> {
+        let info = self.instances[index].asset.info();
+        let mut chain = Vec::new();
+        let mut current = Some(part);
+        while let Some(name) = current {
+            chain.push(name.to_owned());
+            current = info.part(name).and_then(|part| part.within.as_deref());
+        }
+        chain
+    }
+
+    /// Element id of the element `slot` drives.
+    fn slot_element(&self, slot: &Slot) -> String {
+        match slot {
+            Slot::Root(index) => root_id(&self.instances[*index].key),
+            Slot::Part(index, part) => part_id(&self.instances[*index].key, part),
+            Slot::Overlay(index) => self.overlay_element_id(*index),
+        }
     }
 
     fn location(&self, instance: Option<&str>, time: Option<(f64, f64)>) -> Location {
@@ -1225,7 +1350,11 @@ impl<'a> Compositor<'a> {
     fn run(mut self, spec: SceneSpec) -> Result<Built<StandardScene>, BuildError> {
         let mut order: Vec<usize> = (0..spec.steps.len()).collect();
         order.sort_by(|&first, &second| {
-            spec.steps[first].start.total_cmp(&spec.steps[second].start)
+            let (first, second) = (&spec.steps[first], &spec.steps[second]);
+            first
+                .start
+                .total_cmp(&second.start)
+                .then_with(|| (second.animation == RELEASE).cmp(&(first.animation == RELEASE)))
         });
         for index in order {
             self.apply_step(index, &spec.steps[index])?;
@@ -1296,11 +1425,13 @@ impl<'a> Compositor<'a> {
     fn continued(&self, timeline: &Timeline, exit: &SceneState) -> Vec<InstanceSpec> {
         self.instances
             .iter()
-            .filter_map(|placed| {
+            .enumerate()
+            .filter(|(_, placed)| placed.key == placed.spec.id)
+            .filter_map(|(index, placed)| {
                 let state = exit.instances.get(&placed.spec.id)?;
                 let pose = timeline
                     .tracks
-                    .get(&root_id(&placed.spec.id))
+                    .get(&root_id(&placed.key))
                     .map(|track| track.pose_at(self.duration))
                     .unwrap_or_default();
                 let (x, y) = (
@@ -1311,6 +1442,13 @@ impl<'a> Compositor<'a> {
                     Some(mount) => [x - mount.anchor.x, y - mount.anchor.y],
                     None => [x, y],
                 };
+                let mut released = placed.spec.released.clone();
+                released.extend(
+                    self.released
+                        .iter()
+                        .filter(|(owner, _, _)| *owner == index)
+                        .map(|(_, part, _)| part.clone()),
+                );
                 Some(InstanceSpec {
                     at,
                     state: state.state.clone(),
@@ -1320,6 +1458,7 @@ impl<'a> Compositor<'a> {
                         translate_y: 0.0,
                         ..pose.into()
                     },
+                    released,
                     ..placed.spec.clone()
                 })
             })
@@ -1339,7 +1478,7 @@ impl<'a> Compositor<'a> {
             let found = self
                 .instances
                 .iter()
-                .position(|placed| &placed.spec.id == name);
+                .rposition(|placed| &placed.spec.id == name);
             indices.push(found.ok_or_else(|| BuildError::UnknownInstance {
                 scene: scene(),
                 step: index,
@@ -1405,6 +1544,9 @@ impl<'a> Compositor<'a> {
                 end: step.end,
                 duration: self.duration,
             });
+        }
+        if step.animation == RELEASE {
+            return self.release(index, step);
         }
         let animation = self.registry.animation(&step.animation).ok_or_else(|| {
             BuildError::UnknownAnimation {
@@ -1760,13 +1902,18 @@ impl<'a> Compositor<'a> {
     }
 
     /// Wraps `part-*` groups listed in `parts` and every `state-*` group in id-bearing `<g>`s, then prefixes ids.
-    fn import(mut drawing: Element, prefix: &str, parts: &BTreeSet<String>) -> Element {
-        fn wrap(element: &mut Element, parts: &BTreeSet<String>) {
+    fn import(
+        mut drawing: Element,
+        prefix: &str,
+        parts: &BTreeSet<String>,
+        stumps: &BTreeSet<String>,
+    ) -> Element {
+        fn wrap(element: &mut Element, parts: &BTreeSet<String>, stumps: &BTreeSet<String>) {
             for child in &mut element.children {
                 let Node::Element(inner) = child else {
                     continue;
                 };
-                wrap(inner, parts);
+                wrap(inner, parts, stumps);
                 let wrapper_id = match inner.id() {
                     Some(id)
                         if id
@@ -1776,13 +1923,20 @@ impl<'a> Compositor<'a> {
                         format!("-{id}")
                     }
                     Some(id) if id.starts_with("state-") => format!("-{id}"),
+                    Some(id)
+                        if id
+                            .strip_prefix("stump-")
+                            .is_some_and(|name| stumps.contains(name)) =>
+                    {
+                        format!("-{id}")
+                    }
                     _ => continue,
                 };
                 let taken = std::mem::take(inner);
                 *inner = Element::new("g").with("id", wrapper_id).child(taken);
             }
         }
-        wrap(&mut drawing, parts);
+        wrap(&mut drawing, parts, stumps);
         drawing.prefix_ids(prefix);
         drawing
     }
@@ -1808,7 +1962,8 @@ impl<'a> Compositor<'a> {
                         None => asset.render(),
                     },
                 };
-                drawing = Self::import(drawing, &format!("{id}-"), &BTreeSet::new());
+                let none = BTreeSet::new();
+                drawing = Self::import(drawing, &format!("{id}-"), &none, &none);
                 let origin = asset.info().origin;
                 Element::new("g")
                     .with(
@@ -1867,7 +2022,7 @@ impl<'a> Compositor<'a> {
             track
                 .channels
                 .push(state_channel(state, &initial, &changes));
-            tracks.insert(state_id(&instance.id, state), track);
+            tracks.insert(state_id(&self.instances[index].key, state), track);
         }
     }
 
@@ -1876,8 +2031,7 @@ impl<'a> Compositor<'a> {
     fn attach_channels(&self, tracks: &mut BTreeMap<String, Track>) {
         for (slot, channel) in &self.channels {
             let (id, poster) = match slot {
-                Slot::Root(index) => (root_id(&self.instances[*index].spec.id), false),
-                Slot::Part(index, name) => (part_id(&self.instances[*index].spec.id, name), false),
+                Slot::Root(_) | Slot::Part(..) => (self.slot_element(slot), false),
                 Slot::Overlay(overlay) => (
                     self.overlay_element_id(*overlay),
                     self.overlays[*overlay].overlay.showing == Showing::Poster
@@ -1924,7 +2078,7 @@ impl<'a> Compositor<'a> {
         let mut pieces = Vec::with_capacity(self.instances.len());
         for index in 0..self.instances.len() {
             let (asset, placement) = (self.instances[index].asset, self.instances[index].placement);
-            let id = self.instances[index].spec.id.clone();
+            let id = self.instances[index].key.clone();
             let slots = self.instances[index].spec.slots.clone();
             let info = asset.info();
             let animated_parts: BTreeSet<String> = self
@@ -1942,14 +2096,7 @@ impl<'a> Compositor<'a> {
                         .and_then(|mount| mount.part.clone())
                 }))
                 .collect();
-            let mut raw = asset.render();
-            rebind(
-                &mut raw,
-                self.bound_role(index),
-                &self.instances[index].spec.part_roles,
-                &Default::default(),
-            );
-            let mut drawing = Self::import(raw, &format!("{id}-"), &animated_parts);
+            let mut drawing = self.drawing(index, &animated_parts);
             self.finish_drawing(&mut drawing, &id, &slots)?;
             let affine = placement.affine().matrix();
             let mut placed = Element::new("g").with(
@@ -1972,6 +2119,13 @@ impl<'a> Compositor<'a> {
                 });
                 tracks.insert(part_id(&id, name), track);
             }
+            for (owner, part, time) in &self.released {
+                if *owner == index {
+                    let mut track = Track::new(Point::default());
+                    track.channels.push(swap_channel(*time, true));
+                    tracks.insert(stump_id(&id, part), track);
+                }
+            }
             self.add_state_tracks(index, &mut tracks);
         }
         let free = self.nest(pieces);
@@ -1985,6 +2139,59 @@ impl<'a> Compositor<'a> {
             root.push(element);
         }
         Ok((root, tracks))
+    }
+
+    /// Instance `index`'s drawing recoloured by its bindings, with the stumps of released parts
+    /// shown and ids prefixed, `animated_parts` and parts released in this scene wrapped for tracks.
+    fn drawing(&self, index: usize, animated_parts: &BTreeSet<String>) -> Element {
+        let placed = &self.instances[index];
+        let mut raw = placed.asset.render();
+        rebind(
+            &mut raw,
+            self.bound_role(index),
+            &placed.spec.part_roles,
+            &Default::default(),
+        );
+        let timed: BTreeSet<String> = self
+            .released
+            .iter()
+            .filter(|(owner, _, _)| *owner == index)
+            .map(|(_, part, _)| part.clone())
+            .collect();
+        reveal_stumps(&mut raw, &|name| {
+            timed.contains(name) || placed.spec.released.contains(name)
+        });
+        Self::import(raw, &format!("{}-", placed.key), animated_parts, &timed)
+    }
+
+    /// `part` of instance `target` with the parts nested in it, and the instances riding them with
+    /// what is attached to those.
+    fn carried_with(&self, target: usize, part: &str) -> (Vec<String>, Vec<usize>) {
+        let carried: Vec<String> = self.instances[target]
+            .asset
+            .info()
+            .parts
+            .iter()
+            .filter(|candidate| {
+                self.part_chain(target, &candidate.name)
+                    .iter()
+                    .any(|name| name == part)
+            })
+            .map(|candidate| candidate.name.clone())
+            .collect();
+        let riders = (0..self.instances.len())
+            .filter(|&child| {
+                self.instances[child].mount.as_ref().is_some_and(|mount| {
+                    mount.parent == target
+                        && mount
+                            .part
+                            .as_ref()
+                            .is_some_and(|ridden| carried.contains(ridden))
+                })
+            })
+            .flat_map(|rider| self.subtree(rider))
+            .collect();
+        (carried, riders)
     }
 
     /// Puts each attached instance's group into its parent, in front of the parent's drawing or
@@ -2007,7 +2214,7 @@ impl<'a> Compositor<'a> {
                 .expect("each instance is composed once");
             placed.children.extend(front.into_iter().map(Node::Element));
             let element = Element::new("g")
-                .with("id", root_id(&self.instances[index].spec.id))
+                .with("id", root_id(&self.instances[index].key))
                 .child(placed);
             let Some(mount) = &self.instances[index].mount else {
                 free.push((index, element));
@@ -2018,7 +2225,7 @@ impl<'a> Compositor<'a> {
                 .expect("a parent is composed after its attachments");
             let holder = match &mount.part {
                 Some(part) => parent
-                    .find_mut(&part_id(&self.instances[mount.parent].spec.id, part))
+                    .find_mut(&part_id(&self.instances[mount.parent].key, part))
                     .expect("a carrying part is wrapped"),
                 None => parent,
             };
@@ -2133,23 +2340,401 @@ impl<'a> Compositor<'a> {
 
     /// Scene frame of the units instance `index` is placed in, poses read through `pose`.
     fn parent_frame(&self, index: usize, time: f64, pose: &dyn Fn(&Slot, f64) -> Pose) -> Frame {
-        let Some(mount) = &self.instances[index].mount else {
-            return Frame::SCENE;
+        match &self.instances[index].mount {
+            None => Frame::SCENE,
+            Some(Mount {
+                parent,
+                part: Some(part),
+                ..
+            }) => self.part_frame(*parent, part, time, pose),
+            Some(mount) => self.frame(mount.parent, time, pose),
+        }
+    }
+
+    /// Scene frame of `part` of instance `index`, moved by every part it is drawn inside.
+    fn part_frame(
+        &self,
+        index: usize,
+        part: &str,
+        time: f64,
+        pose: &dyn Fn(&Slot, f64) -> Pose,
+    ) -> Frame {
+        let info = self.instances[index].asset.info();
+        let mut frame = self.frame(index, time, pose);
+        for name in self.part_chain(index, part).into_iter().rev() {
+            let pivot = info
+                .part(&name)
+                .map_or_else(Point::default, |part| part.pivot);
+            frame = frame.within(&pose(&Slot::Part(index, name), time), pivot, None);
+        }
+        frame
+    }
+
+    /// Swaps a step's target, attached or carrying the part the step names, for a free instance.
+    fn release(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+        let scene = self.scene.clone();
+        let [name] = step.targets.as_slice() else {
+            return Err(BuildError::TargetCount {
+                scene,
+                animation: RELEASE.to_owned(),
+                got: step.targets.len(),
+                expected: "1".to_owned(),
+            });
         };
-        let parent = self.frame(mount.parent, time, pose);
-        let Some(part) = &mount.part else {
-            return parent;
+        let target = self
+            .instances
+            .iter()
+            .rposition(|placed| &placed.spec.id == name)
+            .ok_or_else(|| BuildError::UnknownInstance {
+                scene: scene.clone(),
+                step: index,
+                name: name.clone(),
+            })?;
+        let fail = |error| BuildError::Release {
+            scene: scene.clone(),
+            step: index,
+            instance: name.clone(),
+            error,
         };
-        let pivot = self.instances[mount.parent]
-            .asset
-            .info()
-            .part(part)
-            .map_or_else(Point::default, |part| part.pivot);
-        parent.within(
-            &pose(&Slot::Part(mount.parent, part.clone()), time),
-            pivot,
-            None,
-        )
+        let text = |key: &'static str| match step.params.get(key) {
+            None => Ok(None),
+            Some(ParamValue::Text(text)) => Ok(Some(text.as_str())),
+            Some(_) => Err(fail(ReleaseError::NotAName(key))),
+        };
+        match text("part")? {
+            Some(part) => {
+                let new_id = text("as")?.ok_or_else(|| fail(ReleaseError::NotAName("as")))?;
+                self.release_part(index, target, part, new_id, step.start)
+            }
+            None if self.instances[target].mount.is_none() => Err(fail(ReleaseError::Free)),
+            None => self.release_attached(index, target, step.start),
+        }
+    }
+
+    /// Swaps attached instance `target` and what it carries for free copies at `time`.
+    fn release_attached(
+        &mut self,
+        step: usize,
+        target: usize,
+        time: f64,
+    ) -> Result<(), BuildError> {
+        let subtree = self.subtree(target);
+        let mut slots = self.carriers(target);
+        slots.extend(self.slots_of(&subtree));
+        let id = self.instances[target].spec.id.clone();
+        self.check_still(step, &id, &slots, &subtree, time)?;
+        let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+        let world = self.frame(target, time, &pose);
+        let (placement, root_pose) = free_pose(&world, self.instances[target].asset.info());
+        let spec = InstanceSpec {
+            at: [placement.at.x, placement.at.y],
+            scale: placement.scale,
+            attach: None,
+            role: self.bound_role(target).map(str::to_owned),
+            ..self.instances[target].spec.clone()
+        };
+        let copy = self.copy(target, spec, placement, None, &root_pose, time);
+        self.channels
+            .push((Slot::Root(target), swap_channel(time, false)));
+        self.channels
+            .push((Slot::Root(copy), swap_channel(time, true)));
+        self.copy_attachments(target, copy, &|part| Some(part.map(str::to_owned)), time);
+        Ok(())
+    }
+
+    /// Hides `part` of instance `target` at `time`, shows its stump, and puts a free instance
+    /// `new_id` of the part cut out of the asset in its place, carrying what rides the part.
+    fn release_part(
+        &mut self,
+        step: usize,
+        target: usize,
+        part: &str,
+        new_id: &str,
+        time: f64,
+    ) -> Result<(), BuildError> {
+        let scene = self.scene.clone();
+        let (id, info) = (
+            self.instances[target].spec.id.clone(),
+            self.instances[target].asset.info(),
+        );
+        if info.part(part).is_none() {
+            return Err(BuildError::MissingPart {
+                scene,
+                animation: RELEASE.to_owned(),
+                instance: id,
+                kind: "part",
+                name: part.to_owned(),
+            });
+        }
+        if !usable_id(new_id) || self.instances.iter().any(|placed| placed.spec.id == new_id) {
+            return Err(BuildError::InvalidInstanceId {
+                scene,
+                id: new_id.to_owned(),
+            });
+        }
+        let asset_name = format!("{}/{part}", self.instances[target].spec.asset);
+        let registry = self.registry;
+        let asset = registry
+            .asset(&asset_name)
+            .ok_or_else(|| BuildError::UnknownAsset {
+                scene,
+                name: asset_name.clone(),
+            })?;
+        let (carried, riders) = self.carried_with(target, part);
+        let mut slots = self.carriers(target);
+        slots.push(Slot::Root(target));
+        slots.extend(
+            self.part_chain(target, part)
+                .into_iter()
+                .chain(carried.iter().cloned())
+                .map(|name| Slot::Part(target, name)),
+        );
+        slots.extend(self.slots_of(&riders));
+        self.check_still(step, &id, &slots, &riders, time)?;
+        let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+        let world = self.part_frame(target, part, time, &pose);
+        let (placement, root_pose) = free_pose(&world, asset.info());
+        let source = &self.instances[target].spec;
+        let spec = InstanceSpec {
+            id: new_id.to_owned(),
+            asset: asset_name.clone(),
+            at: [placement.at.x, placement.at.y],
+            scale: placement.scale,
+            slots: source.slots.clone(),
+            role: self.part_role(target, part).map(str::to_owned),
+            part_roles: source
+                .part_roles
+                .iter()
+                .filter(|(name, _)| *name != part && carried.contains(name))
+                .map(|(name, role)| (name.clone(), role.clone()))
+                .collect(),
+            ..InstanceSpec::new(new_id, asset_name.clone(), [0.0, 0.0])
+        };
+        let index = self.instances.len();
+        for name in carried.iter().filter(|name| *name != part) {
+            self.copy_pose(
+                &Slot::Part(target, name.clone()),
+                &Slot::Part(index, name.clone()),
+                time,
+            );
+        }
+        self.add_pose(&Slot::Root(index), &root_pose);
+        self.instances.push(Placed {
+            key: new_id.to_owned(),
+            spec,
+            asset,
+            placement,
+            mount: None,
+        });
+        self.assets_used.insert(asset_name);
+        self.channels.push((
+            Slot::Part(target, part.to_owned()),
+            swap_channel(time, false),
+        ));
+        self.channels
+            .push((Slot::Root(index), swap_channel(time, true)));
+        self.released.push((target, part.to_owned(), time));
+        let ridden = |ridden: Option<&str>| {
+            let ridden = ridden.filter(|ridden| carried.iter().any(|name| name == ridden))?;
+            Some((ridden != part).then(|| ridden.to_owned()))
+        };
+        self.copy_attachments(target, index, &ridden, time);
+        Ok(())
+    }
+
+    /// Instance `index` and every instance attached to it, directly or not, parents first.
+    fn subtree(&self, index: usize) -> Vec<usize> {
+        let mut found = vec![index];
+        let mut next = 0;
+        while let Some(&parent) = found.get(next) {
+            found.extend((0..self.instances.len()).filter(|&child| {
+                self.instances[child]
+                    .mount
+                    .as_ref()
+                    .is_some_and(|mount| mount.parent == parent)
+            }));
+            next += 1;
+        }
+        found
+    }
+
+    /// Roots of the instances carrying instance `index`, and the parts its anchors and theirs ride.
+    fn carriers(&self, mut index: usize) -> Vec<Slot> {
+        let mut slots = Vec::new();
+        while let Some(mount) = &self.instances[index].mount {
+            if let Some(part) = &mount.part {
+                slots.extend(
+                    self.part_chain(mount.parent, part)
+                        .into_iter()
+                        .map(|name| Slot::Part(mount.parent, name)),
+                );
+            }
+            slots.push(Slot::Root(mount.parent));
+            index = mount.parent;
+        }
+        slots
+    }
+
+    /// Every slot drawing one of `instances`: roots, parts and the overlays on them.
+    fn slots_of(&self, instances: &[usize]) -> Vec<Slot> {
+        let mut slots = Vec::new();
+        for &index in instances {
+            slots.push(Slot::Root(index));
+            slots.extend(
+                self.instances[index]
+                    .asset
+                    .info()
+                    .parts
+                    .iter()
+                    .map(|part| Slot::Part(index, part.name.clone())),
+            );
+        }
+        slots.extend(
+            self.overlays
+                .iter()
+                .enumerate()
+                .filter(|(_, overlay)| {
+                    overlay
+                        .parent
+                        .is_some_and(|parent| instances.contains(&parent))
+                })
+                .map(|(index, _)| Slot::Overlay(index)),
+        );
+        slots
+    }
+
+    /// Fails when a channel of `slots`, or a state change of one of `instances`, is under way at
+    /// `time`.
+    fn check_still(
+        &self,
+        step: usize,
+        instance: &str,
+        slots: &[Slot],
+        instances: &[usize],
+        time: f64,
+    ) -> Result<(), BuildError> {
+        let under_way = |(from, to): (f64, f64)| from < time - 1e-9 && to > time + 1e-9;
+        let moving = self
+            .channels
+            .iter()
+            .find(|(slot, channel)| {
+                slots.contains(slot) && channel.active_span().is_some_and(under_way)
+            })
+            .map(|(slot, _)| self.slot_element(slot))
+            .or_else(|| {
+                self.states
+                    .iter()
+                    .find(|change| {
+                        instances.contains(&change.target)
+                            && under_way((change.time, change.time + change.fade))
+                    })
+                    .map(|change| state_id(&self.instances[change.target].key, &change.state))
+            });
+        match moving {
+            Some(element) => Err(BuildError::Release {
+                scene: self.scene.clone(),
+                step,
+                instance: instance.to_owned(),
+                error: ReleaseError::Moving(element),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Appends a copy of instance `source` as `spec`, shown from `time`, its root posed at `pose`
+    /// and its parts and state as they are at `time`, and gives `source` the ids of a held copy.
+    fn copy(
+        &mut self,
+        source: usize,
+        mut spec: InstanceSpec,
+        placement: Placement,
+        mount: Option<Mount>,
+        pose: &PartState,
+        time: f64,
+    ) -> usize {
+        let index = self.instances.len();
+        let held = self
+            .instances
+            .iter()
+            .filter(|placed| placed.spec.id == spec.id)
+            .count();
+        spec.state = self
+            .states
+            .iter()
+            .filter(|change| change.target == source && change.time <= time)
+            .max_by(|first, second| first.time.total_cmp(&second.time))
+            .map(|change| change.state.clone())
+            .or(spec.state);
+        spec.released.extend(
+            self.released
+                .iter()
+                .filter(|(owner, _, _)| *owner == source)
+                .map(|(_, part, _)| part.clone()),
+        );
+        let asset = self.instances[source].asset;
+        for part in &asset.info().parts {
+            self.copy_pose(
+                &Slot::Part(source, part.name.clone()),
+                &Slot::Part(index, part.name.clone()),
+                time,
+            );
+        }
+        self.add_pose(&Slot::Root(index), pose);
+        self.instances[source].key = format!("{}--held{held}", spec.id);
+        self.instances.push(Placed {
+            key: spec.id.clone(),
+            spec,
+            asset,
+            placement,
+            mount,
+        });
+        index
+    }
+
+    /// Copies every instance attached to `parent` whose anchor rides where `ridden` maps to a place
+    /// on `copy`, with what is attached to it in turn.
+    fn copy_attachments(
+        &mut self,
+        parent: usize,
+        copy: usize,
+        ridden: &dyn Fn(Option<&str>) -> Option<Option<String>>,
+        time: f64,
+    ) {
+        let children: Vec<(usize, Option<String>, Point)> = (0..self.instances.len())
+            .filter_map(|child| {
+                let mount = self.instances[child].mount.as_ref()?;
+                let part = ridden(mount.part.as_deref()).filter(|_| mount.parent == parent)?;
+                Some((child, part, mount.anchor))
+            })
+            .collect();
+        for (child, part, anchor) in children {
+            let mut spec = self.instances[child].spec.clone();
+            if let Some(attach) = &mut spec.attach {
+                attach.to.clone_from(&self.instances[copy].spec.id);
+            }
+            let pose = PartState::from(Self::pose(&self.channels, &Slot::Root(child), time));
+            let mount = Mount {
+                parent: copy,
+                part,
+                anchor,
+            };
+            let placement = self.instances[child].placement;
+            let twin = self.copy(child, spec, placement, Some(mount), &pose, time);
+            self.copy_attachments(child, twin, &|part| Some(part.map(str::to_owned)), time);
+        }
+    }
+
+    /// Holds the pose `from` has at `time` on `to` for all time.
+    fn copy_pose(&mut self, from: &Slot, to: &Slot, time: f64) {
+        let pose = PartState::from(Self::pose(&self.channels, from, time));
+        self.add_pose(to, &pose);
+    }
+
+    /// Holds `pose` on `slot` for all time.
+    fn add_pose(&mut self, slot: &Slot, pose: &PartState) {
+        let channels: Vec<Channel> = pose.channels().collect();
+        self.channels
+            .extend(channels.into_iter().map(|channel| (slot.clone(), channel)));
     }
 
     /// Scene frame of instance `index`'s asset units.
@@ -2205,11 +2790,7 @@ impl<'a> Compositor<'a> {
 
     fn state_at(&self, timeline: &Timeline, time: f64) -> SceneState {
         let pose = |slot: &Slot, time: f64| {
-            let id = match slot {
-                Slot::Root(index) => root_id(&self.instances[*index].spec.id),
-                Slot::Part(index, part) => part_id(&self.instances[*index].spec.id, part),
-                Slot::Overlay(index) => self.overlay_element_id(*index),
-            };
+            let id = self.slot_element(slot);
             timeline
                 .tracks
                 .get(&id)
@@ -2304,7 +2885,7 @@ impl<'a> Compositor<'a> {
         index: usize,
     ) -> (Option<String>, BTreeMap<String, PartState>) {
         let (id, info) = (
-            &self.instances[index].spec.id,
+            &self.instances[index].key,
             self.instances[index].asset.info(),
         );
         let state = info
@@ -2336,11 +2917,7 @@ impl<'a> Compositor<'a> {
     /// Element id of overlay `index`, nested under its parent instance's id when it has one.
     fn overlay_element_id(&self, index: usize) -> String {
         match self.overlays[index].parent {
-            Some(instance) => format!(
-                "{}--{}",
-                self.instances[instance].spec.id,
-                overlay_id(index)
-            ),
+            Some(instance) => format!("{}--{}", self.instances[instance].key, overlay_id(index)),
             None => overlay_id(index),
         }
     }

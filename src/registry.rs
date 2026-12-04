@@ -1,16 +1,18 @@
 //! Name → implementation maps that let data-driven scenes resolve assets and animations.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::animation::Animation;
-use crate::asset::Asset;
+use crate::asset::{Asset, cut};
 
 /// Assets and animations by name. Holds code only, never storage access.
 #[derive(Clone, Default)]
 pub struct Registry {
     assets: BTreeMap<String, Arc<dyn Asset>>,
     animations: BTreeMap<String, Arc<dyn Animation>>,
+    /// Every part cut out of its asset, by `ASSET/PART`, made on first use.
+    parts: OnceLock<BTreeMap<String, Arc<dyn Asset>>>,
 }
 
 impl Registry {
@@ -35,6 +37,7 @@ impl Registry {
         asset: impl Asset + 'static,
     ) -> &mut Self {
         self.assets.insert(name.into(), Arc::new(asset));
+        self.parts.take();
         self
     }
 
@@ -48,10 +51,29 @@ impl Registry {
         self
     }
 
-    /// An asset by name.
+    /// An asset by name, `ASSET/PART` naming part `PART` cut out of asset `ASSET` with its pivot as
+    /// origin.
     #[must_use]
     pub fn asset(&self, name: &str) -> Option<&dyn Asset> {
-        self.assets.get(name).map(AsRef::as_ref)
+        match self.assets.get(name) {
+            Some(asset) => Some(asset.as_ref()),
+            None if name.contains('/') => self.parts().get(name).map(AsRef::as_ref),
+            None => None,
+        }
+    }
+
+    fn parts(&self) -> &BTreeMap<String, Arc<dyn Asset>> {
+        self.parts.get_or_init(|| {
+            self.assets
+                .iter()
+                .flat_map(|(name, asset)| {
+                    asset.info().parts.iter().filter_map(move |part| {
+                        let piece: Arc<dyn Asset> = Arc::new(cut(asset.as_ref(), &part.name)?);
+                        Some((format!("{name}/{}", part.name), piece))
+                    })
+                })
+                .collect()
+        })
     }
 
     /// An animation by name.

@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::geom::{Affine, Point, Rect};
-use crate::xml::{Element, XmlError};
+use crate::time::fmt_num;
+use crate::xml::{Element, Node, XmlError};
 
 /// A named group of an asset that animations can move on its own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -111,6 +112,9 @@ pub enum AssetError {
     /// The default state names no state group.
     #[error("default state `{0}` has no state group")]
     UnknownDefaultState(String),
+    /// A `stump-NAME` group without a `part-NAME` group it stands in for.
+    #[error("stump `{0}` has no part `{0}`")]
+    StumpWithoutPart(String),
     /// Active content, or references leaving the asset.
     #[error("asset content is not allowed:{}", Offence::list(.0))]
     Unsafe(Vec<Offence>),
@@ -252,6 +256,7 @@ impl SvgAsset {
                 part.anchors.push(anchor);
             }
         }
+        hide_stumps(&mut root, &parts)?;
 
         let mut slots = BTreeSet::new();
         root.walk(&mut |element| {
@@ -310,6 +315,133 @@ impl Asset for SvgAsset {
     fn render(&self) -> Element {
         self.root.clone()
     }
+}
+
+/// Hides every `stump-NAME` group, which the compositor shows once part `NAME` is released.
+fn hide_stumps(root: &mut Element, parts: &[Part]) -> Result<(), AssetError> {
+    let mut orphan = None;
+    root.walk_mut(&mut |element| {
+        let Some(name) = element.id().and_then(|id| id.strip_prefix("stump-")) else {
+            return;
+        };
+        if parts.iter().all(|part| part.name != name) {
+            orphan.get_or_insert_with(|| name.to_owned());
+        }
+        element.set("display", "none");
+    });
+    orphan.map_or(Ok(()), |name| Err(AssetError::StumpWithoutPart(name)))
+}
+
+/// Attributes of an enclosing group that do not pass to what it holds.
+const UNINHERITED: [&str; 6] = ["id", "opacity", "display", "clip-path", "mask", "filter"];
+
+/// The groups from `element` down to the one with `id`, both included.
+fn path_to<'e>(element: &'e Element, id: &str, path: &mut Vec<&'e Element>) -> bool {
+    path.push(element);
+    let found =
+        element.id() == Some(id) || element.elements().any(|child| path_to(child, id, path));
+    if !found {
+        path.pop();
+    }
+    found
+}
+
+/// Part `name` cut out of `asset` as an asset of its own in the same units, its pivot as origin and
+/// pivot. It keeps the transforms and paints it inherits, the drawing's definitions, and the parts
+/// nested in it with their pivots, axes and anchors. Absent when `asset` has no such part.
+#[must_use]
+pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
+    let info = asset.info();
+    let part = info.part(name)?;
+    let mut drawing = asset.render();
+    let mut defs = Vec::new();
+    take_defs(&mut drawing, &mut defs);
+    let mut path = Vec::new();
+    if !path_to(&drawing, &format!("part-{name}"), &mut path) {
+        return None;
+    }
+    let (cut_out, enclosing) = path.split_last()?;
+    let mut piece = (*cut_out).clone();
+    piece.remove("id");
+    for group in enclosing.iter().rev() {
+        let mut wrapper = Element::new("g");
+        wrapper.attrs = group
+            .attrs
+            .iter()
+            .filter(|(key, _)| !UNINHERITED.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        piece = wrapper.child(piece);
+    }
+    let nested: Vec<&Part> = info
+        .parts
+        .iter()
+        .filter(|candidate| {
+            let mut within = candidate.within.as_deref();
+            while let Some(enclosing) = within {
+                if enclosing == name {
+                    return true;
+                }
+                within = info.part(enclosing).and_then(|part| part.within.as_deref());
+            }
+            false
+        })
+        .collect();
+    let marker = |id: String, at: Point| {
+        Element::new("circle")
+            .with("id", id)
+            .with("cx", fmt_num(at.x))
+            .with("cy", fmt_num(at.y))
+            .with("r", "1")
+    };
+    let bounds = Rect::from_points(part.bounds.corners().into_iter().chain([part.pivot]))?;
+    let mut svg = Element::new("svg")
+        .with("xmlns", "http://www.w3.org/2000/svg")
+        .with(
+            "viewBox",
+            format!(
+                "{} {} {} {}",
+                fmt_num(bounds.x),
+                fmt_num(bounds.y),
+                fmt_num(bounds.width.max(1e-3)),
+                fmt_num(bounds.height.max(1e-3))
+            ),
+        );
+    svg.children.extend(defs.into_iter().map(Node::Element));
+    svg.push(piece);
+    svg.push(marker("anchor-origin".to_owned(), part.pivot));
+    svg.push(marker("anchor-pivot".to_owned(), part.pivot));
+    for carried in std::iter::once(part).chain(nested.iter().copied()) {
+        for anchor in &carried.anchors {
+            if let Some(&at) = info.anchors.get(anchor) {
+                svg.push(marker(format!("anchor-{anchor}"), at));
+            }
+        }
+    }
+    for inner in nested {
+        svg.push(marker(format!("anchor-pivot-{}", inner.name), inner.pivot));
+        if inner.axis.abs() > f64::EPSILON {
+            let (sin, cos) = inner.axis.to_radians().sin_cos();
+            let end = Point::new(inner.pivot.x + cos, inner.pivot.y + sin);
+            svg.push(marker(format!("anchor-axis-{}", inner.name), end));
+        }
+    }
+    SvgAsset::parse(&svg.to_string()).ok()
+}
+
+/// Moves every `defs` element under `element` into `defs`.
+fn take_defs(element: &mut Element, defs: &mut Vec<Element>) {
+    element.children.retain_mut(|child| match child {
+        Node::Element(inner) if inner.name == "defs" => {
+            defs.push(std::mem::take(inner));
+            false
+        }
+        Node::Element(inner) => {
+            take_defs(inner, defs);
+            true
+        }
+        Node::Text(_) => true,
+    });
 }
 
 fn local_transform(element: &Element) -> Affine {

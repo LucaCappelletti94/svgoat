@@ -192,6 +192,18 @@ pub enum BuildError {
         /// An instance on the loop.
         instance: String,
     },
+    /// A `release` step cannot swap its target for a free instance.
+    #[error("scene `{scene}`: step {step} cannot release `{instance}`, {error}")]
+    Release {
+        /// Scene id.
+        scene: String,
+        /// Step index.
+        step: usize,
+        /// Instance id.
+        instance: String,
+        /// Why.
+        error: ReleaseError,
+    },
     /// An animation needs a part or anchor the target lacks.
     #[error("scene `{scene}`: `{animation}` needs {kind} `{name}` on `{instance}`")]
     MissingPart {
@@ -280,4 +292,18 @@ pub enum BuildError {
     /// Warnings were promoted to errors.
     #[error("{} warning(s) denied, first: {}", .0.len(), .0[0])]
     DeniedWarnings(Vec<Diagnostic>),
+}
+
+/// Why a `release` step cannot swap.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseError {
+    /// The target is free and the step names no part.
+    #[error("it is not attached and the step names no part")]
+    Free,
+    /// A parameter that must be an id or a part name is something else or absent.
+    #[error("`{0}` needs a name")]
+    NotAName(&'static str),
+    /// An element of the carried pieces or of what carries them is moving at the release.
+    #[error("`{0}` is moving at the release")]
+    Moving(String),
 }
