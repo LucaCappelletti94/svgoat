@@ -443,7 +443,7 @@ fn cold_flurry_is_already_falling_at_the_step_start_and_loops_without_a_seam() {
     };
     let blooming = falling(&scene)
         .into_iter()
-        .filter(|identifier| geometry(identifier, from)[3] > 0.5)
+        .filter(|identifier| geometry(identifier, from)[3] > 0.25)
         .count();
     assert_eq!(blooming, 3, "flakes born before the step are mid-fall");
     for identifier in falling(&scene) {

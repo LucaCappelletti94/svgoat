@@ -237,7 +237,7 @@ pub enum Showing {
     Both,
     /// The animation only, hidden in the static poster frame.
     Animation,
-    /// The static poster frame only, while its step covers the poster time.
+    /// The static poster frame only.
     Poster,
 }
 
