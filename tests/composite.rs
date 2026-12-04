@@ -6,13 +6,17 @@ use std::time::Duration;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
-    AnimError, Animation, AnimationContext, BuildError, Composite, CompositeError, CompositeStep,
-    ParamSpec, ParamValue, Params, Rect, Registry, RenderCtx, Requirements, Scene, SceneBuilder,
-    StandardScene, SvgAsset, TargetPath, TargetReq, Theme,
+    AnimError, Animation, AnimationContext, Asset, BuildError, Composite, CompositeError,
+    CompositeStep, ParamSpec, ParamValue, Params, Rect, Registry, RenderCtx, Requirements, Scene,
+    SceneBuilder, StandardScene, SvgAsset, TargetPath, TargetReq, Theme,
 };
 
 const BOX: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
   <rect width="20" height="20" fill="role:paper" stroke="role:ink"/>
+</svg>"#;
+
+const CAPPER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" data-act="cap-on">
+  <rect width="20" height="10" fill="role:ink"/>
 </svg>"#;
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
@@ -100,6 +104,7 @@ fn nudge() -> Composite {
 fn registry() -> Registry {
     let mut registry = Registry::standard();
     registry.register_asset("box", SvgAsset::parse(BOX).unwrap());
+    registry.register_asset("capper", SvgAsset::parse(CAPPER).unwrap());
     registry.register_animation("route", Route);
     registry.register_composite("nudge", nudge());
     registry
@@ -108,12 +113,13 @@ fn registry() -> Registry {
 /// A step as animation, targets, start, end and params.
 type Step<'a> = (&'a str, &'a [&'a str], f64, f64, Params);
 
-/// A scene of two boxes, `item` and `dock`, with mark `pier`, running `steps`.
+/// A scene of boxes `item` and `dock` and tool `capper`, with mark `pier`, running `steps`.
 fn scene(registry: &Registry, steps: &[Step<'_>]) -> Result<StandardScene, BuildError> {
     let theme = theme();
     let mut builder = SceneBuilder::new("dock", VIEW, Duration::from_secs(4), registry, &theme)
         .instance("item", "box", [100.0, 100.0])
         .instance("dock", "box", [300.0, 100.0])
+        .instance("capper", "capper", [200.0, 250.0])
         .mark("pier", [250.0, 80.0]);
     for (animation, targets, start, end, params) in steps {
         builder = builder.step(*animation, targets, *start, *end, params.clone());
@@ -527,4 +533,96 @@ fn standard_composites_act_then_check_what_the_act_changed_then_hold() {
     )
     .unwrap();
     assert_eq!(svg(&cooler), svg(&explicit));
+}
+
+#[test]
+fn an_inner_step_plays_the_act_its_tool_drawing_names() {
+    let mut registry = registry();
+    let apply = Composite {
+        roles: vec!["tool".to_owned(), "work".to_owned()],
+        beats: 2.0,
+        params: Params::new(),
+        steps: vec![inner("act:tool", &["work"], Params::new(), 0.0, 1.0)],
+    };
+    registry.register_composite("apply", apply.clone());
+    assert_eq!(
+        SvgAsset::parse(CAPPER).unwrap().info().act.as_deref(),
+        Some("cap-on")
+    );
+    let applied = scene(
+        &registry,
+        &[("apply", &["capper", "item"], 0.0, 2.0, Params::new())],
+    )
+    .unwrap();
+    let explicit = scene(&registry, &[("cap-on", &["item"], 0.0, 1.0, Params::new())]).unwrap();
+    assert_eq!(svg(&applied), svg(&explicit));
+    let failed = |registry: &Registry, targets: &[&str]| {
+        scene(
+            registry,
+            &[
+                ("done", &["item"], 0.0, 1.0, Params::new()),
+                ("apply", targets, 1.0, 3.0, Params::new()),
+            ],
+        )
+        .unwrap_err()
+    };
+    assert_eq!(
+        failed(&registry, &["dock", "item"]),
+        BuildError::Composite {
+            scene: "dock".to_owned(),
+            step: 1,
+            composite: "apply".to_owned(),
+            error: CompositeError::NoAct("dock".to_owned()),
+        }
+    );
+    assert_eq!(
+        failed(&registry, &["crane", "item"]),
+        BuildError::UnknownInstance {
+            scene: "dock".to_owned(),
+            step: 1,
+            name: "crane".to_owned(),
+        }
+    );
+    registry.register_composite(
+        "apply",
+        Composite {
+            steps: vec![inner("act:hand", &["work"], Params::new(), 0.0, 1.0)],
+            ..apply
+        },
+    );
+    assert_eq!(
+        failed(&registry, &["capper", "item"]),
+        BuildError::Composite {
+            scene: "dock".to_owned(),
+            step: 1,
+            composite: "apply".to_owned(),
+            error: CompositeError::UnknownRole("hand".to_owned()),
+        }
+    );
+    let mut unregistered = Registry::standard();
+    unregistered.register_asset("box", SvgAsset::parse(BOX).unwrap());
+    unregistered.register_asset(
+        "capper",
+        SvgAsset::parse(&CAPPER.replace("cap-on", "slice")).unwrap(),
+    );
+    unregistered.register_composite(
+        "apply",
+        Composite {
+            roles: vec!["tool".to_owned(), "work".to_owned()],
+            beats: 2.0,
+            params: Params::new(),
+            steps: vec![inner("act:tool", &["work"], Params::new(), 0.0, 1.0)],
+        },
+    );
+    assert_eq!(
+        scene(
+            &unregistered,
+            &[("apply", &["capper", "item"], 0.0, 2.0, Params::new())]
+        )
+        .unwrap_err(),
+        BuildError::UnknownAnimation {
+            scene: "dock".to_owned(),
+            name: "slice".to_owned(),
+        }
+    );
 }

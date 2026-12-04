@@ -13,6 +13,9 @@ use crate::scene::StepSpec;
 /// Prefix of a param value standing for the calling step's param of that name.
 const PARAM: &str = "param:";
 
+/// Prefix of an inner step's animation standing for the act of the drawing in that role.
+const ACT: &str = "act:";
+
 /// Prefix of a param value standing for the scene's mark of that name.
 const MARK: &str = "mark:";
 
@@ -54,24 +57,28 @@ fn is_empty(params: &Params) -> bool {
 }
 
 /// Scene steps that `steps` of scene `scene` stand for, each with the index of the scene step it
-/// comes from, every composite expanded and every `mark:NAME` value replaced by mark `NAME`.
+/// comes from, every composite expanded, every `act:ROLE` animation replaced by the act `acts`
+/// gives the instance bound to `ROLE`, and every `mark:NAME` value replaced by mark `NAME`.
 ///
 /// # Errors
 /// Returns [`BuildError::Composite`] for a composite that calls itself, has no positive length,
-/// places an inner step outside its beats, names an unknown role or lacks a param,
-/// [`BuildError::TargetCount`] for a call whose targets do not match the roles, and
+/// places an inner step outside its beats, names an unknown role, lacks a param or plays the act
+/// of a drawing naming none, [`BuildError::TargetCount`] for a call whose targets do not match the
+/// roles, [`BuildError::UnknownInstance`] for an act of an instance missing from `acts`, and
 /// [`BuildError::UnknownMark`] for a mark the scene lacks.
 pub(crate) fn expand(
     scene: &str,
     steps: &[StepSpec],
     registry: &Registry,
     marks: &BTreeMap<String, [f64; 2]>,
+    acts: &BTreeMap<&str, Option<&str>>,
 ) -> Result<Vec<(usize, StepSpec)>, BuildError> {
     let mut expansion = Expansion {
         scene,
         index: 0,
         registry,
         marks,
+        acts,
         out: Vec::with_capacity(steps.len()),
     };
     for (index, step) in steps.iter().enumerate() {
@@ -88,6 +95,8 @@ struct Expansion<'a> {
     index: usize,
     registry: &'a Registry,
     marks: &'a BTreeMap<String, [f64; 2]>,
+    /// Act each instance's drawing names, by instance id.
+    acts: &'a BTreeMap<&'a str, Option<&'a str>>,
     out: Vec<(usize, StepSpec)>,
 }
 
@@ -133,12 +142,7 @@ impl Expansion<'_> {
             }
             let mut targets = Vec::with_capacity(inner.roles.len());
             for role in &inner.roles {
-                let position = composite
-                    .roles
-                    .iter()
-                    .position(|declared| declared == role)
-                    .ok_or_else(|| self.fail(name, CompositeError::UnknownRole(role.clone())))?;
-                targets.push(step.targets[position].clone());
+                targets.push(self.bound(name, composite, &step.targets, role)?.clone());
             }
             let mut params = Params::new();
             for (key, value) in &inner.params.0 {
@@ -146,8 +150,12 @@ impl Expansion<'_> {
                     .map_err(|error| self.fail(name, error))?;
                 params.0.insert(key.clone(), value);
             }
+            let animation = match inner.animation.strip_prefix(ACT) {
+                Some(role) => self.act(name, self.bound(name, composite, &step.targets, role)?)?,
+                None => inner.animation.clone(),
+            };
             let inner = StepSpec {
-                animation: inner.animation.clone(),
+                animation,
                 targets,
                 params,
                 start: step.start + inner.start * beat,
@@ -157,6 +165,35 @@ impl Expansion<'_> {
         }
         within.pop();
         Ok(())
+    }
+
+    /// The target of `targets`, given to composite `name`, that `role` stands for.
+    fn bound<'t>(
+        &self,
+        name: &str,
+        composite: &Composite,
+        targets: &'t [String],
+        role: &str,
+    ) -> Result<&'t String, BuildError> {
+        composite
+            .roles
+            .iter()
+            .position(|declared| declared == role)
+            .map(|position| &targets[position])
+            .ok_or_else(|| self.fail(name, CompositeError::UnknownRole(role.to_owned())))
+    }
+
+    /// The act the drawing of `instance`, bound in composite `name`, names.
+    fn act(&self, name: &str, instance: &str) -> Result<String, BuildError> {
+        match self.acts.get(instance) {
+            Some(Some(act)) => Ok((*act).to_owned()),
+            Some(None) => Err(self.fail(name, CompositeError::NoAct(instance.to_owned()))),
+            None => Err(BuildError::UnknownInstance {
+                scene: self.scene.to_owned(),
+                step: self.index,
+                name: instance.to_owned(),
+            }),
+        }
     }
 
     /// `params` with every `mark:NAME` value replaced by the point of mark `NAME`.

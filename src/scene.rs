@@ -1579,7 +1579,12 @@ impl<'a> Compositor<'a> {
     }
 
     fn run(mut self, spec: SceneSpec) -> Result<Built<StandardScene>, BuildError> {
-        let steps = composite::expand(&self.scene, &spec.steps, self.registry, &spec.marks)?;
+        let acts = self
+            .instances
+            .iter()
+            .map(|placed| (placed.spec.id.as_str(), placed.asset.info().act.as_deref()))
+            .collect();
+        let steps = composite::expand(&self.scene, &spec.steps, self.registry, &spec.marks, &acts)?;
         let mut order: Vec<usize> = (0..steps.len()).collect();
         order.sort_by(|&first, &second| {
             let (first, second) = (&steps[first].1, &steps[second].1);

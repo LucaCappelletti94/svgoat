@@ -376,6 +376,9 @@ pub enum CompositeError {
         /// End in beats.
         end: f64,
     },
+    /// An inner step plays the act of a drawing whose root has no `data-act`.
+    #[error("`{0}` names no act")]
+    NoAct(String),
     /// An inner step names a role the composite does not declare.
     #[error("an inner step names unknown role `{0}`")]
     UnknownRole(String),
