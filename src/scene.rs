@@ -875,22 +875,14 @@ fn clip_id(key: &str) -> String {
     format!("{key}--clip")
 }
 
-/// Inserts `node` before the descendant of `element` whose id is `id`, or returns it when there is
-/// none.
-fn insert_before(element: &mut Element, id: &str, node: Element) -> Option<Element> {
-    let position = element
+/// Inserts content before the child containing `front`, or after the drawing's children.
+fn insert_content(drawing: &mut Element, front: &str, content: Element) {
+    let position = drawing
         .children
         .iter()
-        .position(|child| matches!(child, Node::Element(child) if child.id() == Some(id)));
-    if let Some(position) = position {
-        element.children.insert(position, Node::Element(node));
-        return None;
-    }
-    let mut node = node;
-    for child in element.elements_mut() {
-        node = insert_before(child, id, node)?;
-    }
-    Some(node)
+        .position(|child| matches!(child, Node::Element(child) if child.find(front).is_some()))
+        .unwrap_or(drawing.children.len());
+    drawing.children.insert(position, Node::Element(content));
 }
 
 /// `clearance` and `at` of a `place-into` step, [`CLEARANCE`] and the `inside` anchor by default.
@@ -2270,8 +2262,9 @@ impl<'a> Compositor<'a> {
             placed
                 .children
                 .extend(behind.into_iter().map(Node::Element));
+            let drawing_index = placed.children.len();
             placed.push(drawing);
-            pieces.push(Some((placed, front)));
+            pieces.push(Some((placed, front, drawing_index)));
             tracks.insert(root_id(&id), Track::new(placement.to_scene(info.pivot)));
             for name in &animated_parts {
                 let track = info.part(name).map_or_else(Track::default, |part| Track {
@@ -2361,7 +2354,7 @@ impl<'a> Compositor<'a> {
     /// Puts each attached instance's group into its parent, in front of the parent's drawing or
     /// inside the carrying part, and each contained one under the container's `front`, and ranks
     /// instances in drawing order, contents before attachments. Returns the free groups.
-    fn nest(&mut self, mut pieces: Vec<Option<(Element, Vec<Element>)>>) -> Vec<Element> {
+    fn nest(&mut self, mut pieces: Vec<Option<(Element, Vec<Element>, usize)>>) -> Vec<Element> {
         let depth = |mut index: usize| {
             let mut depth = 0_usize;
             while let Some(mount) = &self.instances[index].mount {
@@ -2371,10 +2364,19 @@ impl<'a> Compositor<'a> {
             depth
         };
         let mut deepest_first: Vec<usize> = (0..self.instances.len()).collect();
-        deepest_first.sort_by_key(|&index| (std::cmp::Reverse(depth(index)), index));
+        deepest_first.sort_by_key(|&index| {
+            (
+                std::cmp::Reverse(depth(index)),
+                !self.instances[index]
+                    .mount
+                    .as_ref()
+                    .is_some_and(|mount| mount.contained),
+                index,
+            )
+        });
         let mut free = Vec::new();
         for index in deepest_first {
-            let (mut placed, front) = pieces[index]
+            let (mut placed, front, _) = pieces[index]
                 .take()
                 .expect("each instance is composed once");
             placed.children.extend(front.into_iter().map(Node::Element));
@@ -2391,7 +2393,7 @@ impl<'a> Compositor<'a> {
             } else {
                 element
             };
-            let (parent, _) = pieces[mount.parent]
+            let (parent, _, drawing_index) = pieces[mount.parent]
                 .as_mut()
                 .expect("a parent is composed after its attachments");
             let holder = match &mount.part {
@@ -2400,12 +2402,17 @@ impl<'a> Compositor<'a> {
                     .expect("a carrying part is wrapped"),
                 None => parent,
             };
-            let element = if mount.contained {
-                insert_before(holder, &format!("{parent_key}-front"), element)
+            if mount.contained {
+                let drawing = if mount.part.is_some() {
+                    holder
+                } else {
+                    let Node::Element(drawing) = &mut holder.children[*drawing_index] else {
+                        unreachable!("a holder contains its drawing");
+                    };
+                    drawing
+                };
+                insert_content(drawing, &format!("{parent_key}-front"), element);
             } else {
-                Some(element)
-            };
-            if let Some(element) = element {
                 holder.push(element);
             }
         }

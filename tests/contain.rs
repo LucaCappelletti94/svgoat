@@ -26,8 +26,8 @@ const PEBBLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 
 </svg>"#;
 
 const PANEL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <rect id="body" x="0" y="20" width="40" height="20" fill="role:paper" stroke="role:ink"/>
   <g id="part-flap"><path d="M0 20L20 0L40 20Z" fill="role:paper" stroke="role:ink"/></g>
+  <rect id="body" x="0" y="20" width="40" height="20" fill="role:paper" stroke="role:ink"/>
   <circle id="anchor-pivot-flap" cx="0" cy="20" r="1"/><circle id="anchor-axis-flap" cx="0" cy="40" r="1"/>
 </svg>"#;
 
@@ -131,6 +131,64 @@ fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
         Some("M4 -40H36V56H4Z")
     );
     assert!(text.contains(r#"clip-path="url(#pebble--clip)""#));
+}
+
+#[test]
+fn nested_front_keeps_contents_and_clips_outside_its_transform() {
+    let (mut registry, theme) = (registry(), theme());
+    let jar = JAR
+        .replace(
+            r#"<g id="front">"#,
+            r#"<g id="glass" transform="translate(10 0)"><g id="front">"#,
+        )
+        .replace("</g>", "</g></g>");
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+        .build()
+        .unwrap()
+        .output;
+    let root = &scene.timeline().root;
+    let glass = root.find("jar-glass").unwrap();
+    assert!(glass.find("pebble").is_none());
+    assert!(glass.find("pebble--clip").is_none());
+    let text = root.to_string();
+    assert!(position(&text, "jar-back") < position(&text, "pebble"));
+    assert!(position(&text, "pebble") < position(&text, "jar-glass"));
+    assert!(near(&scene.entry_state().instances["pebble"], 200.0, 196.0));
+}
+
+#[test]
+fn moving_front_does_not_carry_a_placed_item_or_its_clip() {
+    let (mut registry, theme) = (registry(), theme());
+    let jar = JAR
+        .replace(r#"<g id="front">"#, r#"<g id="part-glass"><g id="front">"#)
+        .replace("</g>", "</g></g>");
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let scene = SceneBuilder::new("place", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance("pebble", "pebble", [100.0, 200.0])
+        .step("place-into", &["pebble", "jar"], 0.0, 1.0, Params::new())
+        .step(
+            "tween",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new()
+                .with("part", "glass")
+                .with("translate", [50.0, 0.0]),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let root = &scene.timeline().root;
+    let glass = root.find("jar--part-glass").unwrap();
+    assert!(glass.find("pebble").is_none());
+    assert!(glass.find("pebble--clip").is_none());
+    let text = root.to_string();
+    assert!(position(&text, "pebble") < position(&text, "jar--part-glass"));
+    assert!(near(&scene.exit_state().instances["pebble"], 200.0, 196.0));
 }
 
 #[test]
@@ -418,6 +476,7 @@ fn a_container_without_front_or_inside_shape_draws_its_contents_on_top_unclipped
     let (registry, theme) = (registry(), theme());
     let scene = SceneBuilder::new("open", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance("tray", "tray", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("tray", "inside"))
         .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("tray"))
         .build()
         .unwrap()
@@ -426,6 +485,10 @@ fn a_container_without_front_or_inside_shape_draws_its_contents_on_top_unclipped
     assert!(root.find("pebble--clip").is_none());
     let text = root.to_string();
     assert!(position(&text, "tray-base") < position(&text, "pebble"));
+    assert!(position(&text, "pebble") < position(&text, "tag"));
+    let entry = &scene.entry_state().instances;
+    assert!(entry["tray"].layer < entry["pebble"].layer);
+    assert!(entry["pebble"].layer < entry["tag"].layer);
     let pebble = &scene.entry_state().instances["pebble"];
     assert!(near(pebble, 200.0, 195.0), "{pebble:?}");
 }
