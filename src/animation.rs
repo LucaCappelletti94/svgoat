@@ -8,7 +8,7 @@ use crate::asset::Asset;
 use crate::geom::{Affine, Point, ViewBox};
 use crate::params::{ParamValue, Params, Values};
 use crate::registry::Registry;
-use crate::time::{Ease, Easing};
+use crate::time::{Ease, Easing, Spring};
 use crate::timeline::{Channel, Key, Pose, Prop};
 use crate::xml::Element;
 
@@ -584,7 +584,8 @@ impl<'a> AnimationContext<'a> {
     }
 }
 
-/// Parses `linear`, `quad-in`, `quad-out`, `quad-in-out`, `cubic-…`, `steps-N` or `bezier(x1,y1,x2,y2)`.
+/// Parses `linear`, `quad-in`, `quad-out`, `quad-in-out`, `cubic-…`, `back-…`, `steps-N`,
+/// `bezier(x1,y1,x2,y2)` or `spring(stiffness,damping)`.
 #[must_use]
 pub fn parse_easing(text: &str) -> Option<Easing> {
     let ease = |suffix: &str| match suffix {
@@ -602,18 +603,33 @@ pub fn parse_easing(text: &str) -> Option<Easing> {
     if let Some(suffix) = text.strip_prefix("cubic-") {
         return ease(suffix).map(Easing::Cubic);
     }
+    if let Some(suffix) = text.strip_prefix("back-") {
+        return ease(suffix).map(Easing::Back);
+    }
     if let Some(count) = text.strip_prefix("steps-") {
         return count.parse().ok().map(Easing::Steps);
     }
+    if let Some(inner) = text
+        .strip_prefix("spring(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return match numbers::<f64>(inner)?.as_slice() {
+            [stiffness, damping] => Spring::new(*stiffness, *damping).map(Easing::Spring),
+            _ => None,
+        };
+    }
     let inner = text.strip_prefix("bezier(")?.strip_suffix(')')?;
-    let numbers: Vec<f32> = inner
-        .split(',')
-        .map(|piece| piece.trim().parse().ok())
-        .collect::<Option<_>>()?;
-    match numbers.as_slice() {
+    match numbers::<f32>(inner)?.as_slice() {
         [x1, y1, x2, y2] => Some(Easing::CubicBezier(*x1, *y1, *x2, *y2)),
         _ => None,
     }
+}
+
+/// Comma-separated numbers, `None` when any piece is not one.
+fn numbers<T: std::str::FromStr>(text: &str) -> Option<Vec<T>> {
+    text.split(',')
+        .map(|piece| piece.trim().parse().ok())
+        .collect()
 }
 
 #[cfg(test)]

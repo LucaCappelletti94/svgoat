@@ -26,6 +26,8 @@ pub struct PartState {
     pub skew_x: f64,
     /// Opacity.
     pub opacity: f64,
+    /// Drawn fraction of every stroke.
+    pub draw: f64,
 }
 
 impl From<Pose> for PartState {
@@ -38,6 +40,7 @@ impl From<Pose> for PartState {
             scale_y: pose.scale_y,
             skew_x: pose.skew_x,
             opacity: pose.opacity,
+            draw: pose.draw,
         }
     }
 }
@@ -60,6 +63,7 @@ impl PartState {
             (Prop::ScaleY, self.scale_y, identity.scale_y),
             (Prop::SkewX, self.skew_x, identity.skew_x),
             (Prop::Opacity, self.opacity, identity.opacity),
+            (Prop::Draw, self.draw, identity.draw),
         ]
         .into_iter()
         .filter(|(_, value, drawn)| (value - drawn).abs() > 1e-9)
@@ -234,6 +238,7 @@ fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
         && close(before.scale_y, after.scale_y, 0.01)
         && close(before.skew_x, after.skew_x, 0.5)
         && close(before.opacity, after.opacity, 0.02)
+        && close(before.draw, after.draw, 0.02)
 }
 
 /// Scale, rotation and skew, as text.

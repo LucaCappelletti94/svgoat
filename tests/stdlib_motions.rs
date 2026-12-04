@@ -821,3 +821,221 @@ fn cap_without_named_states_still_lifts_and_closes() {
         );
     }
 }
+
+const PACKET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<rect x="0" y="20" width="40" height="20" fill="role:paper" stroke="role:ink"/>
+<g id="part-flap"><path d="M0 20L20 0L40 20Z" fill="role:paper" stroke="role:ink"/></g>
+<g id="part-tick"><path d="M10 30L18 36L30 24" fill="none" stroke="role:ink"/></g>
+<circle id="anchor-pivot-flap" cx="0" cy="20" r="1"/><circle id="anchor-axis-flap" cx="20" cy="40" r="1"/>
+</svg>"#;
+
+fn packet(steps: &[(&str, f64, f64, Params)]) -> Result<StandardScene, BuildError> {
+    let (mut registry, theme) = setup();
+    registry.register_asset("packet", SvgAsset::parse(PACKET).unwrap());
+    let mut builder = SceneBuilder::new(
+        "packet",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .instance("packet", "packet", [100.0, 100.0]);
+    for (motion, start, end, params) in steps {
+        builder = builder.step(*motion, &["packet"], *start, *end, params.clone());
+    }
+    builder.build().map(|built| built.output)
+}
+
+/// The element with `id` in the static frame at `time`.
+fn frame_element(scene: &StandardScene, time: f64, id: &str) -> svgoat::xml::Element {
+    let options = svgoat::RenderCtx {
+        prefix: String::new(),
+        ..svgoat::RenderCtx::default()
+    };
+    svgoat::compile::frame_element(scene.timeline(), time, &options)
+        .find(id)
+        .unwrap_or_else(|| panic!("no `{id}`"))
+        .clone()
+}
+
+#[test]
+fn tween_flips_a_part_across_its_fold_line() {
+    let scene = packet(&[(
+        "tween",
+        0.5,
+        1.5,
+        Params::new()
+            .with("part", "flap")
+            .with("scale", [1.0, -1.0]),
+    )])
+    .unwrap();
+    assert_eq!(
+        frame_element(&scene, 0.0, "packet--part-flap").get("transform"),
+        None
+    );
+    assert_eq!(
+        frame_element(&scene, 1.5, "packet--part-flap").get("transform"),
+        Some("translate(0 20) rotate(45) scale(1 -1) rotate(-45) translate(0 -20)"),
+        "scales along the axis from `anchor-pivot-flap` to `anchor-axis-flap`"
+    );
+    let flap = scene.exit_state().instances["packet"].parts["flap"];
+    near(flap.scale_y, -1.0);
+    near(flap.scale_x, 1.0);
+    let svg = scene.render(&svgoat::RenderCtx::default()).into_string();
+    assert!(
+        svg.contains("rotate(45deg) scale(1,-1) rotate(-45deg)"),
+        "the animated flip folds along the same axis: {svg}"
+    );
+    assert!(matches!(
+        SvgAsset::parse(&PACKET.replace(r#"cx="20" cy="40""#, r#"cx="0" cy="20""#)),
+        Err(svgoat::asset::AssetError::AxisOnPivot(part)) if part == "flap"
+    ));
+}
+
+#[test]
+fn tween_turns_moves_and_scales_relative_to_the_pose_before_it() {
+    let scene = packet(&[
+        (
+            "tween",
+            0.0,
+            1.0,
+            Params::new()
+                .with("rotate", 90.0)
+                .with("translate", [10.0, -5.0]),
+        ),
+        (
+            "tween",
+            1.0,
+            2.0,
+            Params::new()
+                .with("rotate", -30.0)
+                .with("scale", [2.0, 2.0])
+                .with("easing", "back-out"),
+        ),
+    ])
+    .unwrap();
+    let exit = &scene.exit_state().instances["packet"];
+    near(exit.x, 110.0);
+    near(exit.y, 95.0);
+    near(exit.rotate, 60.0);
+    near(exit.scale_x, 2.0);
+    let svg = scene.render(&svgoat::RenderCtx::default()).into_string();
+    assert!(
+        svg.contains("cubic-bezier(0.175,0.885,0.32,1.275)"),
+        "back-out overshoots through CSS: {svg}"
+    );
+}
+
+#[test]
+fn spring_easing_settles_past_its_target_and_back() {
+    let spring = svgoat::animation::parse_easing("spring(170, 12)").unwrap();
+    near(spring.apply(0.0), 0.0);
+    near(spring.apply(1.0), 1.0);
+    assert!(spring.css().is_none(), "a spring is sampled into keyframes");
+    let peak = (1..100)
+        .map(|step| spring.apply(f64::from(step) / 100.0))
+        .fold(0.0, f64::max);
+    assert!(peak > 1.05, "overshoots its target, peak {peak}");
+    assert!((spring.apply(0.9) - 1.0).abs() < 0.01, "settles by the end");
+    for rejected in [
+        "spring(170, 60)",
+        "spring(0, 1)",
+        "spring(170)",
+        "spring(a, b)",
+    ] {
+        assert_eq!(
+            svgoat::animation::parse_easing(rejected),
+            None,
+            "{rejected}"
+        );
+    }
+    let decoded: svgoat::time::Easing = serde_json::from_str(r#"{"spring":[170,12]}"#).unwrap();
+    assert_eq!(decoded, spring);
+    assert_eq!(
+        serde_json::to_string(&spring).unwrap(),
+        r#"{"spring":[170.0,12.0]}"#
+    );
+    assert!(serde_json::from_str::<svgoat::time::Easing>(r#"{"spring":[170,60]}"#).is_err());
+    let scene = packet(&[(
+        "tween",
+        0.0,
+        2.0,
+        Params::new()
+            .with("part", "flap")
+            .with("rotate", 90.0)
+            .with("easing", "spring(170, 12)"),
+    )])
+    .unwrap();
+    let track = &scene.timeline().tracks["packet--part-flap"];
+    assert!(track.pose_at(0.6).rotate > 95.0);
+    near(track.pose_at(2.0).rotate, 90.0);
+    assert!(matches!(
+        packet(&[(
+            "tween",
+            0.0,
+            2.0,
+            Params::new()
+                .with("rotate", 90.0)
+                .with("easing", "spring(1, 10)"),
+        )]),
+        Err(BuildError::Animation { .. })
+    ));
+}
+
+#[test]
+fn draw_on_reveals_a_stroke_from_its_start() {
+    let scene = packet(&[("draw-on", 1.0, 3.0, Params::new().with("part", "tick"))]).unwrap();
+    let tick = |time: f64| frame_element(&scene, time, "packet--part-tick");
+    let hidden = tick(0.0);
+    assert_eq!(hidden.get("stroke-dasharray"), Some("1"));
+    assert_eq!(hidden.get("stroke-dashoffset"), Some("1"));
+    let mut lengths = Vec::new();
+    hidden.walk(&mut |element| {
+        if element.name == "path" {
+            lengths.push(element.get("pathLength").map(str::to_owned));
+        }
+    });
+    assert_eq!(lengths, [Some("1".to_owned())], "the tick path measures 1");
+    assert_eq!(tick(2.0).get("stroke-dashoffset"), Some("0.5"));
+    assert_eq!(tick(4.0).get("stroke-dashoffset"), None);
+    assert!(
+        !scene.exit_state().instances["packet"]
+            .parts
+            .contains_key("tick"),
+        "a finished draw-on leaves the drawing as drawn"
+    );
+    let svg = scene.render(&svgoat::RenderCtx::default()).into_string();
+    assert!(svg.contains("stroke-dashoffset:1;"), "{svg}");
+    assert!(svg.contains("stroke-dashoffset:0;"), "{svg}");
+    assert!(matches!(
+        packet(&[("draw-on", 1.0, 3.0, Params::new())]),
+        Err(BuildError::Animation { .. })
+    ));
+}
+
+#[test]
+fn back_easings_pull_back_or_overshoot() {
+    let range = |name: &str| {
+        let curve = svgoat::animation::parse_easing(name).unwrap();
+        (1..100)
+            .map(|step| curve.apply(f64::from(step) / 100.0))
+            .fold((f64::MAX, f64::MIN), |(low, high), value| {
+                (low.min(value), high.max(value))
+            })
+    };
+    let (low, high) = range("back-in");
+    assert!(
+        low < -0.05 && high < 1.0,
+        "back-in pulls back first: {low}..{high}"
+    );
+    let (low, high) = range("back-out");
+    assert!(
+        low > 0.0 && high > 1.05,
+        "back-out overshoots: {low}..{high}"
+    );
+    let (low, high) = range("back-in-out");
+    assert!(
+        low < -0.05 && high > 1.05,
+        "back-in-out does both: {low}..{high}"
+    );
+}

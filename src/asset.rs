@@ -16,6 +16,9 @@ pub struct Part {
     pub bounds: Rect,
     /// Centre for rotation and scale, from an `anchor-pivot-NAME` marker or the bounds centre.
     pub pivot: Point,
+    /// Angle in degrees of the axis scale stretches along, from the pivot to an
+    /// `anchor-axis-NAME` marker, or 0.
+    pub axis: f64,
 }
 
 /// What an asset offers to scenes and animations.
@@ -98,6 +101,9 @@ pub enum AssetError {
     /// An anchor marker without coordinates.
     #[error("anchor `{0}` needs context/cy or x/y")]
     BadAnchor(String),
+    /// A part axis marker on the part's pivot, so it gives no direction.
+    #[error("anchor `axis-{0}` sits on the pivot of part `{0}`")]
+    AxisOnPivot(String),
     /// The default state names no state group.
     #[error("default state `{0}` has no state group")]
     UnknownDefaultState(String),
@@ -374,10 +380,18 @@ fn collect_groups(
                     .get(&format!("pivot-{name}"))
                     .copied()
                     .unwrap_or_else(|| bounds.center());
+                let axis = match anchors.get(&format!("axis-{name}")) {
+                    Some(&end) if end == pivot => {
+                        return Err(AssetError::AxisOnPivot(name.to_owned()));
+                    }
+                    Some(end) => (end.y - pivot.y).atan2(end.x - pivot.x).to_degrees(),
+                    None => 0.0,
+                };
                 parts.push(Part {
                     name: name.to_owned(),
                     bounds,
                     pivot,
+                    axis,
                 });
             } else if let Some(name) = id.strip_prefix("state-") {
                 if !seen.insert(("state", name.to_owned())) {

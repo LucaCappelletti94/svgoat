@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use crate::geom::Point;
 use crate::time::fmt_num;
 use crate::timeline::{Channel, Pose, Prop, Timeline, Track};
 use crate::xml::{Element, Node, Svg};
@@ -51,10 +50,11 @@ impl Default for RenderCtx {
     }
 }
 
-fn transform_svg(pose: &Pose, pivot: Point) -> Option<String> {
+fn transform_svg(pose: &Pose, track: &Track) -> Option<String> {
     if pose.is_identity_transform() {
         return None;
     }
+    let pivot = track.pivot;
     let mut out = format!(
         "translate({} {})",
         fmt_num(pose.translate_x + pivot.x),
@@ -67,12 +67,13 @@ fn transform_svg(pose: &Pose, pivot: Point) -> Option<String> {
         let _ = write!(out, " skewX({})", fmt_num(pose.skew_x));
     }
     if (pose.scale_x - 1.0).abs() > 1e-6 || (pose.scale_y - 1.0).abs() > 1e-6 {
-        let _ = write!(
-            out,
-            " scale({} {})",
-            fmt_num(pose.scale_x),
-            fmt_num(pose.scale_y)
-        );
+        let scale = format!("scale({} {})", fmt_num(pose.scale_x), fmt_num(pose.scale_y));
+        if track.axis.abs() > 1e-6 {
+            let axis = fmt_num(track.axis);
+            let _ = write!(out, " rotate({axis}) {scale} rotate(-{axis})");
+        } else {
+            let _ = write!(out, " {scale}");
+        }
     }
     let _ = write!(
         out,
@@ -84,23 +85,37 @@ fn transform_svg(pose: &Pose, pivot: Point) -> Option<String> {
 }
 
 /// Every function always present so browsers interpolate each one separately.
-fn transform_css(pose: &Pose, pivot: Point) -> String {
+fn transform_css(pose: &Pose, track: &Track) -> String {
+    let pivot = track.pivot;
+    let scale = format!("scale({},{})", fmt_num(pose.scale_x), fmt_num(pose.scale_y));
+    let scale = if track.axis.abs() > 1e-6 {
+        let axis = fmt_num(track.axis);
+        format!("rotate({axis}deg) {scale} rotate(-{axis}deg)")
+    } else {
+        scale
+    };
     format!(
-        "translate({}px,{}px) rotate({}deg) skewX({}deg) scale({},{}) translate({}px,{}px)",
+        "translate({}px,{}px) rotate({}deg) skewX({}deg) {scale} translate({}px,{}px)",
         fmt_num(pose.translate_x + pivot.x),
         fmt_num(pose.translate_y + pivot.y),
         fmt_num(pose.rotate),
         fmt_num(pose.skew_x),
-        fmt_num(pose.scale_x),
-        fmt_num(pose.scale_y),
         fmt_num(-pivot.x),
         fmt_num(-pivot.y),
     )
 }
 
+/// Whether a track reveals its strokes, so its element carries a dash pattern.
+fn draws(track: &Track) -> bool {
+    track
+        .channels
+        .iter()
+        .any(|channel| channel.prop == Prop::Draw)
+}
+
 /// Applies a static pose to an element's attributes.
-fn pose_attributes(element: &mut Element, pose: &Pose, pivot: Point) {
-    match transform_svg(pose, pivot) {
+fn pose_attributes(element: &mut Element, pose: &Pose, track: &Track) {
+    match transform_svg(pose, track) {
         Some(transform) => element.set("transform", transform),
         None => {
             element.remove("transform");
@@ -110,6 +125,69 @@ fn pose_attributes(element: &mut Element, pose: &Pose, pivot: Point) {
         element.set("opacity", fmt_num(pose.opacity.clamp(0.0, 1.0)));
     } else {
         element.remove("opacity");
+    }
+    if draws(track) {
+        if pose.draw < 1.0 - 1e-6 {
+            element.set(
+                "stroke-dashoffset",
+                fmt_num(1.0 - pose.draw.clamp(0.0, 1.0)),
+            );
+        } else {
+            element.remove("stroke-dashoffset");
+        }
+    }
+}
+
+/// Gives every shape under a revealing element a unit length and a dash as long as the shape, so
+/// the dash offset hides the undrawn fraction.
+fn prepare_draw(element: &mut Element) {
+    element.set("stroke-dasharray", "1");
+    element.walk_mut(&mut |shape| {
+        if matches!(
+            shape.name.as_str(),
+            "path" | "line" | "polyline" | "polygon" | "circle" | "ellipse" | "rect"
+        ) {
+            shape.set("pathLength", "1");
+        }
+    });
+}
+
+/// One CSS animation of a track: properties in the same group share an `@keyframes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Transform,
+    Opacity,
+    Draw,
+}
+
+impl Group {
+    const ALL: [Self; 3] = [Self::Transform, Self::Opacity, Self::Draw];
+
+    fn of(prop: Prop) -> Self {
+        match prop {
+            Prop::Opacity => Self::Opacity,
+            Prop::Draw => Self::Draw,
+            _ => Self::Transform,
+        }
+    }
+
+    fn suffix(self) -> char {
+        match self {
+            Self::Transform => 't',
+            Self::Opacity => 'o',
+            Self::Draw => 'd',
+        }
+    }
+
+    fn declaration(self, pose: &Pose, track: &Track) -> String {
+        match self {
+            Self::Transform => format!("transform:{}", transform_css(pose, track)),
+            Self::Opacity => format!("opacity:{}", fmt_num(pose.opacity.clamp(0.0, 1.0))),
+            Self::Draw => format!(
+                "stroke-dashoffset:{}",
+                fmt_num(1.0 - pose.draw.clamp(0.0, 1.0))
+            ),
+        }
     }
 }
 
@@ -132,11 +210,11 @@ struct Frame {
 
 fn group_frames(
     track: &Track,
-    transform: bool,
+    group: Group,
     duration: f64,
     sample_rate: f64,
 ) -> Option<Vec<Frame>> {
-    let in_group = |channel: &&Channel| channel.prop.is_transform() == transform;
+    let in_group = |channel: &&Channel| Group::of(channel.prop) == group;
     let varying: Vec<&Channel> = track
         .channels
         .iter()
@@ -160,18 +238,29 @@ fn group_frames(
         let (start, end) = (pair[0], pair[1]);
         let moving: Vec<_> = varying
             .iter()
-            .filter_map(|channel| channel.segment(start, end))
-            .filter(|(from, to)| (from.value - to.value).abs() >= 1e-9)
+            .filter_map(|channel| Some((channel.prop, channel.segment(start, end)?)))
+            .filter(|(_, (from, to))| (from.value - to.value).abs() >= 1e-9)
             .collect();
-        let exact = match moving.as_slice() {
-            [] => Some("linear".to_owned()),
-            [(from, to)]
-                if ((from.time - start).abs() < 1e-6 && (to.time - end).abs() < 1e-6)
-                    || from.easing.is_linear() =>
-            {
-                from.easing.css()
+        let exact = match moving.first() {
+            None => Some("linear".to_owned()),
+            Some((_, (first, _))) => {
+                // CSS eases every interpolated value by one curve, so the frame is exact when each
+                // property moves along a single segment and those segments share their curve.
+                let distinct = moving.iter().enumerate().all(|(index, (prop, _))| {
+                    moving[..index].iter().all(|(other, _)| other != prop)
+                });
+                let linear = moving.iter().all(|(_, (from, _))| from.easing.is_linear());
+                let shared = moving.iter().all(|(_, (from, to))| {
+                    (from.time - start).abs() < 1e-6
+                        && (to.time - end).abs() < 1e-6
+                        && from.easing == first.easing
+                });
+                if distinct && (linear || shared) {
+                    first.easing.css()
+                } else {
+                    None
+                }
             }
-            _ => None,
         };
         if let Some(timing) = exact {
             frames.push(Frame {
@@ -210,8 +299,8 @@ fn keyframes_css(
     name: &str,
     frames: &[Frame],
     duration: f64,
-    transform: bool,
-    pivot: Point,
+    group: Group,
+    track: &Track,
     css: &mut String,
 ) {
     let _ = write!(css, "@keyframes {name}{{");
@@ -221,11 +310,7 @@ fn keyframes_css(
         } else {
             0.0
         };
-        let value = if transform {
-            format!("transform:{}", transform_css(&frame.pose, pivot))
-        } else {
-            format!("opacity:{}", fmt_num(frame.pose.opacity.clamp(0.0, 1.0)))
-        };
+        let value = group.declaration(&frame.pose, track);
         let _ = write!(
             css,
             "{}%{{{value};animation-timing-function:{}}}",
@@ -269,6 +354,15 @@ fn content(timeline: &Timeline, options: &RenderCtx) -> Element {
             ),
         );
     }
+    content.walk_mut(&mut |element| {
+        if element
+            .id()
+            .and_then(|id| timeline.tracks.get(id))
+            .is_some_and(draws)
+        {
+            prepare_draw(element);
+        }
+    });
     content
 }
 
@@ -296,15 +390,15 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         let Some(track) = element.id().and_then(|id| timeline.tracks.get(id)) else {
             return;
         };
-        pose_attributes(element, &track.pose_at(poster), track.pivot);
+        pose_attributes(element, &track.pose_at(poster), track);
         if duration <= 0.0 {
             return;
         }
         let mut names = Vec::new();
-        for transform in [true, false] {
-            if let Some(frames) = group_frames(track, transform, duration, options.sample_rate) {
-                let name = format!("{prefix}k{counter}{}", if transform { "t" } else { "o" });
-                keyframes_css(&name, &frames, duration, transform, track.pivot, &mut css);
+        for group in Group::ALL {
+            if let Some(frames) = group_frames(track, group, duration, options.sample_rate) {
+                let name = format!("{prefix}k{counter}{}", group.suffix());
+                keyframes_css(&name, &frames, duration, group, track, &mut css);
                 names.push(name);
             }
         }
@@ -350,7 +444,7 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
     let mut content = content(timeline, options);
     content.walk_mut(&mut |element| {
         if let Some(track) = element.id().and_then(|id| timeline.tracks.get(id)) {
-            pose_attributes(element, &track.pose_at(time), track.pivot);
+            pose_attributes(element, &track.pose_at(time), track);
         }
     });
     let mut root = root_element(timeline, options);

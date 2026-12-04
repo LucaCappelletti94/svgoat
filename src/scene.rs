@@ -1483,11 +1483,13 @@ impl<'a> Compositor<'a> {
                 root_id(&instance.id),
                 Track::new(placement.to_scene(info.pivot)),
             );
-            for part in &animated_parts {
-                let pivot = info
-                    .part(part)
-                    .map_or_else(Point::default, |part| part.pivot);
-                tracks.insert(part_id(&instance.id, part), Track::new(pivot));
+            for name in &animated_parts {
+                let track = info.part(name).map_or_else(Track::default, |part| Track {
+                    pivot: part.pivot,
+                    axis: part.axis,
+                    channels: Vec::new(),
+                });
+                tracks.insert(part_id(&instance.id, name), track);
             }
             self.add_state_tracks(index, &mut tracks);
         }
