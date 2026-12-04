@@ -363,9 +363,12 @@ fn path_to<'e>(element: &'e Element, id: &str, path: &mut Vec<&'e Element>) -> b
     found
 }
 
-/// Part `name` cut out of `asset` as an asset of its own in the same units, its pivot as origin and
-/// pivot. It keeps the transforms and paints it inherits, the drawing's definitions, and the parts
-/// nested in it with their pivots, axes and anchors. Absent when `asset` has no such part.
+/// Cuts part `name` out of `asset`, retaining inherited transforms, paints, definitions and nested parts.
+///
+/// Returns `None` when the part has no drawing or bounds.
+///
+/// # Panics
+/// Panics if the reconstructed asset fails validation.
 #[must_use]
 pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
     let info = asset.info();
@@ -430,6 +433,12 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
     svg.push(marker("anchor-pivot".to_owned(), part.pivot));
     for carried in std::iter::once(part).chain(nested.iter().copied()) {
         for anchor in &carried.anchors {
+            if nested.iter().any(|inner| {
+                anchor.strip_prefix("pivot-") == Some(inner.name.as_str())
+                    || anchor.strip_prefix("axis-") == Some(inner.name.as_str())
+            }) {
+                continue;
+            }
             if let Some(&at) = info.anchors.get(anchor) {
                 svg.push(marker(format!("anchor-{anchor}"), at));
             }
@@ -443,7 +452,7 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
             svg.push(marker(format!("anchor-axis-{}", inner.name), end));
         }
     }
-    SvgAsset::parse(&svg.to_string()).ok()
+    Some(SvgAsset::parse(&svg.to_string()).expect("cut part must remain a valid asset"))
 }
 
 /// Moves every `defs` element under `element` into `defs`.

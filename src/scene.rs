@@ -754,8 +754,19 @@ impl Frame {
     };
 
     /// This frame moved by `pose` about `pivot` and then by `placement`.
-    fn within(self, pose: &Pose, pivot: Point, placement: Option<&Placement>) -> Self {
-        let mut affine = self.affine.then(&pose.affine(pivot));
+    fn within(self, pose: &Pose, pivot: Point, axis: f64, placement: Option<&Placement>) -> Self {
+        let transform = if axis.abs() > 1e-6 {
+            Affine::translate(pose.translate_x + pivot.x, pose.translate_y + pivot.y)
+                .then(&Affine::rotate(pose.rotate))
+                .then(&Affine::skew_x(pose.skew_x))
+                .then(&Affine::rotate(axis))
+                .then(&Affine::scale(pose.scale_x, pose.scale_y))
+                .then(&Affine::rotate(-axis))
+                .then(&Affine::translate(-pivot.x, -pivot.y))
+        } else {
+            pose.affine(pivot)
+        };
+        let mut affine = self.affine.then(&transform);
         let scale = placement.map_or(1.0, |placement| {
             affine = affine.then(&placement.affine());
             placement.scale
@@ -2360,10 +2371,10 @@ impl<'a> Compositor<'a> {
         let info = self.instances[index].asset.info();
         let mut frame = self.frame(index, time, pose);
         for name in self.part_chain(index, part).into_iter().rev() {
-            let pivot = info
+            let (pivot, axis) = info
                 .part(&name)
-                .map_or_else(Point::default, |part| part.pivot);
-            frame = frame.within(&pose(&Slot::Part(index, name), time), pivot, None);
+                .map_or_else(|| (Point::default(), 0.0), |part| (part.pivot, part.axis));
+            frame = frame.within(&pose(&Slot::Part(index, name), time), pivot, axis, None);
         }
         frame
     }
@@ -2573,7 +2584,7 @@ impl<'a> Compositor<'a> {
         slots
     }
 
-    /// Every slot drawing one of `instances`: roots, parts and the overlays on them.
+    /// Roots, parts and overlays of each of `instances`.
     fn slots_of(&self, instances: &[usize]) -> Vec<Slot> {
         let mut slots = Vec::new();
         for &index in instances {
@@ -2700,6 +2711,9 @@ impl<'a> Compositor<'a> {
     ) {
         let children: Vec<(usize, Option<String>, Point)> = (0..self.instances.len())
             .filter_map(|child| {
+                if self.instances[child].key != self.instances[child].spec.id {
+                    return None;
+                }
                 let mount = self.instances[child].mount.as_ref()?;
                 let part = ridden(mount.part.as_deref()).filter(|_| mount.parent == parent)?;
                 Some((child, part, mount.anchor))
@@ -2741,6 +2755,7 @@ impl<'a> Compositor<'a> {
         self.parent_frame(index, time, pose).within(
             &pose(&Slot::Root(index), time),
             placed.placement.to_scene(placed.asset.info().pivot),
+            0.0,
             Some(&placed.placement),
         )
     }
@@ -2800,7 +2815,7 @@ impl<'a> Compositor<'a> {
             let (instance, info, placement) = (&placed.spec, placed.asset.info(), placed.placement);
             let parent = self.parent_frame(index, time, &pose);
             let own = pose(&Slot::Root(index), time);
-            let frame = parent.within(&own, placement.to_scene(info.pivot), Some(&placement));
+            let frame = parent.within(&own, placement.to_scene(info.pivot), 0.0, Some(&placement));
             if frame.opacity <= 0.01 {
                 continue;
             }

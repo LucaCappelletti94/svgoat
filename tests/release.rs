@@ -134,6 +134,115 @@ fn steps_after_a_release_move_the_free_instance_in_scene_units() {
 }
 
 #[test]
+fn a_rider_released_from_an_axis_scaled_part_keeps_its_position() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset(
+        "packet",
+        SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+              <g id="part-flap">
+                <rect width="40" height="20"/>
+                <circle id="anchor-corner" cx="20" cy="20" r="1"/>
+              </g>
+              <circle id="anchor-origin" cx="20" cy="40" r="1"/>
+              <circle id="anchor-pivot-flap" cx="0" cy="20" r="1"/>
+              <circle id="anchor-axis-flap" cx="20" cy="40" r="1"/>
+            </svg>"#,
+        )
+        .unwrap(),
+    );
+    let scene = SceneBuilder::new("fold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(InstanceSpec::new("packet", "packet", [100.0, 100.0]))
+        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("packet", "corner"))
+        .step(
+            "tween",
+            &["packet"],
+            0.0,
+            1.0,
+            Params::new().with("part", "flap").with("scale", [2.0, 1.0]),
+        )
+        .step("release", &["tag"], 1.0, 1.0, Params::new())
+        .build()
+        .unwrap()
+        .output;
+    let exit = &scene.exit_state().instances["tag"];
+    assert!(near(exit, 110.0, 90.0), "{exit:?}");
+    let released = scene.timeline().tracks["tag"].pose_at(2.0);
+    let placement = svgoat::animation::Placement {
+        at: Point::new(exit.x, exit.y),
+        origin: Point::new(5.0, 5.0),
+        scale: exit.scale_x,
+    };
+    let transform = released
+        .affine(placement.to_scene(Point::new(5.0, 5.0)))
+        .then(&placement.affine());
+    let corner = transform.apply(Point::new(10.0, 5.0));
+    assert!((corner.x - 117.5).abs() < 1e-6, "{corner:?}");
+    assert!((corner.y - 92.5).abs() < 1e-6, "{corner:?}");
+}
+
+#[test]
+fn releasing_a_parent_keeps_its_previously_released_child_free() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("detach", VIEW, Duration::from_secs(3), &registry, &theme)
+        .instance_spec(InstanceSpec::new("base", "stand", [100.0, 200.0]))
+        .instance_spec(InstanceSpec::new("stand", "stand", [0.0, 0.0]).attach("base", "top"))
+        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
+        .step("release", &["tag"], 1.0, 1.0, Params::new())
+        .step("release", &["stand"], 1.5, 1.5, Params::new())
+        .step(
+            "move",
+            &["tag"],
+            2.0,
+            3.0,
+            Params::new().with("to", [300.0, 50.0]),
+        )
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(
+        scene
+            .timeline()
+            .root
+            .to_string()
+            .matches("id=\"tag\"")
+            .count(),
+        1
+    );
+    let exit = &scene.exit_state().instances["tag"];
+    assert!(near(exit, 300.0, 50.0), "{exit:?}");
+    assert_eq!(exit.parent, None);
+}
+
+#[test]
+fn releasing_a_part_preserves_nested_internal_pivot_and_axis_markers() {
+    let (mut registry, theme) = (registry(), theme());
+    let flower = FLOWER
+        .replace(
+            "<g id=\"part-petal\">",
+            "<g id=\"part-petal\"><circle id=\"anchor-pivot-petal\" cx=\"26\" cy=\"10\" r=\"1\"/><circle id=\"anchor-axis-petal\" cx=\"32\" cy=\"16\" r=\"1\"/>",
+        )
+        .replace("  <circle id=\"anchor-axis-petal\" cx=\"32\" cy=\"16\" r=\"1\"/>\n", "");
+    registry.register_asset("flower", SvgAsset::parse(&flower).unwrap());
+    let head = registry.asset("flower/head").unwrap().info();
+    assert_eq!(head.part("petal").unwrap().pivot, Point::new(26.0, 10.0));
+    assert!((head.part("petal").unwrap().axis - 45.0).abs() < 1e-6);
+    let scene = SceneBuilder::new("snip", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(InstanceSpec::new("flower", "flower", [100.0, 200.0]))
+        .step(
+            "release",
+            &["flower"],
+            1.0,
+            1.0,
+            Params::new().with("part", "head").with("as", "bloom"),
+        )
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(scene.exit_state().instances["bloom"].asset, "flower/head");
+}
+
+#[test]
 fn a_release_needs_a_still_parent_and_an_attached_or_part_target() {
     let (registry, theme) = (registry(), theme());
     let moving = SceneBuilder::new("moving", VIEW, Duration::from_secs(2), &registry, &theme)
