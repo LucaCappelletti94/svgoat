@@ -1,11 +1,12 @@
 //! Host-side playlist loading and join reports.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use svgoat::playlist::Playlist;
 use svgoat::theme::{Role, ThemeSpec};
-use svgoat::{Params, Rect, Registry, SceneBuilder, SvgAsset, Theme};
+use svgoat::{Params, Rect, Registry, SceneBuilder, SequenceBuilder, SvgAsset, Theme};
 use svgoat_player::Player;
 
 #[test]
@@ -75,4 +76,21 @@ fn player_loads_rendered_scenes_and_compares_exit_to_entry() {
     assert!(backwards.starts_with("marker — Position — "), "{backwards}");
     assert!(backwards.contains("80"), "{backwards}");
     assert!(backwards.contains("20"), "{backwards}");
+
+    let cut = SequenceBuilder::new("cut")
+        .scene(Arc::new(first))
+        .scene(Arc::new(second))
+        .cut(Arc::new(third))
+        .build()
+        .unwrap()
+        .output;
+    let player =
+        Player::new(&serde_json::to_string(&Playlist::from_sequence(&cut)).unwrap()).unwrap();
+    assert_eq!(player.differences(1, 2).unwrap(), "");
+    assert!(
+        player
+            .differences(0, 2)
+            .unwrap()
+            .starts_with("marker — Position — ")
+    );
 }

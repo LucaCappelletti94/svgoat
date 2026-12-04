@@ -1,6 +1,6 @@
 //! `svgoat`: compiles a project of theme, values, assets, scenes and playlists into animated SVG.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,8 +13,8 @@ use svgoat::playlist::Playlist;
 use svgoat::render::{RenderError, Renderer};
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::{
-    Diagnostic, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence, SequenceBuilder,
-    Severity, SvgAsset, Theme, ThemeSpec, Values,
+    Diagnostic, Join, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence,
+    SequenceBuilder, Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
 };
 
 /// Position and scale tolerance when deciding whether two states join.
@@ -91,7 +91,35 @@ struct PlaylistsFile {
 #[serde(deny_unknown_fields)]
 struct PlaylistSpec {
     id: String,
-    scenes: Vec<String>,
+    scenes: Vec<PlaylistItem>,
+}
+
+/// A playlist scene, as a bare id or as a table that can enter it by a cut.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PlaylistItem {
+    Scene(String),
+    Entry(PlaylistEntry),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaylistEntry {
+    scene: String,
+    #[serde(default)]
+    cut: bool,
+}
+
+impl PlaylistItem {
+    fn scene(&self) -> &str {
+        match self {
+            Self::Scene(scene) | Self::Entry(PlaylistEntry { scene, .. }) => scene,
+        }
+    }
+
+    fn cut(&self) -> bool {
+        matches!(self, Self::Entry(PlaylistEntry { cut: true, .. }))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -117,6 +145,10 @@ enum CliError {
     UnknownScene { playlist: String, scene: String },
     #[error("no scene `{0}`")]
     NoScene(String),
+    #[error("scene `{scene}` continues unknown scene `{continues}`")]
+    UnknownPredecessor { scene: String, continues: String },
+    #[error("scenes continue in a cycle: {0}")]
+    Cycle(String),
     #[error(transparent)]
     Render(#[from] RenderError),
     #[error(transparent)]
@@ -233,11 +265,49 @@ fn report(diagnostics: &[Diagnostic]) -> usize {
         .count()
 }
 
+/// Scene specs ordered so that each comes after the scene it continues.
+fn build_order(scenes: &[SceneSpec]) -> Result<Vec<&SceneSpec>, CliError> {
+    let by_id: BTreeMap<&str, &SceneSpec> =
+        scenes.iter().map(|spec| (spec.id.as_str(), spec)).collect();
+    let mut ordered = Vec::with_capacity(scenes.len());
+    let mut placed = BTreeSet::new();
+    for spec in scenes {
+        let mut chain: Vec<&SceneSpec> = Vec::new();
+        let mut current = spec;
+        while !placed.contains(current.id.as_str()) {
+            if let Some(start) = chain.iter().position(|link| link.id == current.id) {
+                let cycle: Vec<String> = chain[start..]
+                    .iter()
+                    .chain([&current])
+                    .map(|link| format!("`{}`", link.id))
+                    .collect();
+                return Err(CliError::Cycle(cycle.join(" → ")));
+            }
+            chain.push(current);
+            let Some(continues) = &current.continues else {
+                break;
+            };
+            current =
+                by_id
+                    .get(continues.as_str())
+                    .ok_or_else(|| CliError::UnknownPredecessor {
+                        scene: current.id.clone(),
+                        continues: continues.clone(),
+                    })?;
+        }
+        for link in chain.into_iter().rev() {
+            placed.insert(link.id.as_str());
+            ordered.push(link);
+        }
+    }
+    Ok(ordered)
+}
+
 /// Built scenes and playlists of a project, with the warning count of building them.
 struct Compiled {
     project: Project,
     manifest: Manifest,
-    scenes: BTreeMap<String, Arc<dyn Scene>>,
+    scenes: BTreeMap<String, Arc<StandardScene>>,
     sequences: Vec<(Sequence, Vec<Arc<dyn Scene>>)>,
     warnings: usize,
 }
@@ -246,12 +316,21 @@ fn compile(project_path: &Path, deny_warnings: bool) -> Result<Compiled, CliErro
     let project = load(project_path)?;
     let mut warnings = 0;
     let mut errors = 0;
-    let mut scenes: BTreeMap<String, Arc<dyn Scene>> = BTreeMap::new();
-    for spec in &project.scenes {
-        match SceneBuilder::from_spec(spec.clone(), &project.registry, &project.theme)
-            .values(&project.values)
-            .build()
-        {
+    let mut scenes: BTreeMap<String, Arc<StandardScene>> = BTreeMap::new();
+    for spec in build_order(&project.scenes)? {
+        let mut builder = SceneBuilder::from_spec(spec.clone(), &project.registry, &project.theme)
+            .values(&project.values);
+        if let Some(continues) = &spec.continues {
+            let Some(previous) = scenes.get(continues) else {
+                eprintln!(
+                    "note: scene `{}` skipped, it continues `{continues}`",
+                    spec.id
+                );
+                continue;
+            };
+            builder = builder.continues(previous);
+        }
+        match builder.build() {
             Ok(scene) => {
                 warnings += report(&scene.diagnostics);
                 scenes.insert(spec.id.clone(), Arc::new(scene.output));
@@ -268,15 +347,21 @@ fn compile(project_path: &Path, deny_warnings: bool) -> Result<Compiled, CliErro
     }
     let mut sequences = Vec::new();
     for playlist in &project.playlists {
-        let mut builder = SequenceBuilder::new(playlist.id.clone());
-        let mut members = Vec::new();
-        for id in &playlist.scenes {
-            let scene = scenes.get(id).ok_or_else(|| CliError::UnknownScene {
-                playlist: playlist.id.clone(),
-                scene: id.clone(),
-            })?;
-            builder = builder.scene(Arc::clone(scene));
-            members.push(Arc::clone(scene));
+        let mut builder = SequenceBuilder::new(playlist.id.clone()).tolerance(STATE_TOLERANCE);
+        let mut members: Vec<Arc<dyn Scene>> = Vec::new();
+        for item in &playlist.scenes {
+            let scene = scenes
+                .get(item.scene())
+                .ok_or_else(|| CliError::UnknownScene {
+                    playlist: playlist.id.clone(),
+                    scene: item.scene().to_owned(),
+                })?;
+            builder = if item.cut() {
+                builder.cut(Arc::clone(scene) as Arc<dyn Scene>)
+            } else {
+                builder.scene(Arc::clone(scene) as Arc<dyn Scene>)
+            };
+            members.push(Arc::clone(scene) as Arc<dyn Scene>);
         }
         if deny_warnings {
             builder = builder.deny_warnings();
@@ -309,13 +394,9 @@ fn compile(project_path: &Path, deny_warnings: bool) -> Result<Compiled, CliErro
 fn check_seams(compiled: &Compiled, renderer: &Renderer) -> Result<usize, CliError> {
     let mut warnings = 0;
     for (sequence, members) in &compiled.sequences {
-        for pair in members.windows(2) {
+        for (pair, join) in members.windows(2).zip(sequence.joins()) {
             let (outgoing, incoming) = (pair[0].as_ref(), pair[1].as_ref());
-            if !outgoing
-                .exit_state()
-                .diff(incoming.entry_state(), STATE_TOLERANCE)
-                .is_empty()
-            {
+            if *join != Join::Matched {
                 continue;
             }
             let difference = renderer.seam_difference(outgoing, incoming, SEAM_WIDTH)?;
@@ -350,7 +431,7 @@ fn write_outputs(compiled: &Compiled, out: &Path) -> Result<(), CliError> {
         )?;
         write(
             &out.join("playlists").join(format!("{id}.json")),
-            serde_json::to_string(&Playlist::from_scenes(id, &scenes))?,
+            serde_json::to_string(&Playlist::from_sequence(sequence))?,
         )?;
         let title = format!("{} · {id}", compiled.project.title);
         let sheet = storyboard(

@@ -11,9 +11,10 @@ use svgoat::state::DifferenceKind;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
-    AnimError, Animation, AnimationContext, BuildError, InstanceSpec, MismatchPolicy, Overlay,
-    ParamKind, ParamSpec, ParamValue, Params, PlaceholderSpec, Rect, RenderCtx, Requirements,
-    Scene, SceneBuilder, SequenceBuilder, SvgAsset, TargetPath, TargetReq, Theme, Value, Values,
+    AnimError, Animation, AnimationContext, BuildError, InstanceSpec, Join, MismatchPolicy,
+    Overlay, ParamKind, ParamSpec, ParamValue, Params, PlaceholderSpec, Rect, RenderCtx,
+    Requirements, Scene, SceneBuilder, SequenceBuilder, SvgAsset, TargetPath, TargetReq, Theme,
+    Value, Values,
 };
 
 const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
@@ -295,6 +296,200 @@ fn declared_part_pose_continues_a_drained_scene() {
         .instance_spec(jar([100.0, 250.0]).part("lid", pose))
         .build();
     assert!(matches!(unknown, Err(BuildError::UnknownPart { part, .. }) if part == "lid"));
+
+    let posed = SceneBuilder::new("posed", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]).pose(svgoat::state::PartState {
+            rotate: 30.0,
+            opacity: 0.5,
+            ..Default::default()
+        }))
+        .step("fade", &["jar"], 0.0, 1.0, Params::new().with("to", 0.0))
+        .build()
+        .unwrap()
+        .output;
+    let entry = &posed.entry_state().instances["jar"];
+    assert_eq!((entry.rotate, entry.opacity), (30.0, 0.5));
+    assert_eq!(posed.exit_state().instances.get("jar"), None);
+}
+
+/// A jar scaled, turned, squashed, moved, faded, drained and closed, with three more jars beside it.
+fn turned_jar_scene(registry: &svgoat::Registry, theme: &Theme) -> svgoat::StandardScene {
+    let jar_named =
+        |id: &str, at: [f64; 2]| InstanceSpec::new(id, "jar", at).slot("content", "fluid");
+    SceneBuilder::new("a", VIEW, Duration::from_secs(2), registry, theme)
+        .instance_spec(jar([100.0, 250.0]).scale(1.5).state("closed"))
+        .instance_spec(jar_named("spare", [200.0, 250.0]))
+        .instance_spec(jar_named("gone", [260.0, 250.0]))
+        .instance_spec(jar_named("top", [320.0, 250.0]))
+        .step(
+            "tween",
+            &["jar"],
+            0.0,
+            2.0,
+            Params::new()
+                .with("rotate", 30.0)
+                .with("scale", [1.2, 0.8])
+                .with("translate", [40.0, -10.0]),
+        )
+        .step(
+            "fade",
+            &["jar"],
+            0.0,
+            2.0,
+            Params::new().with("from", 1.0).with("to", 0.6),
+        )
+        .step("drain", &["jar"], 0.0, 2.0, Params::new().with("to", 0.4))
+        .step("fade", &["gone"], 0.0, 2.0, Params::new().with("to", 0.0))
+        .build()
+        .unwrap()
+        .output
+}
+
+#[test]
+fn continuation_starts_from_the_exit_state_with_its_cast_edits() {
+    let (registry, theme) = (registry(), theme());
+    let previous = turned_jar_scene(&registry, &theme);
+    let next = SceneBuilder::new("b", VIEW, Duration::from_secs(2), &registry, &theme)
+        .continues(&previous)
+        .remove("top")
+        .instance_spec(InstanceSpec::new("spare", "jar", [210.0, 240.0]))
+        .instance_spec(InstanceSpec::new("extra", "jar", [60.0, 250.0]))
+        .build()
+        .unwrap()
+        .output;
+    let ids: Vec<&str> = next
+        .spec()
+        .instances
+        .iter()
+        .map(|instance| instance.id.as_str())
+        .collect();
+    assert_eq!(ids, ["jar", "spare", "extra"]);
+    let differences = previous.exit_state().diff(next.entry_state(), 1e-6);
+    let summary: Vec<(&str, DifferenceKind)> = differences
+        .iter()
+        .map(|difference| (difference.instance.as_str(), difference.kind))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("spare", DifferenceKind::Position),
+            ("spare", DifferenceKind::Slots),
+            ("top", DifferenceKind::Disappears),
+            ("extra", DifferenceKind::Appears),
+        ]
+    );
+    let (before, after) = (
+        &previous.exit_state().instances["jar"],
+        &next.entry_state().instances["jar"],
+    );
+    assert_eq!(after.state.as_deref(), Some("closed"));
+    for (was, is) in [
+        (before.bounds.x, after.bounds.x),
+        (before.bounds.y, after.bounds.y),
+        (before.bounds.width, after.bounds.width),
+        (before.bounds.height, after.bounds.height),
+    ] {
+        assert!((was - is).abs() < 1e-9, "{before:?} {after:?}");
+    }
+
+    let again = SceneBuilder::new("c", VIEW, Duration::from_secs(2), &registry, &theme)
+        .continues(&next)
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(next.exit_state().diff(again.entry_state(), 1e-6), []);
+    let rebuilt = SceneBuilder::from_spec(next.spec().clone(), &registry, &theme)
+        .continues(&previous)
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(rebuilt.entry_state(), next.entry_state());
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn continuation_first_frame_matches_the_previous_last_frame() {
+    let (registry, theme) = (registry(), theme());
+    let previous = turned_jar_scene(&registry, &theme);
+    let next = SceneBuilder::new("b", VIEW, Duration::from_secs(2), &registry, &theme)
+        .continues(&previous)
+        .build()
+        .unwrap()
+        .output;
+    let difference = svgoat::render::Renderer::new()
+        .seam_difference(&previous, &next, 400)
+        .unwrap();
+    assert!(difference < 1e-8, "{difference}");
+}
+
+#[test]
+fn continuation_needs_its_predecessor_and_removes_only_inherited_instances() {
+    let (registry, theme) = (registry(), theme());
+    let previous = turned_jar_scene(&registry, &theme);
+    let mut spec = SceneBuilder::new("b", VIEW, Duration::from_secs(1), &registry, &theme)
+        .continues(&previous)
+        .build()
+        .unwrap()
+        .output
+        .spec()
+        .clone();
+    assert_eq!(spec.continues.as_deref(), Some("a"));
+    let orphan = SceneBuilder::from_spec(spec.clone(), &registry, &theme).build();
+    assert!(matches!(
+        orphan,
+        Err(BuildError::MissingPredecessor { scene, continues }) if scene == "b" && continues == "a"
+    ));
+    spec.remove.push("gone".to_owned());
+    let invisible = SceneBuilder::from_spec(spec, &registry, &theme)
+        .continues(&previous)
+        .build();
+    assert!(matches!(
+        invisible,
+        Err(BuildError::UnknownRemoval { scene, id }) if scene == "b" && id == "gone"
+    ));
+    let standalone = SceneBuilder::new("d", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]))
+        .remove("jar")
+        .build();
+    assert!(matches!(
+        standalone,
+        Err(BuildError::UnknownRemoval { id, .. }) if id == "jar"
+    ));
+}
+
+#[test]
+fn cuts_join_any_scenes_without_comparing_or_fading() {
+    let (registry, theme) = (registry(), theme());
+    let scene = |id: &str, at: [f64; 2]| -> Arc<dyn Scene> {
+        Arc::new(
+            SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)
+                .instance_spec(jar(at))
+                .build()
+                .unwrap()
+                .output,
+        )
+    };
+    let (first, second, third) = (
+        scene("a", [100.0, 250.0]),
+        scene("b", [300.0, 250.0]),
+        scene("c", [300.0, 250.0]),
+    );
+    let built = SequenceBuilder::new("cut")
+        .scene(first)
+        .cut(second)
+        .scene(third)
+        .on_mismatch(MismatchPolicy::Error)
+        .deny_warnings()
+        .build()
+        .unwrap();
+    assert_eq!(built.diagnostics, []);
+    assert_eq!(built.output.joins(), [Join::Cut, Join::Matched]);
+    assert_eq!(built.output.duration(), Duration::from_secs(6));
+    let tracks = &built.output.timeline().tracks;
+    assert_eq!(tracks["s0"].pose_at(1.99).opacity, 1.0);
+    assert_eq!(tracks["s0"].pose_at(2.01).opacity, 0.0);
+    assert_eq!(tracks["s1"].pose_at(1.99).opacity, 0.0);
+    assert_eq!(tracks["s1"].pose_at(2.01).opacity, 1.0);
 }
 
 #[test]

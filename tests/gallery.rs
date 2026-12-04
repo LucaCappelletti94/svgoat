@@ -406,6 +406,7 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
     let sequence = SequenceBuilder::new("route")
         .scene(Arc::new(scene("first<&")))
         .scene(Arc::new(scene("second<&")))
+        .cut(Arc::new(scene("third<&")))
         .build()
         .unwrap();
     let mut settings = config();
@@ -418,7 +419,8 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
     let html = page(&site);
     assert!(html.contains("<h2>route</h2>"));
     assert!(html.contains("<li>first&lt;&amp; · fade "));
-    assert!(html.contains("<li>second&lt;&amp;</li>"));
+    assert!(html.contains("<li>second&lt;&amp; · cut</li>"));
+    assert!(html.contains("<li>third&lt;&amp;</li>"));
     assert!(html.contains(
         "href=\"player/?mode=loop&amp;playlist=..%2Fplaylist-0.json#screen\">Open in player</a>"
     ));
@@ -433,6 +435,7 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
     assert_eq!(playlist["id"], "route");
     assert_eq!(playlist["scenes"][0]["id"], "first<&");
     assert_eq!(playlist["scenes"][1]["id"], "second<&");
+    assert_eq!(playlist["scenes"][2]["cut"], true);
 }
 
 #[test]

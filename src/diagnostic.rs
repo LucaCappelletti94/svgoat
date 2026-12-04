@@ -168,6 +168,22 @@ pub enum BuildError {
         /// Offending id.
         id: String,
     },
+    /// A scene continues another that the build was not given.
+    #[error("scene `{scene}` continues `{continues}`, which was not given")]
+    MissingPredecessor {
+        /// Scene id.
+        scene: String,
+        /// Id of the scene it continues.
+        continues: String,
+    },
+    /// A scene removes an instance that is not visible at the end of the scene it continues.
+    #[error("scene `{scene}` removes `{id}`, which the scene it continues does not end with")]
+    UnknownRemoval {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        id: String,
+    },
     /// An animation needs a part or anchor the target lacks.
     #[error("scene `{scene}`: `{animation}` needs {kind} `{name}` on `{instance}`")]
     MissingPart {
