@@ -1,0 +1,1196 @@
+//! Public compositor, asset, theme and timing contracts.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use svgoat::{
+    AnimError, Animation, AnimationContext, Asset, DiagnosticCode, Easing, InstanceSpec, ParamSpec,
+    Params, Point, Rect, Registry, RenderCtx, Repeat, Requirements, Scene, SceneBuilder, Svg,
+    SvgAsset, TargetPath, TargetReq, Theme, ThemeSpec,
+    animation::parse_easing,
+    asset::{AssetError, bounds},
+    color::Color,
+    compile,
+    geom::Affine,
+    state::{DifferenceKind, PartState},
+    theme::{Paint, PaintError, Pattern, Role, ThemeError},
+    timeline::{Channel, Key, Prop, Timeline, Track},
+    xml::{Element, XmlError},
+};
+
+/// Supplies distinct base colours without a contrast threshold.
+fn theme() -> Theme {
+    Theme::new(ThemeSpec {
+        min_delta_e: 0.0,
+        roles: BTreeMap::from([
+            (
+                "ink".into(),
+                Role {
+                    color: Color::new(0, 0, 0),
+                    pattern: None,
+                },
+            ),
+            (
+                "paper".into(),
+                Role {
+                    color: Color::new(255, 255, 255),
+                    pattern: None,
+                },
+            ),
+        ]),
+    })
+    .unwrap()
+}
+
+/// Parses a namespaced asset containing the given drawing.
+fn asset(drawing: &str) -> SvgAsset {
+    SvgAsset::parse(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\">{drawing}</svg>"
+    ))
+    .unwrap()
+}
+
+/// Builds a two-second scene in a visible positive coordinate frame.
+fn scene<'resource>(
+    registry: &'resource Registry,
+    theme: &'resource Theme,
+) -> SceneBuilder<'resource> {
+    SceneBuilder::new(
+        "demo",
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        Duration::from_secs(2),
+        registry,
+        theme,
+    )
+}
+
+#[test]
+fn malformed_assets_report_the_failed_contract() {
+    for view_box in ["1 2 3", "0 0 0 20", "0 0 20 -1", "0 0 wide 20"] {
+        assert_eq!(
+            SvgAsset::parse(&format!("<svg viewBox=\"{view_box}\"/>")),
+            Err(AssetError::MissingViewBox)
+        );
+    }
+    for (drawing, expected) in [
+        (
+            "<g id=\"state-open\"/><g id=\"state-open\"/>",
+            AssetError::Duplicate {
+                kind: "state",
+                name: "open".into(),
+            },
+        ),
+        (
+            "<g id=\"part-arm\"/><g id=\"part-arm\"/>",
+            AssetError::Duplicate {
+                kind: "part",
+                name: "arm".into(),
+            },
+        ),
+        (
+            "<circle id=\"anchor-tip\" cx=\"1\" cy=\"2\"/><circle id=\"anchor-tip\" x=\"3\" y=\"4\"/>",
+            AssetError::Duplicate {
+                kind: "anchor",
+                name: "tip".into(),
+            },
+        ),
+        (
+            "<circle id=\"anchor-tip\" cx=\"1\"/>",
+            AssetError::BadAnchor("tip".into()),
+        ),
+    ] {
+        let source = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\">{drawing}</svg>"
+        );
+        assert_eq!(SvgAsset::parse(&source), Err(expected));
+    }
+    assert_eq!(
+        SvgAsset::parse("<svg viewBox=\"0 0 20 20\" data-default-state=\"absent\"/>"),
+        Err(AssetError::UnknownDefaultState("absent".into()))
+    );
+    assert_eq!(
+        Element::parse("<html/>"),
+        Err(XmlError::NotSvg("html".into()))
+    );
+    assert!(matches!(Element::parse("<svg>"), Err(XmlError::Syntax(_))));
+}
+
+#[test]
+fn transformed_anchors_and_shape_bounds_are_in_asset_coordinates() {
+    let drawing = asset(
+        "<g transform=\"translate(10 5)\"><rect id=\"anchor-origin\" x=\"2\" y=\"3\"/><g id=\"part-arm\"><line x1=\"-2\" y1=\"1\" x2=\"6\" y2=\"8\"/></g></g><rect style=\"fill:slot:sample;stroke:slot:outline\"/>",
+    );
+    assert_eq!(drawing.info().origin, Point::new(12.0, 8.0));
+    assert_eq!(
+        drawing.info().part("arm").unwrap().bounds,
+        Rect::new(8.0, 6.0, 8.0, 7.0)
+    );
+    assert_eq!(drawing.info().slots, ["outline", "sample"]);
+    assert!(drawing.render().find("anchor-origin").is_none());
+    for (drawing, expected) in [
+        (
+            "<polygon points=\"1,2 7,3 4,9\"/>",
+            Rect::new(1.0, 2.0, 6.0, 7.0),
+        ),
+        (
+            "<use x=\"4\" y=\"5\" width=\"8\" height=\"9\"/>",
+            Rect::new(4.0, 5.0, 8.0, 9.0),
+        ),
+        (
+            "<text x=\"20\" y=\"30\" font-size=\"10px\" text-anchor=\"middle\">AB</text>",
+            Rect::new(14.0, 20.0, 12.0, 12.0),
+        ),
+        (
+            "<text x=\"20\" y=\"30\" font-size=\"10\" text-anchor=\"end\">AB</text>",
+            Rect::new(8.0, 20.0, 12.0, 12.0),
+        ),
+        (
+            "<path d=\"M0 0 C2 8 6 -4 10 2\"/>",
+            Rect::new(0.0, -4.0, 10.0, 12.0),
+        ),
+    ] {
+        assert_eq!(
+            bounds(&asset(drawing).render(), Affine::default()),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        bounds(
+            &asset("<defs><rect width=\"900\" height=\"900\"/></defs>").render(),
+            Affine::default()
+        ),
+        None
+    );
+}
+
+#[test]
+fn theme_rejects_bad_thresholds_names_and_indistinct_roles() {
+    for threshold in [-1.0, f64::INFINITY, f64::NAN] {
+        let mut specification = theme().spec().clone();
+        specification.min_delta_e = threshold;
+        assert!(matches!(
+            Theme::new(specification),
+            Err(ThemeError::InvalidThreshold(_))
+        ));
+    }
+    for name in ["", "Ink", "2ink", "bad name"] {
+        let mut specification = theme().spec().clone();
+        specification
+            .roles
+            .insert(name.into(), specification.roles["ink"]);
+        assert_eq!(
+            Theme::new(specification),
+            Err(ThemeError::InvalidName(name.into()))
+        );
+    }
+    let mut specification = theme().spec().clone();
+    specification.min_delta_e = 1.0;
+    specification
+        .roles
+        .insert("paper".into(), specification.roles["ink"]);
+    let error = Theme::new(specification).unwrap_err();
+    let ThemeError::Indistinct(pairs) = &error else {
+        panic!("expected contrast failure")
+    };
+    assert_eq!(
+        pairs.iter().map(|pair| pair.vision).collect::<Vec<_>>(),
+        svgoat::color::Vision::ALL
+    );
+    assert!(pairs.iter().all(|pair| pair.first == "ink"
+        && pair.second == "paper"
+        && pair.delta_e.abs() < f64::EPSILON));
+    assert!(error.to_string().contains("ink vs paper"));
+}
+
+#[test]
+fn paint_resolution_distinguishes_patterns_strokes_and_tints() {
+    let mut specification = theme().spec().clone();
+    for (name, pattern) in [
+        ("dots_1", Pattern::Dots),
+        ("hatch-2", Pattern::Hatch),
+        ("cross", Pattern::CrossHatch),
+        ("waves", Pattern::Waves),
+    ] {
+        specification.roles.insert(
+            name.into(),
+            Role {
+                color: Color::new(0, 0, 0),
+                pattern: Some(pattern),
+            },
+        );
+    }
+    let palette = Theme::new(specification).unwrap();
+    assert_eq!(
+        palette.resolve_role("dots_1", true).unwrap(),
+        "url(#svgoat-pattern-dots_1)"
+    );
+    assert_eq!(palette.resolve_role("dots_1", false).unwrap(), "#000000");
+    assert_eq!(palette.resolve_role("dots_1/50", true).unwrap(), "#BCBCBC");
+    for token in ["ink/no", "ink/-1", "ink/101", "ink/NaN"] {
+        assert_eq!(
+            palette.resolve_role(token, false),
+            Err(PaintError::BadTint(token.into()))
+        );
+    }
+    assert_eq!(
+        palette.resolve_role("absent", true),
+        Err(PaintError::UnknownRole("absent".into()))
+    );
+    assert_eq!(
+        palette
+            .resolve("CURRENTcolor", true, &str::to_owned)
+            .unwrap(),
+        Paint::Value("#000000".into())
+    );
+    assert_eq!(
+        palette.resolve("nonsense", true, &str::to_owned),
+        Err(PaintError::NotInTheme("nonsense".into()))
+    );
+    for (name, shape, geometry) in [
+        ("dots_1", "circle", ""),
+        ("hatch-2", "path", "M-1 1L1 -1M0 6L6 0M5 7L7 5"),
+        (
+            "cross",
+            "path",
+            "M-1 1L1 -1M0 6L6 0M5 7L7 5M-1 5L1 7M0 0L6 6M5 -1L7 1",
+        ),
+        ("waves", "path", "M0 3Q1.5 1.5 3 3T6 3"),
+    ] {
+        let definitions = palette.pattern_defs();
+        let definition = definitions
+            .iter()
+            .find(|element| element.id() == Some(&Theme::pattern_id(name)))
+            .unwrap();
+        let texture = definition.elements().nth(1).unwrap();
+        assert_eq!(texture.name, shape);
+        if shape == "path" {
+            assert_eq!(texture.get("d"), Some(geometry));
+        } else {
+            assert_eq!(texture.get("r"), Some("0.9"));
+        }
+    }
+}
+
+#[test]
+fn colour_serialization_preserves_channels_and_rejects_non_hex_input() {
+    let colour: Color = serde_json::from_str("\" #aB3 \"").unwrap();
+    assert_eq!(colour, Color::new(170, 187, 51));
+    assert_eq!(serde_json::to_string(&colour).unwrap(), "\"#AABB33\"");
+    for text in ["red", "#abcd", "#ggg", "112233"] {
+        assert!(
+            serde_json::from_str::<Color>(&format!("\"{text}\""))
+                .unwrap_err()
+                .to_string()
+                .contains("is not a #rrggbb colour")
+        );
+    }
+}
+
+#[test]
+fn scene_errors_identify_invalid_instances_states_parts_and_spans() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
+    for identifier in ["", "UPPER", "1box", "box_name", "ov", "ov123"] {
+        assert_eq!(
+            scene(&registry, &palette)
+                .instance(identifier, "box", [30.0, 30.0])
+                .build()
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "scene `demo`: instance id `{identifier}` is duplicated or not [a-z][a-z0-9-]*"
+            )
+        );
+    }
+    let duplicate = scene(&registry, &palette)
+        .instance("box", "box", [30.0, 30.0])
+        .instance("box", "box", [40.0, 40.0])
+        .build()
+        .unwrap_err();
+    assert!(matches!(
+        duplicate,
+        svgoat::BuildError::InvalidInstanceId { .. }
+    ));
+    assert_eq!(
+        scene(&registry, &palette)
+            .instance("item", "absent", [0.0, 0.0])
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: unknown asset `absent`"
+    );
+    assert_eq!(
+        scene(&registry, &palette)
+            .instance_spec(InstanceSpec::new("item", "box", [30.0, 30.0]).state("open"))
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: asset of `item` has no state `open`"
+    );
+    assert_eq!(
+        scene(&registry, &palette)
+            .instance_spec(
+                InstanceSpec::new("item", "box", [30.0, 30.0]).part("lid", PartState::default())
+            )
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: asset of `item` has no part `lid`"
+    );
+    for (start, end) in [(-0.1, 1.0), (1.0, 0.0), (0.0, 2.1)] {
+        assert!(matches!(
+            scene(&registry, &palette)
+                .step("missing", &[], start, end, Params::new())
+                .build(),
+            Err(svgoat::BuildError::InvalidSpan { step: 0, .. })
+        ));
+    }
+    assert_eq!(
+        scene(&registry, &palette)
+            .step("missing", &[], 0.0, 1.0, Params::new())
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: unknown animation `missing`"
+    );
+}
+
+#[derive(Clone)]
+struct RequiredAnimation(Requirements);
+
+impl Animation for RequiredAnimation {
+    fn requirements(&self, _: &Params) -> Requirements {
+        self.0.clone()
+    }
+    fn params(&self) -> Vec<ParamSpec> {
+        Vec::new()
+    }
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        context.set_state(0, context.end(), "absent", 0.0)
+    }
+}
+
+#[test]
+fn animation_requirements_report_missing_targets_and_anchors() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
+    for (requirements, targets, expected) in [
+        (
+            Requirements::exactly(vec![TargetReq::new("item")]),
+            vec!["missing"],
+            "scene `demo`: step 0 targets unknown instance `missing`",
+        ),
+        (
+            Requirements::exactly(vec![TargetReq::new("item")]),
+            vec![],
+            "scene `demo`: `required` got 0 target(s), expects 1",
+        ),
+        (
+            Requirements::at_least(vec![TargetReq::new("item")]),
+            vec![],
+            "scene `demo`: `required` got 0 target(s), expects at least 1",
+        ),
+        (
+            Requirements::exactly(vec![TargetReq::new("item").anchor("tip")]),
+            vec!["item"],
+            "scene `demo`: `required` needs anchor `tip` on `item`",
+        ),
+        (
+            Requirements::exactly(vec![TargetReq::new("item").part("lid")]),
+            vec!["item"],
+            "scene `demo`: `required` needs part `lid` on `item`",
+        ),
+        (
+            Requirements::exactly(vec![TargetReq::new("item")]),
+            vec!["item"],
+            "scene `demo`: `required` in step 0: asset `box` has no state `absent`",
+        ),
+    ] {
+        registry.register_animation("required", RequiredAnimation(requirements));
+        assert_eq!(
+            scene(&registry, &palette)
+                .instance("item", "box", [30.0, 30.0])
+                .step("required", &targets, 0.0, 1.0, Params::new())
+                .build()
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn styles_resolve_slots_and_diagnostics_identify_unbound_content() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset("box", asset("<rect width=\"20\" height=\"20\" style=\"fill:slot:sample;stroke:none;stroke-width:2\"/><text>{missing}</text><text>{missing}</text>"));
+    let built = scene(&registry, &palette)
+        .instance("item", "box", [30.0, 30.0])
+        .element_limit(1)
+        .build()
+        .unwrap();
+    let codes: Vec<_> = built
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            DiagnosticCode::UnboundSlot,
+            DiagnosticCode::MissingPlaceholder,
+            DiagnosticCode::ElementLimit
+        ]
+    );
+    assert_eq!(
+        built.diagnostics[0].location.instance.as_deref(),
+        Some("item")
+    );
+    assert_eq!(
+        built.diagnostics[0].message,
+        "slot `sample` has no role, drawn as ink/35"
+    );
+    assert!(
+        built
+            .output
+            .render(&RenderCtx::default())
+            .as_str()
+            .contains("style=\"fill:#D3D3D3;stroke:none;stroke-width:2\"")
+    );
+    registry.register_asset("bad", asset("<rect style=\"fill:role:absent\"/>"));
+    assert_eq!(
+        scene(&registry, &palette)
+            .instance("item", "bad", [30.0, 30.0])
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`, `item`: unknown role `absent`"
+    );
+}
+
+#[test]
+fn timing_names_preserve_browser_curves_and_step_boundaries() {
+    for (name, css) in [
+        ("linear", "linear"),
+        ("quad-in", "cubic-bezier(0.55,0.085,0.68,0.53)"),
+        ("quad-out", "cubic-bezier(0.25,0.46,0.45,0.94)"),
+        ("cubic-in", "cubic-bezier(0.55,0.055,0.675,0.19)"),
+        ("cubic-out", "cubic-bezier(0.215,0.61,0.355,1)"),
+        ("cubic-in-out", "cubic-bezier(0.645,0.045,0.355,1)"),
+        ("bezier(0,0,1,1)", "cubic-bezier(0,0,1,1)"),
+        ("steps-0", "steps(1,end)"),
+    ] {
+        let easing = parse_easing(name).unwrap();
+        assert_eq!(easing.css().as_deref(), Some(css));
+        assert!(easing.apply(-1.0).abs() < 1e-6);
+        assert!((easing.apply(2.0) - 1.0).abs() < 1e-6);
+    }
+    for name in [
+        "quad-side",
+        "cubic-side",
+        "steps-no",
+        "bezier(0,no,1,1)",
+        "bezier(0,1)",
+    ] {
+        assert!(parse_easing(name).is_none());
+    }
+    assert!((Easing::Steps(4).apply(0.74) - 0.5).abs() < f64::EPSILON);
+    assert!((Easing::Steps(4).apply(0.75) - 0.75).abs() < f64::EPSILON);
+    let easing = Easing::CubicBezier(1.0, 0.0, 0.0, 1.0);
+    assert!((easing.apply(0.50001) - 0.520_352).abs() < 0.0001);
+}
+
+/// Supplies simultaneous custom motion and opacity with a reusable paint definition.
+fn timeline() -> Timeline {
+    let track = Track {
+        pivot: Point::new(2.0, 3.0),
+        channels: vec![
+            Channel::new(
+                Prop::TranslateX,
+                vec![
+                    Key::new(0.0, 0.0).eased(Easing::Custom(Arc::new(|progress: f64| {
+                        progress * progress
+                    }))),
+                    Key::new(2.0, 8.0),
+                ],
+            ),
+            Channel::new(Prop::Opacity, vec![Key::new(0.0, 0.0), Key::new(2.0, 1.0)]),
+            Channel::constant(Prop::SkewX, 15.0),
+        ],
+    };
+    Timeline {
+        view_box: Rect::new(10.0, 20.0, 100.0, 50.0),
+        duration: 2.0,
+        defs: vec![Element::new("linearGradient").with("id", "paint")],
+        root: Element::new("g")
+            .child("retained")
+            .child(
+                Element::new("rect")
+                    .with("id", "item")
+                    .with("class", "original")
+                    .with("fill", "url(#paint)"),
+            )
+            .child(
+                Element::new("g")
+                    .with("class", "svgoat-caption")
+                    .child("caption"),
+            ),
+        tracks: BTreeMap::from([("item".into(), track)]),
+    }
+}
+
+#[test]
+fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
+    let timeline = timeline();
+    let options = RenderCtx {
+        repeat: Repeat::Once,
+        poster: Some(1.0),
+        captions: false,
+        sample_rate: 2.0,
+        size: Some((200.0, 100.0)),
+    };
+    let svg = compile::animated(&timeline, &options);
+    let root = Element::parse(svg.as_str()).unwrap();
+    assert_eq!(root.get("width"), Some("200"));
+    assert_eq!(root.get("height"), Some("100"));
+    assert_eq!(
+        root.find("item").unwrap().get("transform"),
+        Some("translate(4 3) skewX(15) translate(-2 -3)")
+    );
+    assert_eq!(root.find("item").unwrap().get("opacity"), Some("0.5"));
+    assert_eq!(
+        root.find("item").unwrap().get("class"),
+        Some("original svgoat-a a0")
+    );
+    assert!(root.find("paint").is_some());
+    assert!(svg.as_str().contains("25%{transform:translate(2.5px,3px)"));
+    assert!(svg.as_str().contains("animation-iteration-count:1;"));
+    assert!(svg.as_str().contains("translate(-10 -20)"));
+    assert!(!svg.as_str().contains("caption"));
+    assert!(root.text().contains("retained"));
+    assert_eq!(
+        compile::animated_props(&timeline.tracks["item"]),
+        [Prop::TranslateX, Prop::Opacity]
+    );
+    assert!(compile::is_animated(&timeline));
+    assert!(
+        compile::animated(&timeline, &RenderCtx::default())
+            .as_str()
+            .contains("animation-iteration-count:infinite;")
+    );
+    let frame = compile::frame_element(&timeline, 1.0, &options);
+    assert!(frame.find("paint").is_some());
+    assert_eq!(frame.find("item").unwrap().get("opacity"), Some("0.5"));
+    let mut stationary = timeline;
+    stationary.duration = 0.0;
+    assert!(
+        !compile::animated(&stationary, &options)
+            .as_str()
+            .contains("@keyframes")
+    );
+}
+
+#[test]
+fn xml_edits_and_serialization_preserve_namespaces_and_escaping() {
+    let mut root = Element::parse("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><g id=\"shape\"><text xml:space=\"preserve\">old<tspan> text</tspan></text></g><use xlink:href=\"#shape\"/></svg>").unwrap();
+    root.find_mut("shape")
+        .unwrap()
+        .set("aria-label", "<a & \"b\">");
+    root.prefix_ids("scene-");
+    let svg = Svg::from_root(root);
+    assert!(svg.as_str().contains("xlink:href=\"#scene-shape\""));
+    assert!(
+        svg.as_str()
+            .contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\"")
+    );
+    assert!(svg.as_str().contains("xml:space=\"preserve\""));
+    assert!(svg.as_str().contains("&lt;a &amp; &quot;b&quot;>"));
+    let parsed = Element::parse(svg.as_str()).unwrap();
+    assert_eq!(parsed.find("scene-shape").unwrap().text(), "old text");
+    assert_eq!(
+        parsed.find("scene-shape").unwrap().get("aria-label"),
+        Some("<a & \"b\">")
+    );
+}
+
+#[test]
+fn state_differences_distinguish_asset_opacity_slots_and_parts() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
+    let before = scene(&registry, &palette)
+        .instance("item", "box", [30.0, 30.0])
+        .build()
+        .unwrap()
+        .output
+        .entry_state()
+        .clone();
+    let mut after = before.clone();
+    let instance = after.instances.get_mut("item").unwrap();
+    instance.opacity = 0.4;
+    instance.slots.insert("sample".into(), "ink".into());
+    instance.parts.insert(
+        "lid".into(),
+        PartState {
+            rotate: 20.0,
+            ..PartState::default()
+        },
+    );
+    let differences = before.diff(&after, 0.1);
+    assert_eq!(
+        differences
+            .iter()
+            .map(|difference| difference.kind)
+            .collect::<Vec<_>>(),
+        [
+            DifferenceKind::Opacity,
+            DifferenceKind::Slots,
+            DifferenceKind::Part
+        ]
+    );
+    assert_eq!(differences[0].detail, "1.00 → 0.40");
+    assert_eq!(differences[2].detail, "part `lid` posed differently");
+    after.instances.get_mut("item").unwrap().asset = "replacement".into();
+    let differences = before.diff(&after, 0.1);
+    assert_eq!(differences.len(), 1);
+    assert_eq!(differences[0].kind, DifferenceKind::Asset);
+    assert_eq!(differences[0].detail, "box → replacement");
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn raster_comparison_rejects_different_dimensions() {
+    let renderer = svgoat::render::Renderer::new();
+    let svg = Svg::from_root(
+        Element::new("svg").with("viewBox", "0 0 10 10").child(
+            Element::new("rect")
+                .with("width", "10")
+                .with("height", "10")
+                .with("fill", "black"),
+        ),
+    );
+    let small = renderer.rasterise(&svg, 2).unwrap();
+    let large = renderer.rasterise(&svg, 4).unwrap();
+    assert!(matches!(
+        svgoat::render::pixel_difference(&small, &large),
+        Err(svgoat::render::RenderError::SizeMismatch)
+    ));
+    assert!(matches!(
+        renderer.rasterise(&svg, 0),
+        Err(svgoat::render::RenderError::Dimensions)
+    ));
+}
+
+struct InvalidChannel(TargetPath);
+
+impl Animation for InvalidChannel {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("item")])
+    }
+    fn params(&self) -> Vec<ParamSpec> {
+        Vec::new()
+    }
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        context.animate(self.0.clone(), Prop::Rotate, vec![Key::new(0.0, 20.0)]);
+        Ok(())
+    }
+}
+
+#[test]
+fn custom_animation_channels_reject_nonexistent_destinations() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
+    for (path, expected) in [
+        (
+            TargetPath::Root(3),
+            "scene `demo`: `invalid` in step 0: Root(3) is not a target",
+        ),
+        (
+            TargetPath::Overlay(0),
+            "scene `demo`: `invalid` in step 0: Overlay(0) does not exist",
+        ),
+        (
+            TargetPath::Part(0, "lid".into()),
+            "scene `demo`: `invalid` needs part `lid` on `item`",
+        ),
+    ] {
+        registry.register_animation("invalid", InvalidChannel(path));
+        assert_eq!(
+            scene(&registry, &palette)
+                .instance("item", "box", [30.0, 30.0])
+                .step("invalid", &["item"], 0.0, 1.0, Params::new())
+                .build()
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+    }
+}
+
+/// Places a dial on a named parent anchor.
+fn placeholder() -> svgoat::PlaceholderSpec {
+    svgoat::PlaceholderSpec {
+        key: "temperature".into(),
+        unit: "C".into(),
+        display: svgoat::scene::DisplayStyle::Dial {
+            min: 0.0,
+            max: 100.0,
+        },
+        instance: Some("item".into()),
+        anchor: None,
+        at: None,
+        scale: 1.0,
+    }
+}
+
+#[test]
+fn anchored_dials_report_placement_and_clamp_their_needles() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset(
+        "box",
+        asset(
+            "<circle id=\"anchor-display\" cx=\"3\" cy=\"4\"/><rect width=\"20\" height=\"20\"/>",
+        ),
+    );
+    registry.register_asset("dial", asset("<g id=\"part-needle\"><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"0\"/></g><text>{value}{unit}</text>"));
+    for (value, angle) in [(-10.0, "-120"), (50.0, "0"), (150.0, "120")] {
+        let values = svgoat::Values::new().with("temperature", svgoat::Value::Number(value));
+        let built = scene(&registry, &palette)
+            .instance_spec(InstanceSpec::new("item", "box", [30.0, 30.0]).scale(2.0))
+            .placeholder(placeholder())
+            .values(&values)
+            .build()
+            .unwrap();
+        let overlay = &built.output.entry_state().overlays["placeholder:temperature@item:1"];
+        assert_eq!(overlay.parent.as_deref(), Some("item"));
+        assert!((overlay.x - 3.0).abs() < f64::EPSILON);
+        assert!((overlay.y - 4.0).abs() < f64::EPSILON);
+        assert!((overlay.scale_x - 0.5).abs() < f64::EPSILON);
+        assert_eq!(overlay.text.as_deref(), Some(format!("{value}C").as_str()));
+        assert!(
+            built
+                .output
+                .render(&RenderCtx::default())
+                .as_str()
+                .contains(&format!("rotate({angle} 5 0)"))
+        );
+        assert_eq!(built.output.assets_used(), ["box", "dial"]);
+    }
+    let mut missing = placeholder();
+    missing.instance = Some("absent".into());
+    assert!(
+        matches!(scene(&registry, &palette).placeholder(missing).build(), Err(svgoat::BuildError::UnknownInstance { name, .. }) if name == "absent")
+    );
+    let mut missing = placeholder();
+    missing.anchor = Some("absent".into());
+    assert_eq!(
+        scene(&registry, &palette)
+            .instance("item", "box", [30.0, 30.0])
+            .placeholder(missing)
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: `placeholder temperature` needs anchor `absent` on `item`"
+    );
+    let empty = Registry::empty();
+    assert_eq!(
+        scene(&empty, &palette)
+            .placeholder(placeholder())
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: unknown asset `dial`"
+    );
+}
+
+#[test]
+fn scene_data_round_trip_preserves_fractional_duration_and_rejects_negative_time() {
+    let source = r#"{"id":"fractional","view_box":{"x":0,"y":0,"width":20,"height":10},"duration":1.125,"instances":[{"id":"item","asset":"box","at":[5,8]}]}"#;
+    let specification: svgoat::SceneSpec = serde_json::from_str(source).unwrap();
+    assert_eq!(specification.duration, Duration::from_millis(1125));
+    let encoded = serde_json::to_value(&specification).unwrap();
+    assert_eq!(encoded["duration"], 1.125);
+    assert!(serde_json::from_str::<svgoat::SceneSpec>(&source.replace("1.125", "-1")).is_err());
+}
+
+struct ParameterMotion;
+
+impl Animation for ParameterMotion {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::at_least(vec![TargetReq::new("item")])
+    }
+    fn params(&self) -> Vec<ParamSpec> {
+        Vec::new()
+    }
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let destination = context.point("destination").unwrap_or_default();
+        let amount = context.number("amount", 7.0);
+        let easing = context.easing("easing", Easing::Linear)?;
+        for index in 0..context.targets().len() {
+            context.animate(
+                TargetPath::Root(index),
+                Prop::TranslateX,
+                vec![
+                    Key::new(context.start(), 0.0).eased(easing.clone()),
+                    Key::new(context.end(), destination.x + amount),
+                ],
+            );
+        }
+        if context.flag("warning", false) {
+            context.warn("motion requires clearance");
+            context.note("check the destination");
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn custom_motion_parameters_drive_all_variadic_targets_and_report_locations() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
+    registry.register_animation("motion", ParameterMotion);
+    let parameters = Params::new()
+        .with("destination", Point::new(4.0, 0.0))
+        .with("warning", true)
+        .with(
+            "amount",
+            svgoat::Binding {
+                placeholder: "distance".into(),
+                from: None,
+                to: None,
+            },
+        );
+    let values = svgoat::Values::new().with("distance", svgoat::Value::Number(12.0));
+    let built = scene(&registry, &palette)
+        .instance("first", "box", [30.0, 30.0])
+        .instance("second", "box", [60.0, 60.0])
+        .step("motion", &["first", "second"], 0.5, 1.5, parameters)
+        .values(&values)
+        .build()
+        .unwrap();
+    assert!((built.output.exit_state().instances["first"].x - 46.0).abs() < f64::EPSILON);
+    assert!((built.output.exit_state().instances["second"].x - 76.0).abs() < f64::EPSILON);
+    assert_eq!(
+        built
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.severity)
+            .collect::<Vec<_>>(),
+        [svgoat::Severity::Warning, svgoat::Severity::Note]
+    );
+    assert_eq!(built.diagnostics[0].code, DiagnosticCode::Animation);
+    assert_eq!(
+        built.diagnostics[0].message,
+        "motion: motion requires clearance"
+    );
+    assert_eq!(
+        built.diagnostics[0].location.instance.as_deref(),
+        Some("first")
+    );
+    assert_eq!(built.diagnostics[0].location.time, Some((0.5, 1.5)));
+    assert_eq!(built.output.steps()[0].targets, ["first", "second"]);
+    assert_eq!(
+        scene(&registry, &palette)
+            .instance("item", "box", [30.0, 30.0])
+            .step(
+                "motion",
+                &["item"],
+                0.0,
+                1.0,
+                Params::new().with("easing", "bad")
+            )
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: `motion` in step 0: unknown easing `bad`"
+    );
+}
+
+#[test]
+fn patterned_fills_include_only_referenced_definitions() {
+    let mut specification = theme().spec().clone();
+    specification.roles.get_mut("ink").unwrap().pattern = Some(Pattern::Hatch);
+    specification.roles.get_mut("paper").unwrap().pattern = Some(Pattern::Dots);
+    let palette = Theme::new(specification).unwrap();
+    let mut registry = Registry::empty();
+    registry.register_asset(
+        "box",
+        asset("<rect width=\"20\" height=\"20\" fill=\"role:ink\" stroke=\"role:paper\"/>"),
+    );
+    let built = scene(&registry, &palette)
+        .instance("item", "box", [30.0, 30.0])
+        .build()
+        .unwrap();
+    let root = compile::frame_element(built.output.timeline(), 0.0, &RenderCtx::default());
+    assert!(root.find("svgoat-pattern-ink").is_some());
+    assert!(root.find("svgoat-pattern-paper").is_none());
+    assert!(root.to_string().contains("stroke=\"#FFFFFF\""));
+}
+
+#[test]
+fn empty_channels_preserve_neutral_composition() {
+    let track = Track {
+        pivot: Point::default(),
+        channels: vec![
+            Channel::constant(Prop::TranslateX, 7.0),
+            Channel::new(Prop::TranslateX, vec![]),
+            Channel::constant(Prop::ScaleX, 2.0),
+            Channel::new(Prop::ScaleX, vec![]),
+            Channel::constant(Prop::Opacity, 0.4),
+            Channel::new(Prop::Opacity, vec![]),
+        ],
+    };
+    let pose = track.pose_at(1.0);
+    assert!((pose.translate_x - 7.0).abs() < f64::EPSILON);
+    assert!((pose.scale_x - 2.0).abs() < f64::EPSILON);
+    assert!((pose.opacity - 0.4).abs() < f64::EPSILON);
+    assert_eq!(compile::animated_props(&track), []);
+}
+
+#[test]
+fn point_distance_avoids_overflow_for_large_finite_coordinates() {
+    let distance = Point::new(0.0, 0.0).distance(Point::new(3e200, 4e200));
+    assert!((distance / 5e200 - 1.0).abs() < 1e-14);
+    assert!((Point::new(-1.0, -2.0).distance(Point::new(2.0, 2.0)) - 5.0).abs() < f64::EPSILON);
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn storyboard_png_preserves_sheet_dimensions_and_scene_pixels() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset(
+        "box",
+        asset("<rect width=\"20\" height=\"20\" fill=\"role:ink\"/>"),
+    );
+    let built = scene(&registry, &palette)
+        .instance_spec(InstanceSpec::new("item", "box", [50.0, 100.0]).scale(5.0))
+        .build()
+        .unwrap();
+    let renderer = svgoat::render::Renderer::new();
+    let encoded = renderer
+        .storyboard_png(
+            "",
+            &[&built.output],
+            &palette,
+            &svgoat::storyboard::StoryboardOptions {
+                columns: 1,
+                frame_width: 100.0,
+                at: 1.0,
+            },
+            116,
+        )
+        .unwrap();
+    let pixels = resvg::tiny_skia::Pixmap::decode_png(&encoded).unwrap();
+    assert_eq!((pixels.width(), pixels.height()), (116, 144));
+    assert_eq!(pixels.pixel(58, 66).unwrap().red(), 0);
+    assert_eq!(pixels.pixel(58, 66).unwrap().alpha(), 255);
+    assert_eq!(pixels.pixel(2, 66).unwrap().red(), 255);
+}
+
+struct AssetOverlay(svgoat::Overlay);
+
+impl Animation for AssetOverlay {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("item")])
+    }
+    fn params(&self) -> Vec<ParamSpec> {
+        Vec::new()
+    }
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        context.overlay(self.0.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset(
+        "box",
+        asset("<rect id=\"body\" width=\"20\" height=\"20\"/>"),
+    );
+    registry.register_asset("cue", asset("<g id=\"state-on\"><circle r=\"2\"/></g><g id=\"state-off\"><rect width=\"4\" height=\"4\"/></g>"));
+    registry.register_animation(
+        "cue",
+        AssetOverlay(
+            svgoat::Overlay::asset("cue", Point::new(1.0, 2.0))
+                .in_state("off")
+                .on(0)
+                .behind(),
+        ),
+    );
+    let built = scene(&registry, &palette)
+        .instance("item", "box", [30.0, 30.0])
+        .step("cue", &["item"], 0.0, 1.0, Params::new())
+        .build()
+        .unwrap();
+    let root = compile::frame_element(built.output.timeline(), 1.0, &RenderCtx::default());
+    let children: Vec<_> = root
+        .find("item")
+        .unwrap()
+        .elements()
+        .next()
+        .unwrap()
+        .elements()
+        .collect();
+    assert_eq!(children[0].id(), Some("item--ov0"));
+    assert!(children[1].find("item-body").is_some());
+    assert_eq!(
+        root.find("item--ov0--state-on")
+            .unwrap()
+            .elements()
+            .next()
+            .unwrap()
+            .get("display"),
+        Some("none")
+    );
+    assert_eq!(
+        root.find("item--ov0--state-off")
+            .unwrap()
+            .elements()
+            .next()
+            .unwrap()
+            .get("display"),
+        None
+    );
+    registry.register_animation(
+        "cue",
+        AssetOverlay(svgoat::Overlay::asset("missing", Point::default())),
+    );
+    assert_eq!(
+        scene(&registry, &palette)
+            .instance("item", "box", [30.0, 30.0])
+            .step("cue", &["item"], 0.0, 1.0, Params::new())
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: unknown asset `missing`"
+    );
+    registry.register_animation(
+        "cue",
+        AssetOverlay(svgoat::Overlay::asset("cue", Point::default()).on(2)),
+    );
+    assert_eq!(
+        scene(&registry, &palette)
+            .instance("item", "box", [30.0, 30.0])
+            .step("cue", &["item"], 0.0, 1.0, Params::new())
+            .build()
+            .unwrap_err()
+            .to_string(),
+        "scene `demo`: `cue` in step 0: overlay parent #2 is not a target"
+    );
+}
+
+#[test]
+fn overlay_order_changes_are_reported_in_both_directions() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset(
+        "box",
+        asset(
+            "<circle id=\"anchor-display\" cx=\"3\" cy=\"4\"/><rect width=\"20\" height=\"20\"/>",
+        ),
+    );
+    registry.register_asset("dial", asset("<g id=\"part-needle\"><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"0\"/></g><text>{value}{unit}</text>"));
+    let first = placeholder();
+    let mut second = placeholder();
+    second.key = "pressure".into();
+    let values = svgoat::Values::new()
+        .with("temperature", svgoat::Value::Number(10.0))
+        .with("pressure", svgoat::Value::Number(20.0));
+    let before = scene(&registry, &palette)
+        .instance("item", "box", [30.0, 30.0])
+        .placeholder(first)
+        .placeholder(second)
+        .values(&values)
+        .build()
+        .unwrap()
+        .output
+        .entry_state()
+        .clone();
+    let mut after = before.clone();
+    after
+        .overlays
+        .get_mut("placeholder:temperature@item:1")
+        .unwrap()
+        .layer = 1;
+    after
+        .overlays
+        .get_mut("placeholder:pressure@item:1")
+        .unwrap()
+        .layer = 0;
+    for (first, second) in [(&before, &after), (&after, &before)] {
+        let differences = first.diff(second, 0.1);
+        assert_eq!(differences.len(), 1);
+        assert_eq!(differences[0].kind, DifferenceKind::Order);
+        assert!(
+            differences[0]
+                .detail
+                .contains("placeholder:temperature@item:1")
+        );
+        assert!(
+            differences[0]
+                .detail
+                .contains("placeholder:pressure@item:1")
+        );
+    }
+    after
+        .overlays
+        .get_mut("placeholder:temperature@item:1")
+        .unwrap()
+        .text = Some("30C".into());
+    let differences = before.diff(&after, 0.1);
+    let changed = differences
+        .iter()
+        .find(|difference| difference.kind == DifferenceKind::Overlay)
+        .unwrap();
+    assert!(changed.detail.contains("showing \"10C\""));
+    assert!(changed.detail.contains("showing \"30C\""));
+}
+
+struct HiddenParent;
+
+impl Animation for HiddenParent {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("item")])
+    }
+    fn params(&self) -> Vec<ParamSpec> {
+        Vec::new()
+    }
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        context.animate(TargetPath::Root(0), Prop::Opacity, vec![Key::new(0.0, 0.0)]);
+        context.overlay(svgoat::Overlay::asset("box", Point::default()).on(0));
+        Ok(())
+    }
+}
+
+#[test]
+fn hidden_parents_hide_their_overlays_and_report_never_visible() {
+    let palette = theme();
+    let mut registry = Registry::empty();
+    registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
+    registry.register_animation("hide", HiddenParent);
+    let built = scene(&registry, &palette)
+        .instance("item", "box", [30.0, 30.0])
+        .step("hide", &["item"], 0.0, 2.0, Params::new())
+        .build()
+        .unwrap();
+    assert_eq!(built.output.entry_state(), &svgoat::SceneState::default());
+    assert_eq!(built.output.exit_state(), &svgoat::SceneState::default());
+    assert_eq!(built.diagnostics.len(), 1);
+    assert_eq!(built.diagnostics[0].code, DiagnosticCode::NeverVisible);
+    assert_eq!(built.diagnostics[0].severity, svgoat::Severity::Note);
+    assert_eq!(
+        built.diagnostics[0].location.instance.as_deref(),
+        Some("item")
+    );
+    let frame = compile::frame_element(built.output.timeline(), 1.0, &RenderCtx::default());
+    assert_eq!(frame.find("item").unwrap().get("opacity"), Some("0"));
+    assert!(frame.find("item").unwrap().find("item--ov0").is_some());
+}

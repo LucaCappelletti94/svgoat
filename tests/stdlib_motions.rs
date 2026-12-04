@@ -425,3 +425,399 @@ fn separate_resolves_target_slots_for_layers() {
         Some("#202020")
     );
 }
+
+/// Builds a motion against an asset variant.
+fn variant(
+    motion: &str,
+    params: Params,
+    source: &str,
+    targets: &[&str],
+) -> Result<svgoat::diagnostic::Built<StandardScene>, BuildError> {
+    let (mut registry, theme) = setup();
+    registry.register_asset("variant", SvgAsset::parse(source).unwrap());
+    SceneBuilder::new(
+        "variant",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .instance("subject", "variant", [120.0, 130.0])
+    .instance("destination", "variant", [20.0, 210.0])
+    .step(motion, targets, 0.5, 3.5, params)
+    .build()
+}
+
+#[test]
+fn move_combines_linear_travel_with_lift_and_directional_slosh() {
+    let scene = scenario(
+        "move",
+        Params::new()
+            .with("by", [60.0, 30.0])
+            .with("lift", 20.0)
+            .with("easing", "linear"),
+    );
+    let root = &scene.timeline().tracks["subject"];
+    near(root.pose_at(2.0).translate_x, 30.0);
+    near(root.pose_at(2.0).translate_y, -5.0);
+    near(root.pose_at(3.5).translate_x, 60.0);
+    near(root.pose_at(3.5).translate_y, 30.0);
+    let liquid = &scene.timeline().tracks["subject--part-liquid"];
+    near(liquid.pose_at(1.1).skew_x, -14.0);
+    near(liquid.pose_at(2.9).skew_x, 12.6);
+    near(liquid.pose_at(3.5).skew_x, 0.0);
+}
+
+#[test]
+fn absolute_move_overrides_offset_and_can_disable_slosh() {
+    let scene = scenario(
+        "move",
+        Params::new()
+            .with("to", [150.0, 170.0])
+            .with("by", [900.0, 900.0])
+            .with("slosh", false),
+    );
+    let pose = scene.timeline().tracks["subject"].pose_at(4.0);
+    near(pose.translate_x, 30.0);
+    near(pose.translate_y, 40.0);
+    assert!(
+        scene
+            .timeline()
+            .tracks
+            .get("subject--part-liquid")
+            .is_none_or(|track| track.pose_at(1.1).is_identity_transform())
+    );
+}
+
+#[test]
+fn slosh_reverses_direction_and_targets_the_selected_part() {
+    for (direction, tilt) in [("left", 10.0), ("right", -10.0)] {
+        let scene = scenario(
+            "slosh",
+            Params::new()
+                .with("part", "powder")
+                .with("direction", direction)
+                .with("intensity", 10.0),
+        );
+        let track = &scene.timeline().tracks["subject--part-powder"];
+        near(track.pose_at(1.1).skew_x, tilt);
+        near(track.pose_at(2.9).skew_x, -tilt * 0.9);
+        near(track.pose_at(4.0).skew_x, 0.0);
+    }
+}
+
+#[test]
+fn fade_clamps_opacity_and_applies_to_every_target() {
+    let built = variant(
+        "fade",
+        Params::new()
+            .with("from", -2.0)
+            .with("to", 3.0)
+            .with("easing", "linear"),
+        SUBJECT,
+        &["subject", "destination"],
+    )
+    .unwrap();
+    for name in ["subject", "destination"] {
+        let track = &built.output.timeline().tracks[name];
+        near(track.pose_at(0.0).opacity, 0.0);
+        near(track.pose_at(2.0).opacity, 0.5);
+        near(track.pose_at(4.0).opacity, 1.0);
+    }
+    let scene = scenario("fade", Params::new().with("to", 0.0));
+    near(scene.timeline().tracks["subject"].pose_at(0.0).opacity, 1.0);
+    near(scene.timeline().tracks["subject"].pose_at(4.0).opacity, 0.0);
+}
+
+#[test]
+fn cross_fade_exchanges_visibility() {
+    let built = variant(
+        "cross-fade",
+        Params::new().with("easing", "linear"),
+        SUBJECT,
+        &["subject", "destination"],
+    )
+    .unwrap();
+    for (time, outgoing, incoming) in [(0.0, 1.0, 0.0), (1.25, 0.75, 0.25), (4.0, 0.0, 1.0)] {
+        near(
+            built.output.timeline().tracks["subject"]
+                .pose_at(time)
+                .opacity,
+            outgoing,
+        );
+        near(
+            built.output.timeline().tracks["destination"]
+                .pose_at(time)
+                .opacity,
+            incoming,
+        );
+    }
+}
+
+#[test]
+fn set_state_updates_every_target() {
+    let built = variant(
+        "set-state",
+        Params::new().with("to", "capped"),
+        SUBJECT,
+        &["subject", "destination"],
+    )
+    .unwrap();
+    for name in ["subject", "destination"] {
+        assert_eq!(
+            built.output.entry_state().instances[name].state.as_deref(),
+            Some("open")
+        );
+        assert_eq!(
+            built.output.exit_state().instances[name].state.as_deref(),
+            Some("capped")
+        );
+    }
+}
+
+#[test]
+fn invalid_motion_parameters_report_the_cause() {
+    for (motion, params, message) in [
+        ("move", Params::new(), "needs `to` or `by`"),
+        (
+            "move",
+            Params::new().with("by", [1.0, 0.0]).with("easing", "bogus"),
+            "bogus",
+        ),
+        ("fade", Params::new().with("easing", "bogus"), "bogus"),
+        (
+            "slosh",
+            Params::new().with("direction", "up"),
+            "direction must be left or right",
+        ),
+        ("slosh", Params::new().with("part", "absent"), "absent"),
+        ("set-state", Params::new(), "needs `to`"),
+        ("set-state", Params::new().with("to", "absent"), "absent"),
+        (
+            "snap",
+            Params::new().with("corner", "center"),
+            "unknown thumbnail corner",
+        ),
+    ] {
+        let error = variant(motion, params, SUBJECT, &["subject"]).unwrap_err();
+        assert!(error.to_string().contains(message), "{motion} {error}");
+    }
+    for motion in ["move", "slosh", "cross-fade", "pour", "dispense"] {
+        assert!(
+            matches!(
+                variant(motion, Params::new(), SUBJECT, &[]),
+                Err(BuildError::TargetCount { .. })
+            ),
+            "{motion}"
+        );
+    }
+}
+
+#[test]
+fn process_rejects_nonfinite_parameters() {
+    for (motion, parameter) in [
+        ("settle", "amplitude"),
+        ("shake", "frequency"),
+        ("shake", "amplitude"),
+        ("spin", "turns"),
+        ("fill", "from"),
+        ("drain", "to"),
+        ("pour", "to"),
+        ("dispense", "drops"),
+    ] {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let targets = if matches!(motion, "pour" | "dispense") {
+                vec!["subject", "destination"]
+            } else {
+                vec!["subject"]
+            };
+            let error = variant(
+                motion,
+                Params::new().with(parameter, value),
+                SUBJECT,
+                &targets,
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("`{parameter}` must be finite")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shake_selected_part_warns_for_missing_optional_contents() {
+    let built = variant(
+        "shake",
+        Params::new()
+            .with("part", "solid")
+            .with("contents", "absent")
+            .with("frequency", 1.0)
+            .with("amplitude", 6.0),
+        SUBJECT,
+        &["subject"],
+    )
+    .unwrap();
+    assert!(built.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("optional contents part `absent` is absent")
+    }));
+    near(
+        built.output.timeline().tracks["subject--part-solid"]
+            .pose_at(1.75)
+            .translate_x,
+        6.0,
+    );
+    let scene = scenario(
+        "shake",
+        Params::new().with("contents", "").with("frequency", 0.0),
+    );
+    near(
+        scene.timeline().tracks["subject"].pose_at(2.0).translate_x,
+        0.0,
+    );
+}
+
+#[test]
+fn pour_tilts_toward_left_destination_and_warns_without_liquid() {
+    let source = SUBJECT.replace("part-liquid", "part-water");
+    let built = variant("pour", Params::new(), &source, &["subject", "destination"]).unwrap();
+    assert!(built.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .contains("destination has no liquid part")
+    }));
+    near(
+        built.output.timeline().tracks["subject"]
+            .pose_at(2.0)
+            .rotate,
+        -55.0,
+    );
+    near(
+        built.output.timeline().tracks["ov0"].pose_at(2.0).opacity,
+        1.0,
+    );
+    let source = SUBJECT.replace("anchor-mouth", "anchor-other");
+    for motion in ["pour", "dispense"] {
+        assert!(matches!(
+            variant(motion, Params::new(), &source, &["subject", "destination"]),
+            Err(BuildError::MissingPart { kind: "anchor", .. })
+        ));
+    }
+}
+
+#[test]
+fn fragments_remain_as_grains_without_powder_part() {
+    let source = SUBJECT.replace("part-powder", "part-dust");
+    let built = variant("fragment", Params::new(), &source, &["subject"]).unwrap();
+    let grains = built
+        .output
+        .timeline()
+        .tracks
+        .iter()
+        .filter(|(name, _)| name.starts_with("subject--ov"));
+    assert_eq!(grains.clone().count(), 12);
+    for (_, track) in grains {
+        let pose = track.pose_at(4.0);
+        near(pose.opacity, 1.0);
+        near(pose.scale_x, 0.15);
+        near(pose.scale_y, 0.15);
+        assert!(pose.translate_y > 0.0);
+    }
+}
+
+#[test]
+fn snap_sends_thumbnail_to_each_corner() {
+    for (corner, horizontal, vertical) in [
+        ("top-left", 16.0, 16.0),
+        ("top-right", 384.0, 16.0),
+        ("bottom-left", 16.0, 284.0),
+        ("bottom-right", 384.0, 284.0),
+    ] {
+        let scene = scenario("snap", Params::new().with("corner", corner));
+        let pose = scene.timeline().tracks["ov2"].pose_at(3.2);
+        near(pose.translate_x, horizontal - 120.0);
+        near(pose.translate_y, vertical - 130.0);
+        assert!(pose.opacity > 0.0);
+    }
+}
+
+#[test]
+fn scan_without_label_warns_and_preserves_state() {
+    let source = SUBJECT.replace("anchor-label", "anchor-other");
+    let built = variant("scan", Params::new(), &source, &["subject"]).unwrap();
+    assert!(
+        built
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("target has no label anchor"))
+    );
+    assert_eq!(built.output.entry_state(), built.output.exit_state());
+}
+
+#[test]
+fn scan_draws_its_check_without_bundled_indicator_assets() {
+    let (_, theme) = setup();
+    let mut registry = Registry::empty();
+    svgoat::stdlib::process::register(&mut registry);
+    registry.register_asset(
+        "qr-label",
+        SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60"><rect width="40" height="60" fill="role:ink"/></svg>"#).unwrap(),
+    );
+    let built = SceneBuilder::new(
+        "scan",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .instance("subject", "qr-label", [120.0, 130.0])
+    .step("scan", &["subject"], 0.5, 3.5, Params::new())
+    .build()
+    .unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    near(
+        built.output.timeline().tracks["subject--ov0"]
+            .pose_at(2.45)
+            .translate_y,
+        20.0,
+    );
+    near(
+        built.output.timeline().tracks["subject--ov1"]
+            .pose_at(3.0)
+            .opacity,
+        1.0,
+    );
+    let drawing = built.output.timeline().root.find("subject--ov1").unwrap();
+    assert_eq!(
+        drawing.elements().next().unwrap().get("d"),
+        Some("M10 30 l7 6 l13 -12")
+    );
+}
+
+#[test]
+fn cap_without_named_states_still_lifts_and_closes() {
+    let source = SUBJECT
+        .replace("state-capped", "state-sealed")
+        .replace("state-open", "state-empty")
+        .replace(
+            "data-default-state=\"open\"",
+            "data-default-state=\"empty\"",
+        );
+    for (motion, initial, final_height) in [("cap-on", -7.5, 0.0), ("cap-off", 0.0, -7.5)] {
+        let built = variant(motion, Params::new(), &source, &["subject"]).unwrap();
+        let track = &built.output.timeline().tracks["subject--part-cap"];
+        near(track.pose_at(0.5).translate_y, initial);
+        near(track.pose_at(3.5).translate_y, final_height);
+        assert_eq!(
+            built.output.exit_state().instances["subject"]
+                .state
+                .as_deref(),
+            Some("empty")
+        );
+    }
+}

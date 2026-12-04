@@ -198,3 +198,158 @@ fn timer_rotates_only_its_hand_about_the_hand_pivot() {
         1
     );
 }
+
+#[test]
+fn intensity_controls_motion_and_is_bounded() {
+    for (name, property, expected) in [
+        ("spinning", svgoat::timeline::Prop::Rotate, 2880.0),
+        ("hot", svgoat::timeline::Prop::TranslateY, -26.0),
+        ("drying", svgoat::timeline::Prop::TranslateY, -26.0),
+    ] {
+        let built = build(name, Params::new().with("intensity", 100.0), &Values::new());
+        let track = &built.output.timeline().tracks["subject--ov0"];
+        let pose = track.pose_at(4.0);
+        let actual = match property {
+            svgoat::timeline::Prop::Rotate => pose.rotate,
+            _ => pose.translate_y,
+        };
+        assert!((actual - expected).abs() < 1e-8, "{name} {actual}");
+    }
+    for name in ["cold", "hot", "drying"] {
+        let built = build(name, Params::new().with("intensity", -1.0), &Values::new());
+        assert!(overlays(&built.output).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn vacuum_arrows_move_inward_and_return() {
+    let built = build(
+        "vacuum",
+        Params::new().with("intensity", 2.0),
+        &Values::new(),
+    );
+    for (index, horizontal, vertical, rotation) in [
+        (0, -12.0, 0.0, 180.0),
+        (1, 0.0, -12.0, 270.0),
+        (2, 12.0, 0.0, 360.0),
+        (3, 0.0, 12.0, 450.0),
+    ] {
+        let track = &built.output.timeline().tracks[&format!("subject--ov{index}")];
+        let pose = track.pose_at(1.9);
+        assert!((pose.translate_x - horizontal).abs() < 1e-8);
+        assert!((pose.translate_y - vertical).abs() < 1e-8);
+        assert!((pose.rotate - rotation).abs() < 1e-8);
+        let rest = track.pose_at(4.0);
+        assert!(rest.translate_x.abs() < 1e-8);
+        assert!(rest.translate_y.abs() < 1e-8);
+    }
+}
+
+#[test]
+fn timer_accepts_a_face_without_a_hand() {
+    let built = build("timer", Params::new().with("asset", "box"), &Values::new());
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    assert_eq!(overlays(&built.output), ["subject--ov0"]);
+    let face = &built.output.timeline().tracks["subject--ov0"];
+    assert!((face.pose_at(2.5).opacity - 1.0).abs() < 1e-8);
+    assert!(face.pose_at(2.5).rotate.abs() < 1e-8);
+    let drawing = built.output.timeline().root.find("subject--ov0").unwrap();
+    assert!(
+        drawing
+            .elements()
+            .any(|element| element.get("transform").is_some())
+    );
+}
+
+#[test]
+fn unknown_indicator_drawing_reports_its_name() {
+    let mut registry = Registry::standard();
+    registry.register_asset("box", SvgAsset::parse(BOX).unwrap());
+    for name in NAMES {
+        let error = SceneBuilder::new(
+            "unknown",
+            Rect::new(0.0, 0.0, 240.0, 200.0),
+            Duration::from_secs(5),
+            &registry,
+            &theme(),
+        )
+        .instance("subject", "box", [110.0, 130.0])
+        .step(
+            name,
+            &["subject"],
+            1.0,
+            4.0,
+            Params::new().with("asset", "missing-drawing"),
+        )
+        .build()
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unknown indicator asset `missing-drawing`"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn timer_colors_face_and_hand_slots_and_preserves_definitions() {
+    let mut registry = Registry::standard();
+    registry.register_asset("box", SvgAsset::parse(BOX).unwrap());
+    registry.register_asset(
+        "slotted-clock",
+        SvgAsset::parse(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">
+<defs><linearGradient id="shade"><stop stop-color="#1A1A1A"/></linearGradient></defs>
+<circle cx="6" cy="6" r="5" fill="slot:face"/>
+<g id="part-hand"><path d="M6 6V1" stroke="slot:hand"/></g>
+<circle id="anchor-origin" cx="6" cy="6" r="1"/>
+<circle id="anchor-pivot-hand" cx="6" cy="6" r="1"/>
+</svg>"##,
+        )
+        .unwrap(),
+    );
+    let built = SceneBuilder::new(
+        "clock",
+        Rect::new(0.0, 0.0, 240.0, 200.0),
+        Duration::from_secs(5),
+        &registry,
+        &theme(),
+    )
+    .instance("subject", "box", [110.0, 130.0])
+    .step(
+        "timer",
+        &["subject"],
+        1.0,
+        4.0,
+        Params::new()
+            .with("asset", "slotted-clock")
+            .with("role", "paper"),
+    )
+    .build()
+    .unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    let frame = svgoat::compile::frame(built.output.timeline(), 2.5, &RenderCtx::default());
+    let root = Element::parse(frame.as_str()).unwrap();
+    let face = root.find("subject--ov0").unwrap();
+    let hand = root.find("subject--ov1").unwrap();
+    let mut face_colored = false;
+    let mut hand_colored = false;
+    face.walk(&mut |element| {
+        face_colored |= element.name == "circle" && element.get("fill") == Some("#FFFFFF");
+    });
+    hand.walk(&mut |element| {
+        hand_colored |= element.name == "path" && element.get("stroke") == Some("#FFFFFF");
+    });
+    assert!(face_colored);
+    assert!(hand_colored);
+    assert!(hand.find("subject--ov1-shade").is_some());
+    assert!(
+        (built.output.timeline().tracks["subject--ov1"]
+            .pose_at(2.5)
+            .rotate
+            - 180.0)
+            .abs()
+            < 1e-8
+    );
+}
