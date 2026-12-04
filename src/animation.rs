@@ -561,12 +561,14 @@ impl<'a> AnimationContext<'a> {
                 Key::new(to, 0.0),
             ]
         } else {
-            vec![
-                Key::new(from, 0.0).eased(Easing::Steps(1)),
-                Key::new(from + 1e-3, 1.0).eased(Easing::Steps(1)),
-                Key::new(to, 1.0).eased(Easing::Steps(1)),
-                Key::new(to + 1e-3, 0.0),
-            ]
+            let mut keys = Vec::with_capacity(4);
+            if from > 1e-3 {
+                keys.push(Key::new(from - 1e-3, 0.0).eased(Easing::Steps(1)));
+            }
+            keys.push(Key::new(from, 1.0).eased(Easing::Steps(1)));
+            keys.push(Key::new(to, 1.0).eased(Easing::Steps(1)));
+            keys.push(Key::new(to + 1e-3, 0.0));
+            keys
         };
         self.animate(path, Prop::Opacity, keys);
     }

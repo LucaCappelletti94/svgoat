@@ -5,12 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use svgoat::diagnostic::DiagnosticCode;
+use svgoat::geom::Point;
 use svgoat::scene::DisplayStyle;
 use svgoat::state::DifferenceKind;
 use svgoat::theme::{Role, ThemeSpec};
+use svgoat::timeline::{Key, Prop};
 use svgoat::{
-    BuildError, InstanceSpec, MismatchPolicy, Params, PlaceholderSpec, Rect, RenderCtx, Scene,
-    SceneBuilder, SequenceBuilder, SvgAsset, Theme, Value, Values,
+    AnimError, Animation, AnimationContext, BuildError, InstanceSpec, MismatchPolicy, Overlay,
+    ParamKind, ParamSpec, ParamValue, Params, PlaceholderSpec, Rect, RenderCtx, Requirements,
+    Scene, SceneBuilder, SequenceBuilder, SvgAsset, TargetPath, TargetReq, Theme, Value, Values,
 };
 
 const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
@@ -292,4 +295,201 @@ fn declared_part_pose_continues_a_drained_scene() {
         .instance_spec(jar([100.0, 250.0]).part("lid", pose))
         .build();
     assert!(matches!(unknown, Err(BuildError::UnknownPart { part, .. }) if part == "lid"));
+}
+
+#[test]
+fn placeholder_displays_and_indicators_take_part_in_joins() {
+    let (registry, theme) = (registry(), theme());
+    let fast = Values::new().with("set.speed", Value::Number(1200.0));
+    let slow = Values::new().with("set.speed", Value::Number(900.0));
+    let readout = |id: &str, values: &Values| -> Arc<dyn Scene> {
+        let scene = SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)
+            .values(values)
+            .instance_spec(jar([100.0, 250.0]))
+            .placeholder(PlaceholderSpec {
+                key: "set.speed".into(),
+                unit: " rpm".into(),
+                display: DisplayStyle::Lcd,
+                instance: None,
+                anchor: None,
+                at: Some([300.0, 40.0]),
+                scale: 1.0,
+            })
+            .build()
+            .unwrap()
+            .output;
+        Arc::new(scene)
+    };
+    let plain: Arc<dyn Scene> = Arc::new(
+        SceneBuilder::new("plain", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance_spec(jar([100.0, 250.0]))
+            .build()
+            .unwrap()
+            .output,
+    );
+    let chilled: Arc<dyn Scene> = Arc::new(
+        SceneBuilder::new("chilled", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance_spec(jar([100.0, 250.0]))
+            .step("cold", &["jar"], 0.0, 2.0, Params::new().with("fade", 0.0))
+            .build()
+            .unwrap()
+            .output,
+    );
+    let differences = |first: &Arc<dyn Scene>, second: &Arc<dyn Scene>| {
+        let refused = SequenceBuilder::new("strict")
+            .scene(Arc::clone(first))
+            .scene(Arc::clone(second))
+            .on_mismatch(MismatchPolicy::Error)
+            .build();
+        let Err(BuildError::StateMismatch { differences, .. }) = refused else {
+            panic!("{} → {} should not join", first.id(), second.id())
+        };
+        differences
+            .into_iter()
+            .map(|difference| (difference.instance, difference.kind))
+            .collect::<Vec<_>>()
+    };
+
+    let display = "placeholder:set.speed:1".to_owned();
+    assert_eq!(
+        differences(&readout("a", &fast), &plain),
+        [(display.clone(), DifferenceKind::Disappears)]
+    );
+    assert_eq!(
+        differences(&readout("a", &fast), &readout("b", &slow)),
+        [(display, DifferenceKind::Overlay)]
+    );
+    let appearing: Vec<_> = differences(&plain, &chilled)
+        .into_iter()
+        .map(|(name, kind)| (kind, name))
+        .collect();
+    assert_ne!(appearing, []);
+    for (index, (kind, name)) in appearing.iter().enumerate() {
+        assert_eq!(
+            (*kind, name.as_str()),
+            (
+                DifferenceKind::Appears,
+                format!("cold:jar:{}", index + 1).as_str()
+            )
+        );
+    }
+    assert!(
+        differences(&chilled, &chilled)
+            .iter()
+            .all(|(_, kind)| *kind == DifferenceKind::Overlay),
+        "drifting snowflakes end elsewhere than they start"
+    );
+    SequenceBuilder::new("held")
+        .scene(readout("a", &fast))
+        .scene(readout("b", &fast))
+        .on_mismatch(MismatchPolicy::Error)
+        .deny_warnings()
+        .build()
+        .unwrap();
+}
+
+/// Holds its target skewed by `skew` degrees, with a jar drawn on it in state `lid`.
+struct Tag;
+
+impl Animation for Tag {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("subject")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "skew",
+                ParamKind::Number,
+                Some(ParamValue::Number(0.0)),
+                "Held skew.",
+            ),
+            ParamSpec::new(
+                "lid",
+                ParamKind::Text,
+                Some("open".into()),
+                "Overlay state.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let skew = context.number("skew", 0.0);
+        let lid = context.text("lid", "open");
+        let (start, end) = (context.start(), context.end());
+        context.animate(
+            TargetPath::Root(0),
+            Prop::SkewX,
+            vec![Key::new(start, skew), Key::new(end, skew)],
+        );
+        context.overlay(
+            Overlay::asset("jar", Point::new(50.0, 0.0))
+                .on(0)
+                .in_state(lid),
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn skew_overlay_drawing_and_drawing_order_take_part_in_joins() {
+    let mut registry = registry();
+    registry.register_animation("tag", Tag);
+    let theme = theme();
+    let tagged = |id: &str, skew: f64, lid: &str| -> Arc<dyn Scene> {
+        let params = Params::new().with("skew", skew).with("lid", lid);
+        Arc::new(
+            SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)
+                .instance_spec(jar([100.0, 250.0]))
+                .step("tag", &["jar"], 0.0, 2.0, params)
+                .build()
+                .unwrap()
+                .output,
+        )
+    };
+    let stacked = |id: &str, bottom: (&str, f64), top: (&str, f64)| -> Arc<dyn Scene> {
+        let mut builder = SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme);
+        for (name, x) in [bottom, top] {
+            builder = builder.instance_spec(InstanceSpec::new(name, "jar", [x, 250.0]));
+        }
+        Arc::new(builder.build().unwrap().output)
+    };
+    let join = |first: Arc<dyn Scene>, second: Arc<dyn Scene>| match SequenceBuilder::new("strict")
+        .scene(first)
+        .scene(second)
+        .on_mismatch(MismatchPolicy::Error)
+        .deny_warnings()
+        .build()
+    {
+        Ok(_) => Vec::new(),
+        Err(BuildError::StateMismatch { differences, .. }) => differences
+            .into_iter()
+            .map(|difference| (difference.instance, difference.kind))
+            .collect(),
+        Err(other) => panic!("{other}"),
+    };
+
+    assert_eq!(join(tagged("a", 0.0, "open"), tagged("b", 0.0, "open")), []);
+    assert_eq!(
+        join(tagged("a", 0.0, "open"), tagged("b", 12.0, "open")),
+        [("jar".to_owned(), DifferenceKind::Transform)]
+    );
+    assert_eq!(
+        join(tagged("a", 0.0, "open"), tagged("b", 0.0, "closed")),
+        [("tag:jar:1".to_owned(), DifferenceKind::Overlay)]
+    );
+    assert_eq!(
+        join(
+            stacked("a", ("left", 100.0), ("right", 120.0)),
+            stacked("b", ("right", 120.0), ("left", 100.0))
+        ),
+        [("left".to_owned(), DifferenceKind::Order)]
+    );
+    assert_eq!(
+        join(
+            stacked("a", ("left", 100.0), ("right", 300.0)),
+            stacked("b", ("right", 300.0), ("left", 100.0))
+        ),
+        []
+    );
 }

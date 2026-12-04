@@ -15,7 +15,7 @@ use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location,
 use crate::geom::{Point, Rect, ViewBox};
 use crate::params::{Params, Value, Values, substitute};
 use crate::registry::Registry;
-use crate::state::{InstanceState, PartState, SceneState};
+use crate::state::{InstanceState, OverlayState, PartState, SceneState};
 use crate::theme::{Paint, Theme};
 use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
@@ -466,6 +466,15 @@ fn point_needle(dial: &mut Element, asset: &dyn Asset, value: Option<&Value>, mi
 struct PlacedOverlay {
     overlay: Overlay,
     parent: Option<usize>,
+    /// Stable across scenes written alike, such as `cold:flask:1` or `placeholder:oven.temperature:1`.
+    name: String,
+    /// Asset name, or the animation that drew it.
+    source: String,
+    /// Shown placeholder text.
+    text: Option<String>,
+    /// Position in the parent's units, or scene units at scene level.
+    at: Point,
+    scale: f64,
 }
 
 struct Compositor<'a> {
@@ -492,6 +501,28 @@ fn valid_id(id: &str) -> bool {
         })
         && !id.contains("--")
         && !id.ends_with('-')
+}
+
+/// FNV-1a hash, as 16 hex digits, of what an overlay draws apart from its placement.
+fn overlay_fingerprint(overlay: &Overlay) -> String {
+    let mut described = match &overlay.source {
+        OverlaySource::Asset { name, state } => format!("asset {name} {state:?}"),
+        OverlaySource::Drawing(element) => element.to_string(),
+    };
+    for (slot, binding) in &overlay.slots {
+        for piece in [" ", slot, "=", binding] {
+            described.push_str(piece);
+        }
+    }
+    if overlay.behind {
+        described.push_str(" behind");
+    }
+    let hash = described
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{hash:016x}")
 }
 
 fn root_id(instance: &str) -> String {
@@ -893,7 +924,8 @@ impl<'a> Compositor<'a> {
             channel.step = Some(index);
             placed.push((slot, channel));
         }
-        let mut parented = Vec::with_capacity(overlays.len());
+        let base = format!("{}:{}", step.animation, step.targets.join("+"));
+        let mut parented: Vec<PlacedOverlay> = Vec::with_capacity(overlays.len());
         for overlay in overlays {
             let parent = match overlay.parent {
                 Some(parent_index) => Some(*indices.get(parent_index).ok_or_else(|| {
@@ -901,7 +933,20 @@ impl<'a> Compositor<'a> {
                 })?),
                 None => None,
             };
-            parented.push(PlacedOverlay { overlay, parent });
+            let name = Self::overlay_name(&base, &self.overlays, &parented);
+            let source = match &overlay.source {
+                OverlaySource::Asset { name, .. } => name.clone(),
+                OverlaySource::Drawing(_) => step.animation.clone(),
+            };
+            parented.push(PlacedOverlay {
+                name,
+                source,
+                text: None,
+                at: overlay.at,
+                scale: overlay.scale,
+                overlay,
+                parent,
+            });
         }
         self.channels.extend(placed);
         self.overlays.extend(parented);
@@ -1019,7 +1064,20 @@ impl<'a> Compositor<'a> {
                 parent: None,
                 ..Overlay::drawing(placed)
             };
-            self.overlays.push(PlacedOverlay { overlay, parent });
+            let base = match &placeholder.instance {
+                Some(instance) => format!("placeholder:{}@{instance}", placeholder.key),
+                None => format!("placeholder:{}", placeholder.key),
+            };
+            let name = Self::overlay_name(&base, &self.overlays, &[]);
+            self.overlays.push(PlacedOverlay {
+                overlay,
+                parent,
+                name,
+                source: asset_name.to_owned(),
+                text: Some(format!("{shown}{}", placeholder.unit)),
+                at,
+                scale,
+            });
         }
         Ok(())
     }
@@ -1151,15 +1209,8 @@ impl<'a> Compositor<'a> {
     }
 
     fn overlay_element(&mut self, index: usize) -> Result<(Element, Track), BuildError> {
-        let PlacedOverlay {
-            overlay, parent, ..
-        } = &self.overlays[index];
-        let overlay = overlay.clone();
-        let parent = *parent;
-        let id = match parent {
-            Some(instance) => format!("{}--{}", self.instances[instance].0.id, overlay_id(index)),
-            None => overlay_id(index),
-        };
+        let overlay = self.overlays[index].overlay.clone();
+        let id = self.overlay_element_id(index);
         let owner = id.clone();
         let mut content = match &overlay.source {
             OverlaySource::Asset { name, state } => {
@@ -1238,14 +1289,7 @@ impl<'a> Compositor<'a> {
             let id = match slot {
                 Slot::Root(index) => root_id(&self.instances[*index].0.id),
                 Slot::Part(index, name) => part_id(&self.instances[*index].0.id, name),
-                Slot::Overlay(overlay) => match self.overlays[*overlay].parent {
-                    Some(instance) => format!(
-                        "{}--{}",
-                        self.instances[instance].0.id,
-                        overlay_id(*overlay)
-                    ),
-                    None => overlay_id(*overlay),
-                },
+                Slot::Overlay(overlay) => self.overlay_element_id(*overlay),
             };
             if let Some(track) = tracks.get_mut(&id) {
                 track.channels.push(channel.clone());
@@ -1470,7 +1514,7 @@ impl<'a> Compositor<'a> {
 
     fn state_at(&self, timeline: &Timeline, time: f64) -> SceneState {
         let mut instances = BTreeMap::new();
-        for (instance, asset, placement) in &self.instances {
+        for (index, (instance, asset, placement)) in self.instances.iter().enumerate() {
             let info = asset.info();
             let pose = timeline
                 .tracks
@@ -1513,13 +1557,79 @@ impl<'a> Compositor<'a> {
                     scale_x: placement.scale * pose.scale_x,
                     scale_y: placement.scale * pose.scale_y,
                     rotate: pose.rotate,
+                    skew_x: pose.skew_x,
                     opacity: pose.opacity,
+                    layer: index,
+                    bounds: pose
+                        .affine(placement.to_scene(info.pivot))
+                        .then(&placement.affine())
+                        .apply_rect(&info.view_box),
                     state,
                     slots: instance.slots.clone(),
                     parts,
                 },
             );
         }
-        SceneState { instances }
+        let mut overlays = BTreeMap::new();
+        for (index, placed) in self.overlays.iter().enumerate() {
+            if let Some(parent) = placed.parent
+                && !instances.contains_key(&self.instances[parent].0.id)
+            {
+                continue;
+            }
+            let pose = timeline
+                .tracks
+                .get(&self.overlay_element_id(index))
+                .map(|track| track.pose_at(time))
+                .unwrap_or_default();
+            if pose.opacity <= 0.01 {
+                continue;
+            }
+            overlays.insert(
+                placed.name.clone(),
+                OverlayState {
+                    source: placed.source.clone(),
+                    parent: placed
+                        .parent
+                        .map(|parent| self.instances[parent].0.id.clone()),
+                    x: placed.at.x + pose.translate_x,
+                    y: placed.at.y + pose.translate_y,
+                    scale_x: placed.scale * pose.scale_x,
+                    scale_y: placed.scale * pose.scale_y,
+                    rotate: pose.rotate,
+                    skew_x: pose.skew_x,
+                    opacity: pose.opacity,
+                    text: placed.text.clone(),
+                    content: overlay_fingerprint(&placed.overlay),
+                    layer: index,
+                },
+            );
+        }
+        SceneState {
+            instances,
+            overlays,
+        }
+    }
+
+    /// Element id of overlay `index`, nested under its parent instance's id when it has one.
+    fn overlay_element_id(&self, index: usize) -> String {
+        match self.overlays[index].parent {
+            Some(instance) => format!("{}--{}", self.instances[instance].0.id, overlay_id(index)),
+            None => overlay_id(index),
+        }
+    }
+
+    /// `base:N` with the first `N` from 1 that no overlay in `existing` or `pending` uses.
+    fn overlay_name(base: &str, existing: &[PlacedOverlay], pending: &[PlacedOverlay]) -> String {
+        let taken = existing.len() + pending.len();
+        (1..=taken + 1)
+            .map(|ordinal| format!("{base}:{ordinal}"))
+            .find(|candidate| {
+                !existing
+                    .iter()
+                    .chain(pending)
+                    .any(|placed| &placed.name == candidate)
+            })
+            .unwrap_or_default()
     }
 }

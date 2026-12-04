@@ -93,10 +93,16 @@ fn indicators_only_show_during_the_step() {
                         .unwrap_or("1")
                         .parse::<f64>()
                         .unwrap();
-                    if (time - 2.5).abs() < f64::EPSILON {
-                        assert!(opacity > 0.0, "{name}");
+                    let inside = (1.0..=4.0).contains(&time);
+                    let boundary =
+                        (time - 1.0).abs() < f64::EPSILON || (time - 4.0).abs() < f64::EPSILON;
+                    if inside && (fade < f64::EPSILON || !boundary) {
+                        assert!(opacity > 0.0, "{name} at {time} with fade {fade}");
                     } else {
-                        assert!(opacity.abs() < f64::EPSILON, "{name} at {time}");
+                        assert!(
+                            opacity.abs() < f64::EPSILON,
+                            "{name} at {time} with fade {fade}"
+                        );
                     }
                 }
             }

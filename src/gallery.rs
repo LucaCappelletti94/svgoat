@@ -299,7 +299,20 @@ fn states(body: &mut String, title: &str, state: &SceneState) {
             escape(&format!("{:?} / {:?}", instance.slots, instance.parts))
         );
     }
-    body.push_str("</table></div></details>");
+    body.push_str("</table>");
+    if !state.overlays.is_empty() {
+        body.push_str("<table><tr><th>Overlay</th><th>Shown</th></tr>");
+        for (name, overlay) in &state.overlays {
+            let _ = write!(
+                body,
+                "<tr><td>{}</td><td>{}</td></tr>",
+                escape(name),
+                escape(&overlay.to_string())
+            );
+        }
+        body.push_str("</table>");
+    }
+    body.push_str("</div></details>");
 }
 
 fn warnings(body: &mut String, diagnostics: &[Diagnostic]) {

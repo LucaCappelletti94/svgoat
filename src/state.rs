@@ -1,9 +1,11 @@
 //! What is on screen at a scene's first and last frame, and how two such states differ.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::geom::Rect;
 use crate::timeline::{Channel, Pose, Prop};
 
 /// Pose of an animated part, recorded only when it differs from the drawing.
@@ -80,8 +82,14 @@ pub struct InstanceState {
     pub scale_y: f64,
     /// Rotation in degrees.
     pub rotate: f64,
+    /// Horizontal skew in degrees.
+    pub skew_x: f64,
     /// Opacity.
     pub opacity: f64,
+    /// Drawing order among the scene's instances, bottom first.
+    pub layer: usize,
+    /// Scene-space box around the drawing.
+    pub bounds: Rect,
     /// Visible state group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
@@ -93,12 +101,86 @@ pub struct InstanceState {
     pub parts: BTreeMap<String, PartState>,
 }
 
-/// Every visible instance by id.
+/// An indicator, placeholder display or other overlay on screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverlayState {
+    /// Asset name, or the animation that drew it.
+    pub source: String,
+    /// Instance it follows; scene level when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Position in the parent's asset units, or scene units at scene level.
+    pub x: f64,
+    /// Position in the parent's asset units, or scene units at scene level.
+    pub y: f64,
+    /// Horizontal scale.
+    pub scale_x: f64,
+    /// Vertical scale.
+    pub scale_y: f64,
+    /// Rotation in degrees.
+    pub rotate: f64,
+    /// Horizontal skew in degrees.
+    pub skew_x: f64,
+    /// Opacity.
+    pub opacity: f64,
+    /// Shown placeholder text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Fingerprint of the drawing, asset state, slot bindings and side of the parent it is drawn on.
+    pub content: String,
+    /// Drawing order among the scene's overlays, bottom first.
+    pub layer: usize,
+}
+
+impl OverlayState {
+    fn matches(&self, other: &Self, tolerance: f64) -> bool {
+        self.source == other.source
+            && self.content == other.content
+            && self.parent == other.parent
+            && self.text == other.text
+            && close(self.x, other.x, tolerance)
+            && close(self.y, other.y, tolerance)
+            && close(self.scale_x, other.scale_x, 0.01)
+            && close(self.scale_y, other.scale_y, 0.01)
+            && close(self.rotate, other.rotate, 0.5)
+            && close(self.skew_x, other.skew_x, 0.5)
+            && close(self.opacity, other.opacity, 0.02)
+    }
+}
+
+impl fmt::Display for OverlayState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.source)?;
+        if let Some(parent) = &self.parent {
+            write!(formatter, " on {parent}")?;
+        }
+        write!(
+            formatter,
+            " at ({:.1}, {:.1}) scale {:.2}×{:.2} rot {:.1}° skew {:.1}° opacity {:.2} drawing {}",
+            self.x,
+            self.y,
+            self.scale_x,
+            self.scale_y,
+            self.rotate,
+            self.skew_x,
+            self.opacity,
+            self.content
+        )?;
+        if let Some(text) = &self.text {
+            write!(formatter, " showing {text:?}")?;
+        }
+        Ok(())
+    }
+}
+
+/// What is on screen at one moment of a scene.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(transparent)]
 pub struct SceneState {
-    /// Instances by id.
+    /// Visible instances by id.
     pub instances: BTreeMap<String, InstanceState>,
+    /// Visible overlays by name, such as `cold:flask:1` or `placeholder:oven.temperature:1`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overlays: BTreeMap<String, OverlayState>,
 }
 
 /// Which aspect of an instance differs between two states.
@@ -113,7 +195,7 @@ pub enum DifferenceKind {
     Asset,
     /// Position.
     Position,
-    /// Scale or rotation.
+    /// Scale, rotation or skew.
     Transform,
     /// Opacity.
     Opacity,
@@ -123,12 +205,16 @@ pub enum DifferenceKind {
     Slots,
     /// A part's pose.
     Part,
+    /// An overlay's drawing, parent, placement, opacity or text.
+    Overlay,
+    /// Two instances, or two overlays on one instance, swap drawing order.
+    Order,
 }
 
 /// One difference between an exit state and the next entry state.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StateDifference {
-    /// Instance id.
+    /// Instance id or overlay name.
     pub instance: String,
     /// Aspect that differs.
     pub kind: DifferenceKind,
@@ -150,14 +236,22 @@ fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
         && close(before.opacity, after.opacity, 0.02)
 }
 
+/// Scale, rotation and skew, as text.
+fn transform_text(instance: &InstanceState) -> String {
+    format!(
+        "scale {:.2}×{:.2} rot {:.1}° skew {:.1}°",
+        instance.scale_x, instance.scale_y, instance.rotate, instance.skew_x
+    )
+}
+
 impl SceneState {
     /// Differences from `self` (an exit) to `next` (an entry); positions compare within `tolerance` units.
     #[must_use]
     pub fn diff(&self, next: &Self, tolerance: f64) -> Vec<StateDifference> {
         let mut differences = Vec::new();
-        let mut push = |instance: &str, kind, detail: String| {
+        let mut push = |subject: &str, kind, detail: String| {
             differences.push(StateDifference {
-                instance: instance.to_owned(),
+                instance: subject.to_owned(),
                 kind,
                 detail,
             });
@@ -192,19 +286,12 @@ impl SceneState {
             if !close(before.scale_x, after.scale_x, 0.01)
                 || !close(before.scale_y, after.scale_y, 0.01)
                 || !close(before.rotate, after.rotate, 0.5)
+                || !close(before.skew_x, after.skew_x, 0.5)
             {
                 push(
                     id,
                     DifferenceKind::Transform,
-                    format!(
-                        "scale {:.2}×{:.2} rot {:.1}° → scale {:.2}×{:.2} rot {:.1}°",
-                        before.scale_x,
-                        before.scale_y,
-                        before.rotate,
-                        after.scale_x,
-                        after.scale_y,
-                        after.rotate
-                    ),
+                    format!("{} → {}", transform_text(before), transform_text(after)),
                 );
             }
             if !close(before.opacity, after.opacity, 0.02) {
@@ -251,7 +338,105 @@ impl SceneState {
                 );
             }
         }
+        self.overlay_differences(next, tolerance, &mut differences);
+        self.order_differences(next, &mut differences);
         differences
+    }
+
+    /// Overlays that leave, enter or change between `self` and `next`.
+    fn overlay_differences(
+        &self,
+        next: &Self,
+        tolerance: f64,
+        differences: &mut Vec<StateDifference>,
+    ) {
+        let mut push = |name: &str, kind, detail: String| {
+            differences.push(StateDifference {
+                instance: name.to_owned(),
+                kind,
+                detail,
+            });
+        };
+        for (name, before) in &self.overlays {
+            let Some(after) = next.overlays.get(name) else {
+                push(
+                    name,
+                    DifferenceKind::Disappears,
+                    format!("{} leaves", before.source),
+                );
+                continue;
+            };
+            if !before.matches(after, tolerance) {
+                push(name, DifferenceKind::Overlay, format!("{before} → {after}"));
+            }
+        }
+        for (name, after) in &next.overlays {
+            if !self.overlays.contains_key(name) {
+                push(
+                    name,
+                    DifferenceKind::Appears,
+                    format!("{} enters", after.source),
+                );
+            }
+        }
+    }
+
+    /// Pairs drawn in the opposite order: overlapping instances, and overlays sharing a parent instance.
+    fn order_differences(&self, next: &Self, differences: &mut Vec<StateDifference>) {
+        let shared_instances: Vec<(&String, &InstanceState, &InstanceState)> = self
+            .instances
+            .iter()
+            .filter_map(|(id, before)| Some((id, before, next.instances.get(id)?)))
+            .collect();
+        for (index, (first, first_before, first_after)) in shared_instances.iter().enumerate() {
+            for (second, second_before, second_after) in &shared_instances[index + 1..] {
+                let overlapping = first_before.bounds.intersects(&second_before.bounds)
+                    || first_after.bounds.intersects(&second_after.bounds);
+                if overlapping
+                    && (first_before.layer < second_before.layer)
+                        != (first_after.layer < second_after.layer)
+                {
+                    differences.push(order_difference(
+                        first,
+                        second,
+                        first_after.layer < second_after.layer,
+                    ));
+                }
+            }
+        }
+        let shared_overlays: Vec<(&String, &OverlayState, &OverlayState)> = self
+            .overlays
+            .iter()
+            .filter_map(|(name, before)| Some((name, before, next.overlays.get(name)?)))
+            .filter(|(_, before, after)| before.parent.is_some() && before.parent == after.parent)
+            .collect();
+        for (index, (first, first_before, first_after)) in shared_overlays.iter().enumerate() {
+            for (second, second_before, second_after) in &shared_overlays[index + 1..] {
+                if first_before.parent == second_before.parent
+                    && (first_before.layer < second_before.layer)
+                        != (first_after.layer < second_after.layer)
+                {
+                    differences.push(order_difference(
+                        first,
+                        second,
+                        first_after.layer < second_after.layer,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn order_difference(first: &str, second: &str, first_below_after: bool) -> StateDifference {
+    let (below, above) = if first_below_after {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    StateDifference {
+        instance: first.to_owned(),
+        kind: DifferenceKind::Order,
+        detail: format!("{above} over {below} → {below} over {above}"),
     }
 }
 
@@ -267,7 +452,10 @@ mod tests {
             scale_x: 1.0,
             scale_y: 1.0,
             rotate: 0.0,
+            skew_x: 0.0,
             opacity: 1.0,
+            layer: 0,
+            bounds: crate::geom::Rect::default(),
             state: Some(state.into()),
             slots: BTreeMap::new(),
             parts: BTreeMap::new(),
@@ -280,6 +468,7 @@ mod tests {
                 .iter()
                 .map(|(id, instance)| ((*id).to_owned(), instance.clone()))
                 .collect(),
+            overlays: BTreeMap::new(),
         }
     }
 

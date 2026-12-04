@@ -125,7 +125,7 @@ impl Animation for Indicator {
                 "fade",
                 ParamKind::Number,
                 Some(0.15.into()),
-                "Fade duration in seconds.",
+                "Fade duration in seconds; zero shows it from the first to the last instant of its span.",
             ),
             ParamSpec::new(
                 "role",
@@ -147,7 +147,7 @@ impl Animation for Indicator {
 
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let intensity = context.number("intensity", 1.0).clamp(0.0, 8.0);
-        let fade = context.number("fade", 0.15).max(f64::EPSILON);
+        let fade = context.number("fade", 0.15).max(0.0);
         let name = context.text("asset", self.asset());
         let asset = context
             .registry()
