@@ -508,7 +508,7 @@ fn sequence_preserves_pattern_definitions_and_their_references() {
         .collect();
     assert_eq!(patterns.len(), 2);
     for index in 0..2 {
-        let identity = format!("svgoat-patterned-s{index}-{}", Theme::pattern_id("ink"));
+        let identity = format!("svgoat-patterned--s{index}-{}", Theme::pattern_id("ink"));
         assert_eq!(
             patterns
                 .iter()
@@ -517,7 +517,7 @@ fn sequence_preserves_pattern_definitions_and_their_references() {
             1
         );
         let reference = format!("url(#{identity})");
-        let marker_identity = format!("svgoat-patterned-s{index}-marker");
+        let marker_identity = format!("svgoat-patterned--s{index}-marker");
         let marker = document
             .descendants()
             .find(|node| node.attribute("id") == Some(marker_identity.as_str()))

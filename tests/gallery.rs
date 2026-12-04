@@ -342,7 +342,7 @@ fn animation_cards_show_required_and_default_parameters() {
 
 #[test]
 fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
-    let sequence = SequenceBuilder::new("route<&")
+    let sequence = SequenceBuilder::new("route")
         .scene(Arc::new(scene("first<&")))
         .scene(Arc::new(scene("second<&")))
         .build()
@@ -355,7 +355,7 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
         .unwrap();
     let site = gallery.build();
     let html = page(&site);
-    assert!(html.contains("<h2>route&lt;&amp;</h2>"));
+    assert!(html.contains("<h2>route</h2>"));
     assert!(html.contains("<li>first&lt;&amp; · fade "));
     assert!(html.contains("<li>second&lt;&amp;</li>"));
     assert!(html.contains(
@@ -369,7 +369,7 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
         .unwrap()
         .contents;
     let playlist: serde_json::Value = serde_json::from_slice(downloaded).unwrap();
-    assert_eq!(playlist["id"], "route<&");
+    assert_eq!(playlist["id"], "route");
     assert_eq!(playlist["scenes"][0]["id"], "first<&");
     assert_eq!(playlist["scenes"][1]["id"], "second<&");
 }

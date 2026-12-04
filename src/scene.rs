@@ -52,7 +52,7 @@ pub trait Scene: Send + Sync {
     /// Animated SVG whose names start with the options' prefix and this scene's id.
     fn render(&self, options: &RenderCtx) -> Svg {
         let options = RenderCtx {
-            prefix: format!("{}{}-", options.prefix, self.id()),
+            prefix: format!("{}{}--", options.prefix, self.id()),
             ..options.clone()
         };
         compile::animated(self.timeline(), &options)
@@ -497,7 +497,7 @@ struct Compositor<'a> {
     missing_placeholders: BTreeSet<String>,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|first| first.is_ascii_lowercase())
         && chars.all(|character| {
@@ -606,6 +606,9 @@ impl<'a> Compositor<'a> {
         values: Option<&'a Values>,
     ) -> Result<Self, BuildError> {
         let scene = spec.id.clone();
+        if !valid_id(&scene) {
+            return Err(BuildError::InvalidSceneId(scene));
+        }
         let mut seen = BTreeSet::new();
         let mut instances = Vec::with_capacity(spec.instances.len());
         let mut channels = Vec::new();
@@ -1158,7 +1161,7 @@ impl<'a> Compositor<'a> {
             if !themed.is_empty() {
                 let style = match node.get("style") {
                     Some(existing) if !existing.is_empty() => {
-                        format!("{existing};{}", themed.join(";"))
+                        format!("{};{existing}", themed.join(";"))
                     }
                     _ => themed.join(";"),
                 };

@@ -98,7 +98,7 @@ fn moving_jar_compiles_to_keyframes_and_reports_states() {
     assert!(svg.contains("prefers-reduced-motion"));
     assert!(svg.contains("#56B4E9"), "slot resolved through the theme");
     assert!(
-        svg.contains("url(#svgoat-s1-jar-inside)"),
+        svg.contains("url(#svgoat-s1--jar-inside)"),
         "asset ids are prefixed per render, scene and instance"
     );
     assert!(svg.contains("<tspan font-weight=\"bold\">S1</tspan>"));
@@ -587,9 +587,118 @@ fn role_paints_follow_page_variables_over_theme_fallbacks() {
         .into_string();
     for expected in [
         r##"fill="#56B4E9""##,
-        "stroke-width:2;fill-opacity:0.5;fill:var(--svgoat-fluid, #56B4E9);stroke:color-mix(in srgb-linear, var(--svgoat-ink, #1A1A1A) 35%, var(--svgoat-paper, #FFFFFF))",
+        "fill:var(--svgoat-fluid, #56B4E9);stroke:color-mix(in srgb-linear, var(--svgoat-ink, #1A1A1A) 35%, var(--svgoat-paper, #FFFFFF));stroke-width:2;fill-opacity:0.5",
         "fill:#FFFFFF;fill:var(--svgoat-paper, #FFFFFF)",
     ] {
         assert!(svg.contains(expected), "{expected} missing from {svg}");
     }
+}
+
+#[test]
+fn scene_builders_reject_unsafe_render_identifiers() {
+    let (registry, theme) = (registry(), theme());
+    for identifier in [
+        "",
+        "intro.v2",
+        "intro v2",
+        "first<&",
+        "1intro",
+        "Intro",
+        "intro--v2",
+        "intro-",
+    ] {
+        assert!(
+            matches!(
+                SceneBuilder::new(identifier, VIEW, Duration::from_secs(1), &registry, &theme).build(),
+                Err(BuildError::InvalidSceneId(rejected)) if rejected == identifier
+            ),
+            "{identifier:?}"
+        );
+    }
+}
+
+#[test]
+fn sequence_builders_reject_unsafe_render_identifiers() {
+    let (registry, theme) = (registry(), theme());
+    let scene = Arc::new(
+        SceneBuilder::new("intro-v2", VIEW, Duration::from_secs(1), &registry, &theme)
+            .build()
+            .unwrap()
+            .output,
+    );
+    for identifier in [
+        "",
+        "intro.v2",
+        "intro v2",
+        "first<&",
+        "1intro",
+        "Intro",
+        "intro--v2",
+        "intro-",
+    ] {
+        assert!(
+            matches!(
+                SequenceBuilder::new(identifier).scene(scene.clone()).build(),
+                Err(BuildError::InvalidSceneId(rejected)) if rejected == identifier
+            ),
+            "{identifier:?}"
+        );
+    }
+}
+
+#[test]
+fn hyphenated_scene_and_instance_names_remain_distinct() {
+    let (registry, theme) = (registry(), theme());
+    let mut seen = BTreeMap::new();
+    for (scene, instance) in [("s1", "pour-jar"), ("s1-pour", "jar")] {
+        let svg = SceneBuilder::new(scene, VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance_spec(
+                InstanceSpec::new(instance, "jar", [100.0, 250.0]).slot("content", "fluid"),
+            )
+            .step(
+                "move",
+                &[instance],
+                0.0,
+                2.0,
+                Params::new().with("to", [300.0, 250.0]),
+            )
+            .build()
+            .unwrap()
+            .output
+            .render(&RenderCtx::default())
+            .into_string();
+        let (names, references) = names_and_references(&svg);
+        for target in references {
+            assert!(names.contains_key(&target));
+        }
+        for name in names.into_keys() {
+            assert!(seen.insert(name.clone(), scene).is_none(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn asset_style_paints_override_presentation_paints() {
+    let mut registry = svgoat::Registry::empty();
+    registry.register_asset(
+        "swatch",
+        SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="role:ink" style="fill:role:paper"/></svg>"#).unwrap(),
+    );
+    let theme = theme();
+    let svg = SceneBuilder::new("swatch", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("chip", "swatch", [50.0, 50.0])
+        .build()
+        .unwrap()
+        .output
+        .render(&RenderCtx::default())
+        .into_string();
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let rectangle = document
+        .descendants()
+        .find(|node| node.has_tag_name("rect"))
+        .unwrap();
+    assert_eq!(
+        rectangle.attribute("style"),
+        Some("fill:var(--svgoat-ink, #1A1A1A);fill:#FFFFFF;fill:var(--svgoat-paper, #FFFFFF)")
+    );
 }

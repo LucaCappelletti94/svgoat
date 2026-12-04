@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location, Severity};
 use crate::geom::{Point, ViewBox};
-use crate::scene::Scene;
+use crate::scene::{Scene, valid_id};
 use crate::state::SceneState;
 use crate::time::Easing;
 use crate::timeline::{Channel, Key, Prop, Timeline, Track};
@@ -97,9 +97,12 @@ impl SequenceBuilder {
     /// Checks joins and composes one timeline.
     ///
     /// # Errors
-    /// [`BuildError`] for an empty sequence, differing view boxes, a mismatch under
+    /// [`BuildError`] for an invalid id, an empty sequence, differing view boxes, a mismatch under
     /// [`MismatchPolicy::Error`], or any warning after [`Self::deny_warnings`].
     pub fn build(self) -> Result<Built<Sequence>, BuildError> {
+        if !valid_id(&self.id) {
+            return Err(BuildError::InvalidSceneId(self.id));
+        }
         let Some(first) = self.scenes.first() else {
             return Err(BuildError::EmptySequence(self.id));
         };
