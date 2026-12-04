@@ -15,3 +15,4 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo +stable check --lib --target wasm32-unknown-unknown --no-default-features
+      - run: cargo +stable check -p svgoat-player --target wasm32-unknown-unknown
