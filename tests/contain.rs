@@ -36,6 +36,15 @@ const TRAY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10
   <circle id="anchor-inside" cx="20" cy="5" r="1"/>
 </svg>"#;
 
+const CART: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60">
+  <rect id="frame" x="0" y="50" width="60" height="10" fill="role:paper" stroke="role:ink"/>
+  <g id="part-bin">
+    <rect x="10" y="10" width="40" height="40" fill="role:paper" stroke="role:ink"/>
+    <circle id="anchor-mouth" cx="30" cy="10" r="1"/>
+    <circle id="anchor-inside" cx="30" cy="48" r="1"/>
+  </g>
+</svg>"#;
+
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
 fn theme() -> Theme {
@@ -60,6 +69,7 @@ fn registry() -> Registry {
     registry.register_asset("pebble", SvgAsset::parse(PEBBLE).unwrap());
     registry.register_asset("panel", SvgAsset::parse(PANEL).unwrap());
     registry.register_asset("tray", SvgAsset::parse(TRAY).unwrap());
+    registry.register_asset("cart", SvgAsset::parse(CART).unwrap());
     registry
 }
 
@@ -299,6 +309,11 @@ fn place_into_needs_a_free_item_and_a_still_container() {
         matches!(&count, Err(BuildError::TargetCount { got: 1, expected, .. }) if expected == "2"),
         "{count:?}"
     );
+}
+
+#[test]
+fn place_into_needs_a_mouth_two_instances_and_typed_params() {
+    let (registry, theme) = (registry(), theme());
     let place = |item: &str, container: &str, params: Params| {
         SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
             .instance("jar", "jar", [200.0, 200.0])
@@ -330,6 +345,71 @@ fn place_into_needs_a_free_item_and_a_still_container() {
             })
         ),
         "{typed:?}"
+    );
+    let clearance = place("pebble", "jar", Params::new().with("clearance", "high"));
+    assert!(
+        matches!(
+            &clearance,
+            Err(BuildError::PlaceInto {
+                error: PlaceError::Param("clearance"),
+                ..
+            })
+        ),
+        "{clearance:?}"
+    );
+    let flat = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(InstanceSpec::new("jar", "jar", [200.0, 200.0]).scale(0.0))
+        .instance("pebble", "pebble", [100.0, 200.0])
+        .step("place-into", &["pebble", "jar"], 0.0, 1.0, Params::new())
+        .build();
+    assert!(
+        matches!(
+            &flat,
+            Err(BuildError::PlaceInto {
+                error: PlaceError::Flat,
+                ..
+            })
+        ),
+        "{flat:?}"
+    );
+}
+
+#[test]
+fn place_into_a_container_part_rides_that_part_and_needs_it_still() {
+    let (registry, theme) = (registry(), theme());
+    let build = |bin_moves: bool| {
+        let builder = SceneBuilder::new("bin", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance("cart", "cart", [200.0, 250.0])
+            .instance("pebble", "pebble", [100.0, 250.0])
+            .step("place-into", &["pebble", "cart"], 0.0, 1.0, Params::new());
+        let builder = if bin_moves {
+            builder.step(
+                "tween",
+                &["cart"],
+                0.5,
+                1.5,
+                Params::new()
+                    .with("part", "bin")
+                    .with("translate", [0.0, -10.0]),
+            )
+        } else {
+            builder
+        };
+        builder.build()
+    };
+    let scene = build(false).unwrap().output;
+    let exit = &scene.exit_state().instances["pebble"];
+    assert!(near(exit, 200.0, 238.0), "{exit:?}");
+    let bin = scene.timeline().root.find("cart--part-bin").unwrap();
+    assert!(bin.find("pebble").is_some());
+    let moving = build(true);
+    assert!(
+        matches!(
+            &moving,
+            Err(BuildError::PlaceInto { error: PlaceError::Moving(element), .. })
+                if element == "cart--part-bin"
+        ),
+        "{moving:?}"
     );
 }
 

@@ -923,9 +923,8 @@ fn toggle_channel(mut shown: bool, switches: &[f64]) -> Channel {
         shown = !shown;
         keys.push(Key::new(time + 1e-3, value(shown)).eased(Easing::Steps(1)));
     }
-    if let Some(last) = keys.last_mut() {
-        last.easing = Easing::Linear;
-    }
+    let last = keys.len() - 1;
+    keys[last].easing = Easing::Linear;
     Channel::new(Prop::Opacity, keys)
 }
 
@@ -2388,7 +2387,7 @@ impl<'a> Compositor<'a> {
             };
             let parent_key = &self.instances[mount.parent].key;
             let element = if mount.contained {
-                self.clipped(index, element)
+                self.clipped(index, mount.parent, element)
             } else {
                 element
             };
@@ -2434,13 +2433,10 @@ impl<'a> Compositor<'a> {
         free.into_iter().map(|(_, element)| element).collect()
     }
 
-    /// Contained instance `index`'s group wrapped in one clipped by its container's `inside` shape,
-    /// or left as it is when the container has none.
-    fn clipped(&self, index: usize, element: Element) -> Element {
-        let Some(mount) = &self.instances[index].mount else {
-            return element;
-        };
-        let Some(shape) = &self.instances[mount.parent].asset.info().inside else {
+    /// Contained instance `index`'s group wrapped in one clipped by the `inside` shape of instance
+    /// `container`, or left as it is when the container has none.
+    fn clipped(&self, index: usize, container: usize, element: Element) -> Element {
+        let Some(shape) = &self.instances[container].asset.info().inside else {
             return element;
         };
         let mut shape = shape.clone();
@@ -2469,16 +2465,11 @@ impl<'a> Compositor<'a> {
                 else {
                     continue;
                 };
-                let Some(parent) = parent_of(root, &id) else {
-                    continue;
-                };
-                let Some(Node::Element(original)) = parent
-                    .children
-                    .iter_mut()
-                    .find(|child| matches!(child, Node::Element(child) if child.id() == Some(&id)))
-                else {
-                    continue;
-                };
+                let parent = parent_of(root, &id).expect("a tracked part is drawn");
+                let original = parent
+                    .elements_mut()
+                    .find(|child| child.id() == Some(id.as_str()))
+                    .expect("the parent holds the part");
                 let mut copy = original.clone();
                 let mut copied = Vec::new();
                 copy.walk_mut(&mut |element| {
@@ -2498,11 +2489,13 @@ impl<'a> Compositor<'a> {
                     for channel in &mut track.channels {
                         channel.step = None;
                     }
-                    if inner == id {
-                        track.channels.push(toggle_channel(turned, &switches));
-                    }
                     tracks.insert(format!("{inner}--flip"), track);
                 }
+                tracks
+                    .entry(format!("{id}--flip"))
+                    .or_default()
+                    .channels
+                    .push(toggle_channel(turned, &switches));
                 let mut hidden = Track::new(Point::default());
                 hidden.channels.push(toggle_channel(!turned, &switches));
                 tracks.insert(format!("{id}--unflipped"), hidden);
