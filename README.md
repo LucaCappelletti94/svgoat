@@ -1,6 +1,7 @@
 # svgoat
 
 [![CI](https://github.com/LucaCappelletti94/svgoat/actions/workflows/ci.yml/badge.svg)](https://github.com/LucaCappelletti94/svgoat/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/LucaCappelletti94/svgoat/graph/badge.svg)](https://codecov.io/gh/LucaCappelletti94/svgoat)
 [![Gallery](https://img.shields.io/badge/gallery-GitHub%20Pages-blue)](https://lucacappelletti94.github.io/svgoat/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/LucaCappelletti94/svgoat/blob/main/LICENSE)
 
