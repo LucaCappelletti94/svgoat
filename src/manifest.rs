@@ -1,9 +1,10 @@
-//! A serialisable inventory of assets, animations, scenes and playlists.
+//! A serialisable inventory of assets, animations, composites, scenes and playlists.
 
 use serde::Serialize;
 
 use crate::animation::{AnimationKind, ParamSpec, Requirements};
 use crate::asset::AssetInfo;
+use crate::composite::Composite;
 use crate::geom::ViewBox;
 use crate::params::Params;
 use crate::registry::Registry;
@@ -32,6 +33,16 @@ pub struct AnimationEntry {
     pub params: Vec<ParamSpec>,
     /// Targets with default parameters.
     pub requirements: Requirements,
+}
+
+/// One registered composite.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompositeEntry {
+    /// Registry name.
+    pub id: String,
+    /// Roles, beats, param defaults and inner steps.
+    #[serde(flatten)]
+    pub composite: Composite,
 }
 
 /// One scene.
@@ -78,6 +89,8 @@ pub struct Manifest {
     pub assets: Vec<AssetEntry>,
     /// Animations.
     pub animations: Vec<AnimationEntry>,
+    /// Composites.
+    pub composites: Vec<CompositeEntry>,
     /// Scenes.
     pub scenes: Vec<SceneEntry>,
     /// Playlists.
@@ -85,7 +98,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// Lists every asset and animation in `registry`.
+    /// Lists every asset, animation and composite in `registry`.
     #[must_use]
     pub fn new(registry: &Registry) -> Self {
         Self {
@@ -103,6 +116,13 @@ impl Manifest {
                     kind: animation.kind(),
                     params: animation.params(),
                     requirements: animation.requirements(&Params::new()),
+                })
+                .collect(),
+            composites: registry
+                .composites()
+                .map(|(id, composite)| CompositeEntry {
+                    id: id.to_owned(),
+                    composite: composite.clone(),
                 })
                 .collect(),
             scenes: Vec::new(),

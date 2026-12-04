@@ -533,3 +533,38 @@ fn continuation_of_a_failed_scene_is_skipped_without_a_second_error() {
     );
     assert!(diagnostics(&output).contains("1 build error(s)"));
 }
+
+#[test]
+fn project_animations_register_composites_by_file_name() {
+    let project = ProjectDirectory::new();
+    project.replace(
+        "project.toml",
+        "scenes = \"scenes\"",
+        "animations = \"animations\"\nscenes = \"scenes\"",
+    );
+    fs::create_dir(project.0.join("animations")).unwrap();
+    fs::write(
+        project.0.join("animations/decant.toml"),
+        "roles = [\"source\", \"destination\"]\nbeats = 2.0\n[[steps]]\nanimation = \"pour\"\nroles = [\"source\", \"destination\"]\nstart = 0.0\nend = 1.0\n[[steps]]\nanimation = \"confirm\"\nroles = [\"destination\"]\nstart = 1.0\nend = 2.0\n",
+    )
+    .unwrap();
+    fs::write(project.0.join("animations/notes.txt"), "not an animation").unwrap();
+    project.replace(
+        "scenes/s1-pour.toml",
+        "animation = \"pour\"",
+        "animation = \"decant\"",
+    );
+    let output = project.run("build", &["output", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    assert!(
+        manifest["scenes"][0]["assets_used"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("check-mark")),
+        "{manifest}"
+    );
+    fs::write(project.0.join("animations/decant.toml"), "roles = []\n").unwrap();
+    assert_failure(&project.run("build", &["output"]), "animations/decant.toml");
+}

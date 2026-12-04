@@ -205,6 +205,28 @@ pub enum BuildError {
         /// An instance on the loop.
         instance: String,
     },
+    /// A composite step cannot be expanded into scene steps.
+    #[error("scene `{scene}`: step {step} cannot expand `{composite}`, {error}")]
+    Composite {
+        /// Scene id.
+        scene: String,
+        /// Index of the scene step it expands.
+        step: usize,
+        /// Composite name.
+        composite: String,
+        /// Why.
+        error: CompositeError,
+    },
+    /// A param names a mark the scene does not define.
+    #[error("scene `{scene}`: step {step} names unknown mark `{mark}`")]
+    UnknownMark {
+        /// Scene id.
+        scene: String,
+        /// Index of the scene step naming it.
+        step: usize,
+        /// Mark name.
+        mark: String,
+    },
     /// An instance both attached to one instance and drawn inside another.
     #[error("scene `{scene}`: `{instance}` is both attached and inside a container")]
     TwoParents {
@@ -335,6 +357,32 @@ pub enum BuildError {
     /// Warnings were promoted to errors.
     #[error("{} warning(s) denied, first: {}", .0.len(), .0[0])]
     DeniedWarnings(Vec<Diagnostic>),
+}
+
+/// Why a composite step cannot be expanded.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum CompositeError {
+    /// The composite calls itself, directly or through other composites.
+    #[error("it calls itself")]
+    Cycle,
+    /// The composite's length is not a positive number of beats.
+    #[error("its length of {0} beats is not positive")]
+    Beats(f64),
+    /// An inner step does not lie within the composite's beats.
+    #[error("an inner step spans beats {start} to {end}, outside its length")]
+    Span {
+        /// Start in beats.
+        start: f64,
+        /// End in beats.
+        end: f64,
+    },
+    /// An inner step names a role the composite does not declare.
+    #[error("an inner step names unknown role `{0}`")]
+    UnknownRole(String),
+    /// An inner step takes a param the calling step does not give and the composite does not
+    /// default.
+    #[error("param `{0}` is neither given nor defaulted")]
+    MissingParam(String),
 }
 
 /// Why a `place-into` step cannot move its item.

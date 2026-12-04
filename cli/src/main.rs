@@ -13,7 +13,7 @@ use svgoat::playlist::Playlist;
 use svgoat::render::{RenderError, Renderer};
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::{
-    Diagnostic, Join, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence,
+    Composite, Diagnostic, Join, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence,
     SequenceBuilder, Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
 };
 
@@ -76,6 +76,7 @@ struct ProjectFile {
     theme: PathBuf,
     values: Option<PathBuf>,
     assets: Option<PathBuf>,
+    animations: Option<PathBuf>,
     scenes: PathBuf,
     playlists: Option<PathBuf>,
 }
@@ -184,6 +185,13 @@ fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), CliError> {
     })
 }
 
+/// File name of `path` without its extension.
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Files with `extension` in `directory`, sorted by name.
 fn listing(directory: &Path, extension: &str) -> Result<Vec<PathBuf>, CliError> {
     let entries = fs::read_dir(directory).map_err(|source| CliError::Io {
@@ -230,11 +238,13 @@ fn load(project_path: &Path) -> Result<Project, CliError> {
                 path: path.clone(),
                 source,
             })?;
-            let name = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            registry.register_asset(name, asset);
+            registry.register_asset(stem(&path), asset);
+        }
+    }
+    if let Some(directory) = &project.animations {
+        for path in listing(&base.join(directory), "toml")? {
+            let composite: Composite = parse_toml(&path)?;
+            registry.register_composite(stem(&path), composite);
         }
     }
     let scenes = listing(&base.join(&project.scenes), "toml")?

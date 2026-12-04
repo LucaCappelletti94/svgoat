@@ -11,6 +11,7 @@ use crate::animation::{
 };
 use crate::asset::{Asset, AssetInfo, paint_attributes};
 use crate::compile::{self, RenderCtx, Repeat};
+use crate::composite;
 use crate::diagnostic::{
     BuildError, Built, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError, Severity,
 };
@@ -388,6 +389,10 @@ pub struct SceneSpec {
     /// Steps; order among equal start times is kept.
     #[serde(default)]
     pub steps: Vec<StepSpec>,
+    /// Named points a point param takes as `mark:NAME`, so a composite works in every scene
+    /// defining the marks it names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<String, [f64; 2]>,
     /// Placeholder displays.
     #[serde(default)]
     pub placeholders: Vec<PlaceholderSpec>,
@@ -432,6 +437,7 @@ impl<'a> SceneBuilder<'a> {
                 remove: Vec::new(),
                 instances: Vec::new(),
                 steps: Vec::new(),
+                marks: BTreeMap::new(),
                 placeholders: Vec::new(),
                 element_limit: None,
                 seam: None,
@@ -515,6 +521,13 @@ impl<'a> SceneBuilder<'a> {
             start,
             end,
         });
+        self
+    }
+
+    /// Names point `at`, which a point param then takes as `mark:NAME`.
+    #[must_use]
+    pub fn mark(mut self, name: impl Into<String>, at: [f64; 2]) -> Self {
+        self.spec.marks.insert(name.into(), at);
         self
     }
 
@@ -1566,16 +1579,18 @@ impl<'a> Compositor<'a> {
     }
 
     fn run(mut self, spec: SceneSpec) -> Result<Built<StandardScene>, BuildError> {
-        let mut order: Vec<usize> = (0..spec.steps.len()).collect();
+        let steps = composite::expand(&self.scene, &spec.steps, self.registry, &spec.marks)?;
+        let mut order: Vec<usize> = (0..steps.len()).collect();
         order.sort_by(|&first, &second| {
-            let (first, second) = (&spec.steps[first], &spec.steps[second]);
+            let (first, second) = (&steps[first].1, &steps[second].1);
             first
                 .start
                 .total_cmp(&second.start)
                 .then_with(|| (second.animation == RELEASE).cmp(&(first.animation == RELEASE)))
         });
-        for index in order {
-            self.apply_step(index, &spec.steps[index])?;
+        for position in order {
+            let (index, step) = &steps[position];
+            self.apply_step(*index, step)?;
         }
         self.check_transfers()?;
         self.add_placeholders(&spec.placeholders)?;
