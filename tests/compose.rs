@@ -18,8 +18,8 @@ use svgoat::{
 };
 
 const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
-  <defs><clipPath id="inside"><rect x="4" y="12" width="32" height="46"/></clipPath></defs>
-  <g clip-path="url(#inside)"><g id="part-liquid"><rect x="4" y="30" width="32" height="28" fill="slot:content"/></g></g>
+  <defs><clipPath id="inner"><rect x="4" y="12" width="32" height="46"/></clipPath></defs>
+  <g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="30" width="32" height="28" fill="slot:content"/></g></g>
   <rect x="4" y="12" width="32" height="46" fill="none" stroke="role:ink" stroke-width="2"/>
   <g id="state-open"/><g id="state-closed"><rect x="2" y="6" width="36" height="6" fill="role:ink"/></g>
   <circle id="anchor-pivot-liquid" cx="20" cy="58" r="1"/>
@@ -99,7 +99,7 @@ fn moving_jar_compiles_to_keyframes_and_reports_states() {
     assert!(svg.contains("prefers-reduced-motion"));
     assert!(svg.contains("#56B4E9"), "slot resolved through the theme");
     assert!(
-        svg.contains("url(#svgoat-s1--jar-inside)"),
+        svg.contains("url(#svgoat-s1--jar-inner)"),
         "asset ids are prefixed per render, scene and instance"
     );
     assert!(svg.contains("<tspan font-weight=\"bold\">S1</tspan>"));

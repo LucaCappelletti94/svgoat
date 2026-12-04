@@ -1,9 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 18 160 72" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><path id="inside" d="M3 -200H157V86H3Z"/></defs>
   <path d="M2 34L22 20H139L158 34V87H2Z" fill="role:ink/40"/>
-  <path d="M2 34H158V87H2Z"/>
-  <rect x="66" y="50" width="28" height="25" rx="2"/>
+  <g id="front">
+    <path d="M2 34H158V87H2Z"/>
+    <rect x="66" y="50" width="28" height="25" rx="2"/>
+  </g>
   <circle id="anchor-origin" cx="80" cy="88" r="1"/>
   <circle id="anchor-mouth" cx="80" cy="34" r="1"/>
-  <circle id="anchor-inside" cx="80" cy="29" r="1"/>
+  <circle id="anchor-inside" cx="80" cy="86" r="1"/>
   <circle id="anchor-label" cx="80" cy="62" r="1"/>
 </svg>

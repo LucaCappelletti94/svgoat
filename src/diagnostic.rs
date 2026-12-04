@@ -205,6 +205,26 @@ pub enum BuildError {
         /// An instance on the loop.
         instance: String,
     },
+    /// An instance both attached to one instance and drawn inside another.
+    #[error("scene `{scene}`: `{instance}` is both attached and inside a container")]
+    TwoParents {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+    },
+    /// A `place-into` step cannot move its item into the container.
+    #[error("scene `{scene}`: step {step} cannot place `{instance}`, {error}")]
+    PlaceInto {
+        /// Scene id.
+        scene: String,
+        /// Step index.
+        step: usize,
+        /// Item id.
+        instance: String,
+        /// Why.
+        error: PlaceError,
+    },
     /// A `release` step cannot swap its target for a free instance.
     #[error("scene `{scene}`: step {step} cannot release `{instance}`, {error}")]
     Release {
@@ -305,6 +325,23 @@ pub enum BuildError {
     /// Warnings were promoted to errors.
     #[error("{} warning(s) denied, first: {}", .0.len(), .0[0])]
     DeniedWarnings(Vec<Diagnostic>),
+}
+
+/// Why a `place-into` step cannot move its item.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceError {
+    /// The item is attached to or inside another instance.
+    #[error("it is attached or already inside a container")]
+    NotFree,
+    /// A parameter has the wrong kind of value, `clearance` taking a number and `at` a point.
+    #[error("parameter `{0}` has the wrong kind of value")]
+    Param(&'static str),
+    /// The container is drawn with no area.
+    #[error("the container is drawn with no area")]
+    Flat,
+    /// An element of the container or of what carries it moves during the transfer.
+    #[error("`{0}` moves during the transfer")]
+    Moving(String),
 }
 
 /// Why a `release` step cannot swap.

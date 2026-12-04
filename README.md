@@ -40,7 +40,7 @@ assert!(svg.as_str().contains("@keyframes"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- **Assets** follow an id convention: `part-NAME` groups animate on their own, `state-NAME` groups are exclusive states, `anchor-NAME` markers name points. Colours are theme roles (`role:ink`, `role:ink/40`) or per-instance slots (`slot:content`), and any other colour fails the build.
+- **Assets** follow an id convention: `part-NAME` groups animate on their own, `state-NAME` groups are exclusive states, `anchor-NAME` markers name points, and a container marks the shape its contents show through with `inside` and the group drawn over them with `front`. Colours are theme roles (`role:ink`, `role:ink/40`) or per-instance slots (`slot:content`), and any other colour fails the build.
 - **Animations** implement [`Animation`] and are looked up by name in a [`Registry`], which starts with a standard library of generic motions, indicators and assets.
 - **Scenes** declare their entry and exit states. [`SequenceBuilder`] chains scenes, inserting a fade and a warning where one scene's last frame differs from the next one's first.
 - **Themes** run a colour-blind check (CIEDE2000 under simulated protanopia, deuteranopia and tritanopia) when built. An inlined SVG takes its role colours from the page's `--svgoat-ROLE` CSS variables, falling back to the theme's, and every id, class and keyframe it carries starts with `RenderCtx::prefix` and the scene id.

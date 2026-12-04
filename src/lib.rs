@@ -30,7 +30,9 @@ pub use animation::{
 };
 pub use asset::{Asset, AssetInfo, SvgAsset};
 pub use compile::{RenderCtx, Repeat};
-pub use diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, ReleaseError, Severity};
+pub use diagnostic::{
+    BuildError, Built, Diagnostic, DiagnosticCode, PlaceError, ReleaseError, Severity,
+};
 pub use geom::{Point, Rect, ViewBox};
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;

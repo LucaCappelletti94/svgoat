@@ -79,6 +79,9 @@ pub struct InstanceState {
     /// Instance it is attached to, absent when free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Container it is drawn inside, absent when it is in no container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<String>,
     /// Scene position of the asset origin.
     pub x: f64,
     /// Scene position of the asset origin.
@@ -216,6 +219,8 @@ pub enum DifferenceKind {
     State,
     /// Instance it is attached to.
     Parent,
+    /// Container it is drawn inside.
+    Inside,
     /// Slot bindings.
     Slots,
     /// Role bindings.
@@ -270,6 +275,12 @@ fn binding_differences(
         differences.push((
             DifferenceKind::Parent,
             format!("{:?} → {:?}", before.parent, after.parent),
+        ));
+    }
+    if before.inside != after.inside {
+        differences.push((
+            DifferenceKind::Inside,
+            format!("{:?} → {:?}", before.inside, after.inside),
         ));
     }
     if before.slots != after.slots {
@@ -491,6 +502,7 @@ mod tests {
         InstanceState {
             asset: "jar".into(),
             parent: None,
+            inside: None,
             x,
             y: 0.0,
             scale_x: 1.0,

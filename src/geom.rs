@@ -188,6 +188,24 @@ impl Affine {
         ])
     }
 
+    /// The transform undoing this one, absent when it flattens the plane.
+    #[must_use]
+    #[expect(clippy::many_single_char_names, reason = "SVG matrix component names")]
+    pub fn inverse(&self) -> Option<Self> {
+        let [a, b, c, d, e, f] = self.m;
+        let determinant = a * d - b * c;
+        (determinant.abs() > 1e-12).then(|| {
+            Self::from_matrix([
+                d / determinant,
+                -b / determinant,
+                -c / determinant,
+                a / determinant,
+                (c * f - d * e) / determinant,
+                (b * e - a * f) / determinant,
+            ])
+        })
+    }
+
     /// Maps a point.
     #[must_use]
     #[expect(clippy::many_single_char_names, reason = "SVG matrix component names")]
