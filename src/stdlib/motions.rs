@@ -347,7 +347,7 @@ impl Animation for Tween {
                 "scale",
                 ParamKind::Point,
                 Some(ParamValue::Pair([1.0, 1.0])),
-                "Scale factors, along and across a part's `anchor-axis-NAME`; a negative one flips.",
+                "Scale factors along and across a part's `anchor-axis-NAME`, with negative factors flipping.",
             ),
             ParamSpec::new(
                 "translate",
@@ -396,7 +396,7 @@ impl Animation for Tween {
     }
 }
 
-/// Draws a part's strokes from their start; before the step they are hidden.
+/// Draws a part's strokes from their start, hidden before the step.
 pub struct DrawOn;
 
 impl Animation for DrawOn {

@@ -1,5 +1,7 @@
 //! In-memory raster frames and image comparisons.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
 
 use resvg::{tiny_skia, usvg};
@@ -194,17 +196,124 @@ fn without_page_variables(svg: &str, options: &usvg::Options) -> Result<usvg::Tr
         }
     }
     if edits.is_empty() {
-        return usvg::Tree::from_xmltree(&document, options);
+        return with_path_lengths(&document, options);
     }
-    let mut cleaned = String::with_capacity(svg.len());
+    let cleaned = replace_attributes(svg, &edits);
+    let document = roxmltree::Document::parse(&cleaned)?;
+    with_path_lengths(&document, options)
+}
+
+fn with_path_lengths(
+    document: &roxmltree::Document<'_>,
+    options: &usvg::Options,
+) -> Result<usvg::Tree, usvg::Error> {
+    let shapes: Vec<_> = document
+        .descendants()
+        .filter_map(|node| {
+            let attribute = node.attribute_node("pathLength")?;
+            let length = attribute.value().parse::<f64>().ok()?;
+            (length.is_finite() && length > 0.0).then_some((node, attribute, length))
+        })
+        .collect();
+    if shapes.is_empty() {
+        return usvg::Tree::from_xmltree(document, options);
+    }
+    let mut identifiers = Vec::with_capacity(shapes.len());
+    let mut edits = Vec::new();
+    for (index, (node, attribute, _)) in shapes.iter().enumerate() {
+        let identifier = if let Some(identifier) = node.attribute("id") {
+            Cow::Borrowed(identifier)
+        } else {
+            let mut identifier = format!("svgoat-measure-{index}");
+            while document
+                .descendants()
+                .any(|node| node.attribute("id") == Some(&identifier))
+            {
+                identifier.push('-');
+            }
+            edits.push((attribute.range(), format!("id=\"{identifier}\"")));
+            Cow::Owned(identifier)
+        };
+        identifiers.push(identifier);
+    }
+    let measured = if edits.is_empty() {
+        usvg::Tree::from_xmltree(document, options)?
+    } else {
+        usvg::Tree::from_str(&replace_attributes(document.input_text(), &edits), options)?
+    };
+    edits.clear();
+    for ((node, attribute, length), identifier) in shapes.iter().zip(&identifiers) {
+        let Some(usvg::Node::Path(path)) = measured.node_by_id(identifier) else {
+            continue;
+        };
+        let Some((stroke, dashes)) = path
+            .stroke()
+            .and_then(|stroke| stroke.dasharray().map(|dashes| (stroke, dashes)))
+        else {
+            continue;
+        };
+        let mut style = node.attribute("style").unwrap_or_default().to_owned();
+        if !style.is_empty() && !style.ends_with(';') {
+            style.push(';');
+        }
+        let reveal = dashes.len() == 2
+            && dashes
+                .iter()
+                .all(|dash| (f64::from(*dash) - length).abs() < f64::EPSILON);
+        if reveal && stroke.dashoffset().abs() < f32::EPSILON {
+            style.push_str("stroke-dasharray:none");
+        } else if reveal && (f64::from(stroke.dashoffset()) - length).abs() < f64::EPSILON {
+            style.push_str("stroke-opacity:0");
+        } else {
+            let factor = path_length(path.data()) / length;
+            style.push_str("stroke-dasharray:");
+            for dash in dashes {
+                let _ = write!(style, "{} ", f64::from(*dash) * factor);
+            }
+            let _ = write!(
+                style,
+                ";stroke-dashoffset:{}",
+                f64::from(stroke.dashoffset()) * factor
+            );
+        }
+        let range = node.attribute_node("style").unwrap_or(*attribute).range();
+        edits.push((range, format!("style=\"{}\"", escape_attribute(&style))));
+    }
+    if edits.is_empty() {
+        return Ok(measured);
+    }
+    edits.sort_unstable_by_key(|(range, _)| range.start);
+    usvg::Tree::from_str(&replace_attributes(document.input_text(), &edits), options)
+}
+
+fn replace_attributes(svg: &str, edits: &[(std::ops::Range<usize>, String)]) -> String {
+    let mut output = String::with_capacity(svg.len());
     let mut copied = 0;
     for (range, value) in edits {
-        cleaned.push_str(&svg[copied..range.start]);
-        cleaned.push_str(&value);
+        output.push_str(&svg[copied..range.start]);
+        output.push_str(value);
         copied = range.end;
     }
-    cleaned.push_str(&svg[copied..]);
-    usvg::Tree::from_str(&cleaned, options)
+    output.push_str(&svg[copied..]);
+    output
+}
+
+fn path_length(path: &tiny_skia::Path) -> f64 {
+    use kurbo::{ParamCurveArclen as _, PathEl};
+    use tiny_skia::PathSegment;
+    let point = |point: tiny_skia::Point| kurbo::Point::new(f64::from(point.x), f64::from(point.y));
+    let elements = path.segments().map(|segment| match segment {
+        PathSegment::MoveTo(end) => PathEl::MoveTo(point(end)),
+        PathSegment::LineTo(end) => PathEl::LineTo(point(end)),
+        PathSegment::QuadTo(control, end) => PathEl::QuadTo(point(control), point(end)),
+        PathSegment::CubicTo(first, second, end) => {
+            PathEl::CurveTo(point(first), point(second), point(end))
+        }
+        PathSegment::Close => PathEl::ClosePath,
+    });
+    kurbo::segments(elements)
+        .map(|segment| segment.arclen(1e-6))
+        .sum()
 }
 
 const PAGE_VARIABLE: &str = "var(--svgoat-";

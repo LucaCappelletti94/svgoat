@@ -152,7 +152,7 @@ fn prepare_draw(element: &mut Element) {
     });
 }
 
-/// One CSS animation of a track: properties in the same group share an `@keyframes`.
+/// One CSS animation shared by a track's properties in the same group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Group {
     Transform,
