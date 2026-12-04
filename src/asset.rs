@@ -45,6 +45,8 @@ pub struct AssetInfo {
     pub anchors: BTreeMap<String, Point>,
     /// `slot:NAME` colour slots a scene binds to theme roles.
     pub slots: Vec<String>,
+    /// Whether `data-closure="plug"` on the root marks a closure that seats and lifts without a turn.
+    pub plug: bool,
 }
 
 impl AssetInfo {
@@ -112,6 +114,9 @@ pub enum AssetError {
     /// The default state names no state group.
     #[error("default state `{0}` has no state group")]
     UnknownDefaultState(String),
+    /// `data-closure` names no closure kind.
+    #[error("closure kind `{0}` is not `plug`")]
+    UnknownClosure(String),
     /// A `stump-NAME` group without a `part-NAME` group it stands in for.
     #[error("stump `{0}` has no part `{0}`")]
     StumpWithoutPart(String),
@@ -171,7 +176,8 @@ pub enum OffenceKind {
 ///
 /// Conventions: `id="part-NAME"` groups are parts, `id="state-NAME"` groups are states,
 /// elements with `id="anchor-NAME"` mark points and are removed, `data-default-state` on the root
-/// picks the default state, and colours use `role:NAME`, `role:NAME/PCT` or `slot:NAME` tokens.
+/// picks the default state, `data-closure="plug"` on the root marks a closure seated without a turn,
+/// and colours use `role:NAME`, `role:NAME/PCT` or `slot:NAME` tokens.
 /// Loading refuses content outside an element and attribute allow-list (scripts, event handlers,
 /// `<style>`, `<foreignObject>`, links, raster images, SMIL animation) and references that do not
 /// name an element of the same asset, so a drawing from an untrusted author is safe to inline.
@@ -222,6 +228,7 @@ impl SvgAsset {
             })
             .ok_or(AssetError::MissingViewBox)?;
         let default_state = root.remove("data-default-state");
+        let plug = is_plug(&mut root)?;
         for key in [
             "viewBox",
             "width",
@@ -301,6 +308,7 @@ impl SvgAsset {
                 default_state,
                 anchors,
                 slots: slots.into_iter().collect(),
+                plug,
             },
             root,
         })
@@ -314,6 +322,15 @@ impl Asset for SvgAsset {
 
     fn render(&self) -> Element {
         self.root.clone()
+    }
+}
+
+/// Removes the root's `data-closure`, true when it marks a plug.
+fn is_plug(root: &mut Element) -> Result<bool, AssetError> {
+    match root.remove("data-closure") {
+        None => Ok(false),
+        Some(kind) if kind == "plug" => Ok(true),
+        Some(kind) => Err(AssetError::UnknownClosure(kind)),
     }
 }
 

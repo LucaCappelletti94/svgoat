@@ -114,6 +114,17 @@ pub struct Requirements {
     pub targets: Vec<TargetReq>,
     /// Whether the last entry repeats for any number of further targets.
     pub variadic: bool,
+    /// How many trailing entries a step may leave out.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub optional: usize,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes skipped fields by reference"
+)]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl Requirements {
@@ -123,6 +134,7 @@ impl Requirements {
         Self {
             targets,
             variadic: false,
+            optional: 0,
         }
     }
 
@@ -132,7 +144,21 @@ impl Requirements {
         Self {
             targets,
             variadic: true,
+            optional: 0,
         }
+    }
+
+    /// Lets a step leave out the last `count` targets.
+    #[must_use]
+    pub fn optional(mut self, count: usize) -> Self {
+        self.optional = count;
+        self
+    }
+
+    /// Number of targets a step must pass.
+    #[must_use]
+    pub fn required(&self) -> usize {
+        self.targets.len().saturating_sub(self.optional)
     }
 
     /// Requirement for target `index`, `None` when the step passes too many targets.

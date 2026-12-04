@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use svgoat::scene::StandardScene;
 use svgoat::theme::{Role, ThemeSpec};
-use svgoat::{BuildError, Params, Rect, Registry, Scene, SceneBuilder, SvgAsset, Theme};
+use svgoat::{
+    BuildError, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder, SvgAsset, Theme,
+};
 
 const SUBJECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
 <rect x="3" y="10" width="34" height="48" fill="none" stroke="role:ink"/>
@@ -283,35 +285,6 @@ fn snap_flashes_and_sends_thumbnail() {
 }
 
 #[test]
-fn cap_on_selects_capped() {
-    let scene = scenario("cap-on", Params::new());
-    assert_eq!(
-        scene.exit_state().instances["subject"].state.as_deref(),
-        Some("capped")
-    );
-    assert!(
-        scene.timeline().tracks["subject--part-cap"]
-            .pose_at(4.0)
-            .is_identity_transform()
-    );
-}
-
-#[test]
-fn cap_off_selects_open_and_lifts_cap() {
-    let scene = scenario("cap-off", Params::new());
-    assert_eq!(
-        scene.exit_state().instances["subject"].state.as_deref(),
-        Some("open")
-    );
-    assert!(
-        scene.timeline().tracks["subject--part-cap"]
-            .pose_at(4.0)
-            .translate_y
-            < 0.0
-    );
-}
-
-#[test]
 fn required_parts_fail_before_applying() {
     let (registry, theme) = setup();
     for motion in ["settle", "spin", "fill", "drain", "shake"] {
@@ -342,7 +315,7 @@ fn required_parts_fail_before_applying() {
 fn fixed_part_requirements_reject_empty_assets() {
     let (mut registry, theme) = setup();
     registry.register_asset("empty", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="role:ink"/></svg>"#).unwrap());
-    for motion in ["separate", "fragment", "wither", "cap-on", "cap-off"] {
+    for motion in ["separate", "fragment", "wither"] {
         let result = SceneBuilder::new(
             "missing",
             Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -799,29 +772,6 @@ fn scan_draws_its_check_without_bundled_indicator_assets() {
     );
 }
 
-#[test]
-fn cap_without_named_states_still_lifts_and_closes() {
-    let source = SUBJECT
-        .replace("state-capped", "state-sealed")
-        .replace("state-open", "state-empty")
-        .replace(
-            "data-default-state=\"open\"",
-            "data-default-state=\"empty\"",
-        );
-    for (motion, initial, final_height) in [("cap-on", -7.5, 0.0), ("cap-off", 0.0, -7.5)] {
-        let built = variant(motion, Params::new(), &source, &["subject"]).unwrap();
-        let track = &built.output.timeline().tracks["subject--part-cap"];
-        near(track.pose_at(0.5).translate_y, initial);
-        near(track.pose_at(3.5).translate_y, final_height);
-        assert_eq!(
-            built.output.exit_state().instances["subject"]
-                .state
-                .as_deref(),
-            Some("empty")
-        );
-    }
-}
-
 const PACKET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
 <rect x="0" y="20" width="40" height="20" fill="role:paper" stroke="role:ink"/>
 <g id="part-flap"><path d="M0 20L20 0L40 20Z" fill="role:paper" stroke="role:ink"/></g>
@@ -1060,4 +1010,113 @@ fn back_easings_pull_back_or_overshoot() {
         low < -0.05 && high > 1.05,
         "back-in-out does both: {low}..{high}"
     );
+}
+
+fn closure(
+    container: &str,
+    closure: &str,
+    steps: &[(&str, f64, f64)],
+) -> svgoat::diagnostic::Built<StandardScene> {
+    let (registry, theme) = setup();
+    let mut builder = SceneBuilder::new(
+        "closure",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .instance("container", container, [120.0, 230.0])
+    .instance_spec(InstanceSpec::new("closure", closure, [0.0, 0.0]).attach("container", "mouth"));
+    for &(motion, start, end) in steps {
+        builder = builder.step(motion, &["closure"], start, end, Params::new());
+    }
+    let built = builder.build().unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    built
+}
+
+fn closure_height(built: &svgoat::diagnostic::Built<StandardScene>, time: f64) -> (f64, f64) {
+    let entry = built.output.entry_state().instances["closure"].y;
+    let pose = built.output.timeline().tracks["closure"].pose_at(time);
+    (
+        built.output.exit_state().instances["closure"].y - entry,
+        pose.translate_y,
+    )
+}
+
+#[test]
+fn cap_off_turns_a_screw_cap_and_lifts_it_off_the_mouth() {
+    let built = closure("tube", "screw-cap", &[("cap-off", 0.5, 3.5)]);
+    let track = &built.output.timeline().tracks["closure"];
+    assert!(track.pose_at(1.25).rotate.abs() > 5.0);
+    near(track.pose_at(0.5).translate_y, 0.0);
+    near(track.pose_at(4.0).rotate, 0.0);
+    let (risen, _) = closure_height(&built, 4.0);
+    near(risen, -21.0);
+}
+
+#[test]
+fn cap_on_lowers_a_seated_cap_from_above_and_reseats_a_lifted_one() {
+    let lowered = closure("tube", "screw-cap", &[("cap-on", 0.5, 3.5)]);
+    let (moved, before) = closure_height(&lowered, 0.0);
+    near(before, -21.0);
+    near(moved, 21.0);
+    let reseated = closure(
+        "tube",
+        "screw-cap",
+        &[("cap-off", 0.5, 1.5), ("cap-on", 2.0, 3.5)],
+    );
+    let (moved, between) = closure_height(&reseated, 1.75);
+    near(between, -21.0);
+    near(moved, 0.0);
+}
+
+#[test]
+fn plug_lid_seats_and_lifts_without_a_turn() {
+    for (motion, start, end) in [("cap-off", 0.0, -33.0), ("cap-on", -33.0, 0.0)] {
+        let built = closure("box", "plug-lid", &[(motion, 0.5, 3.5)]);
+        let track = &built.output.timeline().tracks["closure"];
+        for time in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5] {
+            near(track.pose_at(time).rotate, 0.0);
+        }
+        near(track.pose_at(0.5).translate_y, start);
+        near(track.pose_at(2.0).translate_y, f64::midpoint(start, end));
+        near(track.pose_at(3.5).translate_y, end);
+    }
+}
+
+#[test]
+fn scan_with_a_label_target_codes_the_label_riding_the_subject() {
+    let (_, theme) = setup();
+    let mut standard = Registry::standard();
+    standard.register_asset("tube", SvgAsset::parse(SUBJECT).unwrap());
+    let scene = |targets: &[&str]| {
+        SceneBuilder::new(
+            "scan",
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            Duration::from_secs(4),
+            &standard,
+            &theme,
+        )
+        .instance("subject", "tube", [120.0, 230.0])
+        .instance_spec(
+            InstanceSpec::new("label", "qr-label", [0.0, 0.0])
+                .attach("subject", "label")
+                .state("blank"),
+        )
+        .step("scan", targets, 0.5, 3.5, Params::new())
+        .build()
+    };
+    let built = scene(&["subject", "label"]).unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    let exit = built.output.exit_state();
+    assert_eq!(exit.instances["label"].state.as_deref(), Some("coded"));
+    assert_eq!(exit.instances["subject"].state.as_deref(), Some("open"));
+    let tracks = &built.output.timeline().tracks;
+    assert!(tracks.contains_key("label--ov0"));
+    assert!(!tracks.keys().any(|name| name.starts_with("subject--ov")));
+    assert!(matches!(
+        scene(&["subject", "label", "subject"]),
+        Err(BuildError::TargetCount { got: 3, expected, .. }) if expected == "1 to 2"
+    ));
 }

@@ -1486,17 +1486,15 @@ impl<'a> Compositor<'a> {
             })?);
         }
         let requirements = animation.requirements(&step.params);
-        let expected = requirements.targets.len();
-        let count_ok = if requirements.variadic {
-            indices.len() >= expected
-        } else {
-            indices.len() == expected
-        };
+        let (least, most) = (requirements.required(), requirements.targets.len());
+        let count_ok = indices.len() >= least && (requirements.variadic || indices.len() <= most);
         if !count_ok {
             let expected = if requirements.variadic {
-                format!("at least {expected}")
+                format!("at least {least}")
+            } else if least < most {
+                format!("{least} to {most}")
             } else {
-                expected.to_string()
+                most.to_string()
             };
             return Err(BuildError::TargetCount {
                 scene: scene(),

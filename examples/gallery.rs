@@ -30,6 +30,8 @@ const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
 /// Asset shown by an animation's demonstration where the first compatible asset reads poorly.
 const DEMO_ASSETS: &[(&str, &str)] = &[
+    ("cap-off", "screw-cap"),
+    ("cap-on", "screw-cap"),
     ("cold", "tube"),
     ("cross-fade", "tube"),
     ("done", "tube"),
@@ -50,6 +52,16 @@ const DEMO_ASSETS: &[(&str, &str)] = &[
     ("timer", "beaker"),
     ("vacuum", "box"),
 ];
+
+/// Container an animation's demonstration attaches its first target to, at the named anchor.
+const DEMO_HOSTS: &[(&str, &str, &str)] =
+    &[("cap-off", "tube", "mouth"), ("cap-on", "tube", "mouth")];
+
+/// Scale fitting `asset` in a demonstration slot.
+fn demo_scale(asset: &dyn svgoat::Asset) -> f64 {
+    let bounds = asset.info().view_box;
+    (110.0 / bounds.width).min(160.0 / bounds.height).min(2.0)
+}
 
 fn demo(
     name: &str,
@@ -82,8 +94,9 @@ fn demo(
         theme,
     );
     let mut targets = Vec::new();
-    let count = f64::from(u32::try_from(requirements.targets.len()).unwrap_or(u32::MAX));
-    for (index, requirement) in requirements.targets.iter().enumerate() {
+    let target_count = requirements.required();
+    let count = f64::from(u32::try_from(target_count).unwrap_or(u32::MAX));
+    for (index, requirement) in requirements.targets.iter().take(target_count).enumerate() {
         let required = |name: &str| {
             specifications.iter().any(|parameter| {
                 parameter.kind == ParamKind::Text
@@ -121,10 +134,19 @@ fn demo(
         let identifier = format!("target-{index}");
         let horizontal =
             400.0 * (f64::from(u32::try_from(index).unwrap_or(u32::MAX)) + 1.0) / (count + 1.0);
-        let bounds = asset.info().view_box;
-        let scale = (110.0 / bounds.width).min(160.0 / bounds.height).min(2.0);
-        let mut instance =
-            InstanceSpec::new(&identifier, asset_name, [horizontal, 235.0]).scale(scale);
+        let host = DEMO_HOSTS
+            .iter()
+            .find(|(animation, _, _)| index == 0 && *animation == name);
+        let mut instance = if let Some((_, host, anchor)) = host
+            && let Some(host_asset) = registry.asset(host)
+        {
+            builder = builder.instance_spec(
+                InstanceSpec::new("host", *host, [horizontal, 235.0]).scale(demo_scale(host_asset)),
+            );
+            InstanceSpec::new(&identifier, asset_name, [0.0, 0.0]).attach("host", *anchor)
+        } else {
+            InstanceSpec::new(&identifier, asset_name, [horizontal, 235.0]).scale(demo_scale(asset))
+        };
         for slot in &asset.info().slots {
             instance = instance.slot(slot, "fluid");
         }

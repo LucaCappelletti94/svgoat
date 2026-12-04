@@ -78,7 +78,14 @@ impl Animation for Motion {
             }
             Self::Separate => TargetReq::new("container").part("liquid"),
             Self::Fragment | Self::Wither => TargetReq::new("subject").part("solid"),
-            Self::CapOn | Self::CapOff => TargetReq::new("subject").part("cap"),
+            Self::CapOn | Self::CapOff => TargetReq::new("closure"),
+            Self::Scan => {
+                return Requirements::exactly(vec![
+                    TargetReq::new("subject"),
+                    TargetReq::new("label"),
+                ])
+                .optional(1);
+            }
             Self::Shake if !selected_part(params, "").is_empty() => {
                 TargetReq::new("subject").part(selected_part(params, ""))
             }
@@ -635,13 +642,16 @@ fn pulse(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     Ok(())
 }
 
+/// Sweeps a beam over the label, the second target when given and the subject's `label` anchor
+/// otherwise, then ticks it and switches the scanned target to `coded`.
 fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-    let target = context.target(0)?;
+    let index = context.targets().len().min(2) - 1;
+    let target = context.target(index)?;
     let bounds = target.asset.info().view_box;
-    let center = if let Some(anchor) = target.asset.info().anchors.get("label") {
-        *anchor
-    } else if target.asset_name == "qr-label" {
+    let center = if index == 1 || target.asset_name == "qr-label" {
         bounds.center()
+    } else if let Some(anchor) = target.asset.info().anchors.get("label") {
+        *anchor
     } else {
         context.warn("target has no label anchor");
         return Ok(());
@@ -655,7 +665,7 @@ fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
             .with("y2", (center.y - radius).to_string()),
         2.0,
     );
-    let path = context.overlay(Overlay::drawing(beam).on(0));
+    let path = context.overlay(Overlay::drawing(beam).on(index));
     let TargetPath::Overlay(beam) = path else {
         unreachable!()
     };
@@ -669,7 +679,7 @@ fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let check = if let Some(asset) = context.registry().asset("check-mark") {
         Overlay::asset("check-mark", center)
             .scaled(radius * 1.5 / asset.info().view_box.width)
-            .on(0)
+            .on(index)
     } else {
         Overlay::drawing(stroke(
             Element::new("path").with(
@@ -686,12 +696,12 @@ fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
             ),
             2.0,
         ))
-        .on(0)
+        .on(index)
     };
     let path = context.overlay(check);
     window(context, path, 0.65, 1.0);
     if target.asset.info().has_state("coded") {
-        context.set_state(0, context.at(0.7), "coded", context.length() * 0.2)?;
+        context.set_state(index, context.at(0.7), "coded", context.length() * 0.2)?;
     }
     Ok(())
 }
@@ -775,44 +785,54 @@ fn snap(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     Ok(())
 }
 
+/// Seats closure target 0 on its parent's mouth or lifts it off, turning it unless its asset is a
+/// plug. A closure already on its seat when `closing` starts lifted above it.
 fn cap(context: &mut AnimationContext<'_>, closing: bool) -> Result<(), AnimError> {
-    let height = part_bounds(context, "cap")?.height.max(4.0) * 1.5;
-    keys(
-        context,
-        TargetPath::Part(0, "cap".into()),
-        Prop::Rotate,
-        &[
-            (0.0, 0.0),
-            (0.25, 12.0),
-            (0.4, -10.0),
-            (0.55, 10.0),
-            (0.7, -8.0),
-            (1.0, 0.0),
-        ],
-    );
-    let vertical = if closing {
-        [(0.0, -height), (0.3, 0.0), (1.0, 0.0)]
+    let info = context.target(0)?.asset.info();
+    let lift = info.view_box.height * 1.5;
+    let before = context.pose_before(&TargetPath::Root(0), context.start());
+    let (from, to) = if !closing {
+        (Point::default(), Point::new(0.0, -lift))
+    } else if before.translate_x.hypot(before.translate_y) < 1e-6 {
+        (Point::new(0.0, -lift), Point::default())
     } else {
-        [(0.0, 0.0), (0.7, 0.0), (1.0, -height)]
+        (
+            Point::default(),
+            Point::new(-before.translate_x, -before.translate_y),
+        )
     };
-    keys(
-        context,
-        TargetPath::Part(0, "cap".into()),
-        Prop::TranslateY,
-        &vertical,
-    );
-    let state = if closing { "capped" } else { "open" };
-    if context.target(0)?.asset.info().has_state(state) {
-        context.set_state(
-            0,
-            if closing {
-                context.start()
-            } else {
-                context.end()
-            },
-            state,
-            0.0,
-        )?;
+    let (moving, still) = match (info.plug, closing) {
+        (true, _) => (0.0, 1.0),
+        (false, true) => (0.0, 0.3),
+        (false, false) => (0.7, 1.0),
+    };
+    for (prop, from, to) in [
+        (Prop::TranslateX, from.x, to.x),
+        (Prop::TranslateY, from.y, to.y),
+    ] {
+        if (to - from).abs() > 1e-9 {
+            keys(
+                context,
+                TargetPath::Root(0),
+                prop,
+                &[(moving, from), (still, to)],
+            );
+        }
+    }
+    if !info.plug {
+        keys(
+            context,
+            TargetPath::Root(0),
+            Prop::Rotate,
+            &[
+                (0.0, 0.0),
+                (0.25, 12.0),
+                (0.4, -10.0),
+                (0.55, 10.0),
+                (0.7, -8.0),
+                (1.0, 0.0),
+            ],
+        );
     }
     Ok(())
 }

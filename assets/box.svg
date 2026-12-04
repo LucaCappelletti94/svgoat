@@ -1,13 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" data-default-state="closed" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M2 34L22 20H139L158 34V87H2Z" fill="role:ink/15"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 18 160 72" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 34L22 20H139L158 34V87H2Z" fill="role:ink/40"/>
   <path d="M2 34H158V87H2Z"/>
   <rect x="66" y="50" width="28" height="25" rx="2"/>
-  <g id="part-lid">
-    <g id="state-closed"><path d="M1 29H159V40H1Z" fill="role:ink/20"/></g>
-    <g id="state-open"><path d="M22 20L30 2H133L139 20Z"/><path d="M3 34L22 20H139L157 34Z" fill="role:ink/40"/></g>
-  </g>
   <circle id="anchor-origin" cx="80" cy="88" r="1"/>
+  <circle id="anchor-mouth" cx="80" cy="34" r="1"/>
   <circle id="anchor-inside" cx="80" cy="29" r="1"/>
   <circle id="anchor-label" cx="80" cy="62" r="1"/>
-  <circle id="anchor-pivot-lid" cx="80" cy="20" r="1"/>
 </svg>
