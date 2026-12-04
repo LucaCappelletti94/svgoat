@@ -1,0 +1,16 @@
+//! Generic assets and animations every registry starts with.
+
+pub mod assets;
+pub mod indicators;
+pub mod motions;
+pub mod process;
+
+use crate::registry::Registry;
+
+/// Registers the standard library.
+pub fn register(registry: &mut Registry) {
+    assets::register(registry);
+    motions::register(registry);
+    process::register(registry);
+    indicators::register(registry);
+}
