@@ -1,9 +1,6 @@
 //! In-memory raster frames and image comparisons.
 
-use std::{
-    borrow::Cow,
-    sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use resvg::{tiny_skia, usvg};
 
@@ -72,7 +69,7 @@ impl Renderer {
     /// # Errors
     /// Returns an error for invalid SVG or unallocatable dimensions.
     pub fn rasterise(&self, svg: &Svg, width: u32) -> Result<tiny_skia::Pixmap, RenderError> {
-        let tree = usvg::Tree::from_str(&without_page_variables(svg.as_str()), &self.options)?;
+        let tree = without_page_variables(svg.as_str(), &self.options)?;
         let size = tree
             .size()
             .to_int_size()
@@ -169,14 +166,19 @@ impl Renderer {
     }
 }
 
-/// The SVG without `style` declarations naming a page variable, which the rasteriser has no page to resolve.
+/// The parsed SVG without `style` declarations naming a page variable, which the rasteriser has no
+/// page to resolve.
 ///
 /// usvg prefers a style declaration to the attribute and paints an unknown fill black, so the
 /// literal paint is only reached once the themed declaration is gone.
-fn without_page_variables(svg: &str) -> Cow<'_, str> {
-    let Ok(document) = roxmltree::Document::parse(svg) else {
-        return Cow::Borrowed(svg);
-    };
+fn without_page_variables(svg: &str, options: &usvg::Options) -> Result<usvg::Tree, usvg::Error> {
+    let document = roxmltree::Document::parse_with_options(
+        svg,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..roxmltree::ParsingOptions::default()
+        },
+    )?;
     let mut edits = Vec::new();
     for node in document.descendants() {
         for attribute in node.attributes() {
@@ -192,7 +194,7 @@ fn without_page_variables(svg: &str) -> Cow<'_, str> {
         }
     }
     if edits.is_empty() {
-        return Cow::Borrowed(svg);
+        return usvg::Tree::from_xmltree(&document, options);
     }
     let mut cleaned = String::with_capacity(svg.len());
     let mut copied = 0;
@@ -202,7 +204,7 @@ fn without_page_variables(svg: &str) -> Cow<'_, str> {
         copied = range.end;
     }
     cleaned.push_str(&svg[copied..]);
-    Cow::Owned(cleaned)
+    usvg::Tree::from_str(&cleaned, options)
 }
 
 const PAGE_VARIABLE: &str = "var(--svgoat-";

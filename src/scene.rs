@@ -552,13 +552,10 @@ fn themed_style(
     slot: &dyn Fn(&str) -> String,
 ) -> Result<String, PaintError> {
     let mut rebuilt = Vec::new();
-    for declaration in style
+    for (property, raw) in style
         .split(';')
-        .filter(|declaration| !declaration.trim().is_empty())
+        .filter_map(|declaration| declaration.split_once(':'))
     {
-        let Some((property, raw)) = declaration.split_once(':') else {
-            continue;
-        };
         let property = property.trim();
         if !paint_attributes().contains(&property) {
             rebuilt.push(format!("{property}:{}", raw.trim()));

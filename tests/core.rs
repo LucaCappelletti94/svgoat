@@ -938,7 +938,7 @@ fn patterned_fills_include_only_referenced_definitions() {
     let mut registry = Registry::empty();
     registry.register_asset(
         "box",
-        asset("<rect width=\"20\" height=\"20\" fill=\"role:ink\" stroke=\"role:paper\"/>"),
+        asset("<rect width=\"20\" height=\"20\" fill=\"role:ink\" stroke=\"role:paper\"/><circle r=\"4\" style=\"fill:role:ink\"/>"),
     );
     let built = scene(&registry, &palette)
         .instance("item", "box", [30.0, 30.0])
@@ -947,7 +947,12 @@ fn patterned_fills_include_only_referenced_definitions() {
     let root = compile::frame_element(built.output.timeline(), 0.0, &unprefixed());
     assert!(root.find("svgoat-pattern-ink").is_some());
     assert!(root.find("svgoat-pattern-paper").is_none());
-    assert!(root.to_string().contains("stroke=\"#FFFFFF\""));
+    let drawn = root.to_string();
+    assert!(drawn.contains("stroke=\"#FFFFFF\""));
+    assert!(
+        drawn.contains("style=\"fill:url(#svgoat-pattern-ink)\""),
+        "a pattern paint has no page variable: {drawn}"
+    );
 }
 
 #[test]
