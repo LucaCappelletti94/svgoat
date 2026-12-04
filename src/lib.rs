@@ -5,10 +5,14 @@ pub mod asset;
 pub mod color;
 pub mod compile;
 pub mod diagnostic;
+pub mod gallery;
 pub mod geom;
 pub mod manifest;
 pub mod params;
+pub mod playlist;
 pub mod registry;
+#[cfg(feature = "render")]
+pub mod render;
 pub mod scene;
 pub mod sequence;
 pub mod state;
