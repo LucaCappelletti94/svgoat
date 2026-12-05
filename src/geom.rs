@@ -230,6 +230,82 @@ impl Affine {
     }
 }
 
+/// Replaces `points` with the vertices of their convex hull in turning order.
+pub(crate) fn convex_hull(points: &mut Vec<Point>) {
+    points.sort_unstable_by(|first, second| {
+        first
+            .x
+            .total_cmp(&second.x)
+            .then(first.y.total_cmp(&second.y))
+    });
+    points.dedup();
+    if points.len() <= 2 {
+        return;
+    }
+    let mut hull: Vec<Point> = Vec::with_capacity(points.len() + 1);
+    let mut minimum = 2;
+    for (index, point) in points.iter().chain(points.iter().rev().skip(1)).enumerate() {
+        if index == points.len() {
+            minimum = hull.len() + 1;
+        }
+        while hull.len() >= minimum {
+            let first = hull[hull.len() - 2];
+            let second = hull[hull.len() - 1];
+            if (second.x - first.x) * (point.y - first.y)
+                - (second.y - first.y) * (point.x - first.x)
+                > 0.0
+            {
+                break;
+            }
+            hull.pop();
+        }
+        hull.push(*point);
+    }
+    hull.pop();
+    *points = hull;
+}
+
+/// The part of convex polygon `subject` inside convex polygon `window`, either winding.
+///
+/// A window without area is returned whole, since it still holds the overlap.
+pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
+    fn edges(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+        polygon
+            .iter()
+            .copied()
+            .zip(polygon.iter().copied().cycle().skip(1))
+    }
+    let area: f64 = edges(window)
+        .map(|(start, end)| start.x * end.y - end.x * start.y)
+        .sum();
+    if area == 0.0 {
+        return window.to_vec();
+    }
+    let mut region = subject.to_vec();
+    for (start, end) in edges(window) {
+        let side = |point: Point| {
+            area.signum()
+                * ((end.x - start.x) * (point.y - start.y)
+                    - (end.y - start.y) * (point.x - start.x))
+        };
+        let input = std::mem::take(&mut region);
+        for (current, next) in edges(&input) {
+            let (here, there) = (side(current), side(next));
+            if here >= 0.0 {
+                region.push(current);
+            }
+            if (here >= 0.0) != (there >= 0.0) {
+                let fraction = here / (here - there);
+                region.push(Point::new(
+                    current.x + fraction * (next.x - current.x),
+                    current.y + fraction * (next.y - current.y),
+                ));
+            }
+        }
+    }
+    region
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +323,29 @@ mod tests {
         let parsed = Affine::parse("translate(5 5) rotate(90)").unwrap();
         let point = parsed.apply(Point::new(1.0, 0.0));
         assert!((point.x - 5.0).abs() < 1e-9 && (point.y - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn convex_clipping_keeps_the_overlap_for_either_window_winding() {
+        let square = |low: f64, high: f64| {
+            vec![
+                Point::new(low, low),
+                Point::new(high, low),
+                Point::new(high, high),
+                Point::new(low, high),
+            ]
+        };
+        let subject = square(0.0, 10.0);
+        for window in [
+            square(5.0, 20.0),
+            square(5.0, 20.0).into_iter().rev().collect(),
+        ] {
+            let overlap = Rect::from_points(clip_convex(&subject, &window)).unwrap();
+            assert_eq!(overlap, Rect::new(5.0, 5.0, 5.0, 5.0));
+        }
+        assert_eq!(clip_convex(&subject, &square(20.0, 30.0)), []);
+        assert_eq!(clip_convex(&subject, &[]), []);
+        let segment = [Point::new(5.0, 5.0), Point::new(50.0, 5.0)];
+        assert_eq!(clip_convex(&subject, &segment), segment);
     }
 }

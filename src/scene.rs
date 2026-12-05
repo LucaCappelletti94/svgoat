@@ -10,7 +10,7 @@ use crate::animation::{
     Animation, AnimationContext, Overlay, OverlaySource, Placement, Showing, StateChange,
     StepOutput, Target, TargetPath, parse_easing,
 };
-use crate::asset::{Asset, AssetInfo, paint_attributes};
+use crate::asset::{Asset, AssetInfo, PaintedHull, paint_attributes, shape_hull};
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite;
@@ -18,7 +18,7 @@ use crate::diagnostic::{
     BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError,
     Severity,
 };
-use crate::geom::{Affine, Point, Rect, ViewBox};
+use crate::geom::{Affine, Point, Rect, ViewBox, clip_convex, convex_hull};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
@@ -960,6 +960,19 @@ const CLEARANCE: f64 = 8.0;
 /// Element id of the clip path that keeps contained instance `key` inside its container.
 fn clip_id(key: &str) -> String {
     format!("{key}--clip")
+}
+
+/// Corners of the octagon about `centre` circumscribing the circle of `radius`, its sides flat to
+/// both axes so it reaches no further than the circle along either.
+fn octagon(centre: Point, radius: f64) -> impl Iterator<Item = Point> {
+    let reach = radius / std::f64::consts::FRAC_PI_8.cos();
+    (0..8_u8).map(move |corner| {
+        let angle = std::f64::consts::FRAC_PI_8 * f64::from(2 * corner + 1);
+        Point::new(
+            centre.x + reach * angle.cos(),
+            centre.y + reach * angle.sin(),
+        )
+    })
 }
 
 /// Whether an element draws ink before `front` in document order.
@@ -3780,15 +3793,103 @@ impl<'a> Compositor<'a> {
         Ok(())
     }
 
+    /// The `inside` shape of every container instance `index`, or what carries it, is drawn in,
+    /// each in its container's asset units and paired with the instance whose parent frame places
+    /// it.
+    fn windows(&self, mut index: usize) -> Vec<(usize, Vec<Point>)> {
+        let mut windows = Vec::new();
+        while let Some(mount) = &self.instances[index].mount {
+            let info = self.instances[mount.parent].asset.info();
+            if mount.contained
+                && let Some(shape) = &info.inside
+            {
+                windows.push((index, shape_hull(shape, info.view_box)));
+            }
+            index = mount.parent;
+        }
+        windows
+    }
+
+    /// Scene points of `hull` of instance `index` at `time`, in `frame` unless a part carries it,
+    /// with the scene radius its stroke paints about each.
+    fn hull_points<'h>(
+        &self,
+        index: usize,
+        hull: &'h PaintedHull,
+        frame: Frame,
+        time: f64,
+        pose: &dyn Fn(&Slot, f64) -> Pose,
+        static_scale: f64,
+    ) -> (impl Iterator<Item = Point> + 'h, f64) {
+        let frame = hull
+            .part
+            .as_deref()
+            .map_or(frame, |part| self.part_frame(index, part, time, pose));
+        let radius = hull.radius * crate::asset::transform_scale(frame.affine) / static_scale;
+        let points = hull.points.iter().map(move |&point| {
+            let point = hull.stroke_origin.map_or(point, |origin| {
+                Point::new(
+                    origin.x + (point.x - origin.x) / static_scale,
+                    origin.y + (point.y - origin.y) / static_scale,
+                )
+            });
+            frame.affine.apply(point)
+        });
+        (points, radius)
+    }
+
+    /// Convex scene region `hull` of instance `index` paints at `time`, cut by its clips and masks.
+    fn painted_region(
+        &self,
+        index: usize,
+        hull: &PaintedHull,
+        frame: Frame,
+        time: f64,
+        pose: &dyn Fn(&Slot, f64) -> Pose,
+        static_scale: f64,
+    ) -> Vec<Point> {
+        let (points, radius) = self.hull_points(index, hull, frame, time, pose, static_scale);
+        let mut region: Vec<Point> = if radius > 0.0 {
+            let mut widened: Vec<Point> = points.flat_map(|point| octagon(point, radius)).collect();
+            convex_hull(&mut widened);
+            widened
+        } else {
+            points.collect()
+        };
+        for clip in &hull.clips {
+            let mut window: Vec<Point> = clip
+                .iter()
+                .flat_map(|inner| {
+                    self.painted_region(index, inner, frame, time, pose, static_scale)
+                })
+                .collect();
+            convex_hull(&mut window);
+            region = clip_convex(&region, &window);
+        }
+        region
+    }
+
     fn check_bounds(&mut self) {
         let times = self.sample_times();
         let mut found = Vec::new();
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+        let within = |point: Point, radius: f64| {
+            self.view_box.contains_rect(
+                &Rect::new(
+                    point.x - radius,
+                    point.y - radius,
+                    2.0 * radius,
+                    2.0 * radius,
+                ),
+                0.5,
+            )
+        };
         for (index, placed) in self.instances.iter().enumerate() {
             if self.undrawn(index) {
                 continue;
             }
             let static_scale = self.total_scale(index);
+            let windows = self.windows(index);
             let mut ever_visible = false;
             let samples: Vec<(bool, bool)> = times
                 .iter()
@@ -3799,31 +3900,27 @@ impl<'a> Compositor<'a> {
                     if shown && bounds.intersects(&self.view_box) {
                         ever_visible = true;
                     }
-                    let inside = placed.asset.info().painted_hulls.iter().all(|hull| {
-                        let frame = hull
-                            .part
-                            .as_deref()
-                            .map_or(frame, |part| self.part_frame(index, part, time, &pose));
-                        let radius = hull.radius * crate::asset::transform_scale(frame.affine)
-                            / static_scale;
-                        hull.points.iter().all(|&point| {
-                            let point = hull.stroke_origin.map_or(point, |origin| {
-                                Point::new(
-                                    origin.x + (point.x - origin.x) / static_scale,
-                                    origin.y + (point.y - origin.y) / static_scale,
-                                )
-                            });
-                            let point = frame.affine.apply(point);
-                            self.view_box.contains_rect(
-                                &Rect::new(
-                                    point.x - radius,
-                                    point.y - radius,
-                                    2.0 * radius,
-                                    2.0 * radius,
-                                ),
-                                0.5,
-                            )
+                    let windows: Vec<Vec<Point>> = windows
+                        .iter()
+                        .map(|(child, shape)| {
+                            let affine = self.parent_frame(*child, time, &pose).affine;
+                            shape.iter().map(|&point| affine.apply(point)).collect()
                         })
+                        .collect();
+                    let inside = placed.asset.info().painted_hulls.iter().all(|hull| {
+                        if hull.clips.is_empty() && windows.is_empty() {
+                            let (mut points, radius) =
+                                self.hull_points(index, hull, frame, time, &pose, static_scale);
+                            return points.all(|point| within(point, radius));
+                        }
+                        windows
+                            .iter()
+                            .fold(
+                                self.painted_region(index, hull, frame, time, &pose, static_scale),
+                                |region, window| clip_convex(&region, window),
+                            )
+                            .into_iter()
+                            .all(|point| within(point, 0.0))
                     });
                     (inside, shown)
                 })
