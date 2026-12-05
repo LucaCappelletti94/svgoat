@@ -1645,12 +1645,8 @@ impl<'a> Compositor<'a> {
         track.pose_at(time)
     }
 
-    fn run(
-        mut self,
-        spec: SceneSpec,
-        inherited: Option<CameraState>,
-    ) -> Result<Built<StandardScene>, BuildError> {
-        let entry_instances = self.instances.len();
+    /// `spec`'s steps with composites expanded, each with the index of the step it came from.
+    fn expanded_steps(&self, spec: &SceneSpec) -> Result<Vec<(usize, StepSpec)>, BuildError> {
         let mut acts: BTreeMap<_, _> = self
             .instances
             .iter()
@@ -1663,14 +1659,23 @@ impl<'a> Compositor<'a> {
                 acts.entry(name.as_str()).or_insert(None);
             }
         }
-        let steps = composite::expand(
+        composite::expand(
             &self.scene,
             self.duration,
             &spec.steps,
             self.registry,
             &spec.marks,
             &acts,
-        )?;
+        )
+    }
+
+    fn run(
+        mut self,
+        spec: SceneSpec,
+        inherited: Option<CameraState>,
+    ) -> Result<Built<StandardScene>, BuildError> {
+        let entry_instances = self.instances.len();
+        let steps = self.expanded_steps(&spec)?;
         let mut order: Vec<usize> = (0..steps.len()).collect();
         order.sort_by(|&first, &second| {
             let (first, second) = (&steps[first].1, &steps[second].1);
