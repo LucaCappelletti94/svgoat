@@ -886,6 +886,28 @@ fn tween_flips_a_part_across_its_fold_line() {
         svg.contains("rotate(45deg) scale(1,-1) rotate(-45deg)"),
         "the animated flip folds along the same axis: {svg}"
     );
+    let negative_axis = variant(
+        "tween",
+        Params::new()
+            .with("part", "flap")
+            .with("scale", [1.0, -1.0]),
+        &PACKET.replace(r#"cx="20" cy="40""#, r#"cx="20" cy="0""#),
+        &["subject"],
+    )
+    .unwrap()
+    .output;
+    let flap = frame_element(&negative_axis, 3.5, "subject--part-flap");
+    let transform = flap.get("transform").unwrap();
+    assert_eq!(
+        transform,
+        "translate(0 20) rotate(-45) scale(1 -1) rotate(45) translate(0 -20)"
+    );
+    assert!(!transform.contains("--"));
+    let svg = negative_axis
+        .render(&svgoat::RenderCtx::default())
+        .into_string();
+    assert!(svg.contains("rotate(-45deg) scale(1,-1) rotate(45deg)"));
+    assert!(!svg.contains("rotate(--"));
     assert!(matches!(
         SvgAsset::parse(&PACKET.replace(r#"cx="20" cy="40""#, r#"cx="0" cy="20""#)),
         Err(svgoat::asset::AssetError::AxisOnPivot(part)) if part == "flap"

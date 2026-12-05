@@ -70,7 +70,8 @@ fn transform_svg(pose: &Pose, track: &Track) -> Option<String> {
         let scale = format!("scale({} {})", fmt_num(pose.scale_x), fmt_num(pose.scale_y));
         if track.axis.abs() > 1e-6 {
             let axis = fmt_num(track.axis);
-            let _ = write!(out, " rotate({axis}) {scale} rotate(-{axis})");
+            let reverse_axis = fmt_num(-track.axis);
+            let _ = write!(out, " rotate({axis}) {scale} rotate({reverse_axis})");
         } else {
             let _ = write!(out, " {scale}");
         }
@@ -90,7 +91,8 @@ fn transform_css(pose: &Pose, track: &Track) -> String {
     let scale = format!("scale({},{})", fmt_num(pose.scale_x), fmt_num(pose.scale_y));
     let scale = if track.axis.abs() > 1e-6 {
         let axis = fmt_num(track.axis);
-        format!("rotate({axis}deg) {scale} rotate(-{axis}deg)")
+        let reverse_axis = fmt_num(-track.axis);
+        format!("rotate({axis}deg) {scale} rotate({reverse_axis}deg)")
     } else {
         scale
     };
