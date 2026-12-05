@@ -194,6 +194,12 @@ pub struct InstanceSpec {
     /// Parts released in an earlier scene, hidden with their `stump-NAME` groups shown.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub released: BTreeSet<String>,
+    /// Comes into the frame, so it may lie outside the view box until it is first wholly inside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enters: bool,
+    /// Leaves the frame, so it may lie outside the view box after it is last wholly inside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exits: bool,
 }
 
 /// Where an instance is attached.
@@ -231,7 +237,23 @@ impl InstanceSpec {
             role: None,
             part_roles: BTreeMap::new(),
             released: BTreeSet::new(),
+            enters: false,
+            exits: false,
         }
+    }
+
+    /// Lets it lie outside the view box until it is first wholly inside.
+    #[must_use]
+    pub fn enters(mut self) -> Self {
+        self.enters = true;
+        self
+    }
+
+    /// Lets it lie outside the view box after it is last wholly inside.
+    #[must_use]
+    pub fn exits(mut self) -> Self {
+        self.exits = true;
+        self
     }
 
     /// Sets the scale.
@@ -3570,18 +3592,37 @@ impl<'a> Compositor<'a> {
         let mut found = Vec::new();
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
         for (index, placed) in self.instances.iter().enumerate() {
-            let mut outside: Option<(f64, f64)> = None;
             let mut ever_visible = false;
-            for &time in &times {
-                let frame = self.frame(index, time, &pose);
-                let bounds: Rect = frame.affine.apply_rect(&placed.asset.info().view_box);
-                if frame.opacity > 0.01 && bounds.intersects(&self.view_box) {
-                    ever_visible = true;
+            let inside: Vec<bool> = times
+                .iter()
+                .map(|&time| {
+                    let frame = self.frame(index, time, &pose);
+                    let bounds: Rect = frame.affine.apply_rect(&placed.asset.info().view_box);
+                    if frame.opacity > 0.01 && bounds.intersects(&self.view_box) {
+                        ever_visible = true;
+                    }
+                    self.view_box.contains_rect(&bounds, 0.5)
+                })
+                .collect();
+            let checked = match (
+                inside.iter().position(|&whole| whole),
+                inside.iter().rposition(|&whole| whole),
+            ) {
+                (Some(first), Some(last)) => {
+                    (if placed.spec.enters { first } else { 0 })..=(if placed.spec.exits {
+                        last
+                    } else {
+                        inside.len() - 1
+                    })
                 }
-                if !self.view_box.contains_rect(&bounds, 0.5) {
-                    outside = Some(outside.map_or((time, time), |(from, _)| (from, time)));
-                }
-            }
+                _ => 0..=inside.len() - 1,
+            };
+            let outside = checked
+                .filter(|&sample| !inside[sample])
+                .map(|sample| times[sample])
+                .fold(None, |span: Option<(f64, f64)>, time| {
+                    Some(span.map_or((time, time), |(from, _)| (from, time)))
+                });
             found.push((placed.spec.id.clone(), outside, ever_visible));
         }
         for (instance, outside, ever_visible) in found {

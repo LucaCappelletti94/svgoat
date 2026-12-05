@@ -31,6 +31,26 @@ impl Default for Fade {
     }
 }
 
+/// A camera move inserted between two scenes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CameraMove {
+    /// Length.
+    pub duration: Duration,
+    /// Progress curve from one framing to the next.
+    pub easing: Easing,
+}
+
+impl CameraMove {
+    /// A move of `duration` on [`Easing::SMOOTH`].
+    #[must_use]
+    pub const fn new(duration: Duration) -> Self {
+        Self {
+            duration,
+            easing: Easing::SMOOTH,
+        }
+    }
+}
+
 /// What to do when consecutive scenes do not join.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MismatchPolicy {
@@ -55,8 +75,8 @@ pub enum Join {
     Cut,
     /// The states differ and a fade bridges them.
     Fade(Fade),
-    /// The states meet but for the framing, and the camera moves between them for this long.
-    Camera(Duration),
+    /// The states meet but for the framing, and the camera moves between them.
+    Camera(CameraMove),
 }
 
 impl Join {
@@ -71,11 +91,11 @@ impl Join {
 }
 
 /// How the scene of the same index is entered.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Entrance {
     Compared,
     Cut,
-    Camera(Duration),
+    Camera(CameraMove),
 }
 
 /// Builds a [`Sequence`]; the caller decides the order.
@@ -118,12 +138,12 @@ impl SequenceBuilder {
         self
     }
 
-    /// Appends a scene entered by a camera move of `duration` from the framing the previous scene
-    /// ends on, its states compared with the camera left out.
+    /// Appends a scene entered by `camera` moving from the framing the previous scene ends on, its
+    /// states compared with the camera left out.
     #[must_use]
-    pub fn camera(mut self, scene: Arc<dyn Scene>, duration: Duration) -> Self {
+    pub fn camera(mut self, scene: Arc<dyn Scene>, camera: CameraMove) -> Self {
         self.scenes.push(scene);
-        self.entrances.push(Entrance::Camera(duration));
+        self.entrances.push(Entrance::Camera(camera));
         self
     }
 
@@ -173,7 +193,7 @@ impl SequenceBuilder {
         }
         let mut diagnostics = Vec::new();
         let mut joins = Vec::with_capacity(self.scenes.len().saturating_sub(1));
-        for (pair, &entrance) in self.scenes.windows(2).zip(&self.entrances[1..]) {
+        for (pair, entrance) in self.scenes.windows(2).zip(&self.entrances[1..]) {
             let (from, to) = (&pair[0], &pair[1]);
             let (differences, join) = match entrance {
                 Entrance::Cut => {
@@ -184,10 +204,10 @@ impl SequenceBuilder {
                     from.exit_state().diff(to.entry_state(), self.tolerance),
                     Join::Matched,
                 ),
-                Entrance::Camera(duration) => (
+                Entrance::Camera(camera) => (
                     from.exit_state()
                         .content_diff(to.entry_state(), self.tolerance),
-                    Join::Camera(duration),
+                    Join::Camera(camera.clone()),
                 ),
             };
             if differences.is_empty() {
@@ -292,7 +312,7 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
         clock += scene.duration().as_secs_f64();
         match joins.get(index) {
             Some(Join::Fade(fade)) => clock += fade.duration.as_secs_f64(),
-            Some(Join::Camera(duration)) => clock += duration.as_secs_f64(),
+            Some(Join::Camera(camera)) => clock += camera.duration.as_secs_f64(),
             _ => {}
         }
     }
@@ -307,7 +327,7 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
         timeline.prefix_ids(&format!("s{index}-"));
         timeline.shift(start);
         let mut shown_until = end;
-        if let Some(Join::Camera(duration)) = joins.get(index)
+        if let Some(Join::Camera(camera)) = joins.get(index)
             && let Some(track) = timeline
                 .tracks
                 .get_mut(&format!("s{index}-{}", scene.exit_camera_track()))
@@ -322,8 +342,8 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
                 framing(scene.as_ref(), scene.exit_state()),
                 framing(next, next.entry_state()),
             );
-            camera::extend(track, view_box, moved, end, duration.as_secs_f64());
-            shown_until += duration.as_secs_f64();
+            camera::extend(track, view_box, moved, (end, camera));
+            shown_until += camera.duration.as_secs_f64();
         }
         for def in timeline.defs {
             if !defs.iter().any(|existing| existing.id() == def.id()) {

@@ -98,18 +98,18 @@ impl Playlist {
                     exit: scene.exit_state().clone(),
                     cut: matches!(entered, Some((Join::Cut, _))),
                     camera: match entered {
-                        Some((Join::Camera(duration), previous)) => {
+                        Some((Join::Camera(moved), previous)) => {
                             let from = previous
                                 .exit_state()
                                 .camera
                                 .unwrap_or_else(|| camera::whole(previous.view_box()));
-                            let clip = camera::clip(scene, from, duration.as_secs_f64());
+                            let clip = camera::clip(scene, from, moved);
                             let options = RenderCtx {
                                 prefix: format!("{}-move-", scene.id()),
                                 ..options.clone()
                             };
                             Some(CameraClip {
-                                duration: duration.as_secs_f64(),
+                                duration: moved.duration.as_secs_f64(),
                                 svg: compile::animated(&clip, &options).into_string(),
                             })
                         }

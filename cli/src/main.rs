@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
+use svgoat::animation::parse_easing;
 use svgoat::manifest::Manifest;
 use svgoat::playlist::Playlist;
 use svgoat::render::{RenderError, Renderer};
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::{
-    Composite, Diagnostic, Join, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence,
-    SequenceBuilder, Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
+    CameraMove, Composite, Diagnostic, Join, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec,
+    Sequence, SequenceBuilder, Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
 };
 
 /// Position and scale tolerance when deciding whether two states join.
@@ -112,6 +113,8 @@ struct PlaylistEntry {
     cut: bool,
     /// Seconds of the camera move into the scene.
     camera: Option<f64>,
+    /// Curve of the camera move, `quad-in-out` when absent.
+    easing: Option<String>,
 }
 
 impl PlaylistItem {
@@ -133,24 +136,36 @@ impl PlaylistItem {
             | Self::Entry(PlaylistEntry {
                 cut: false,
                 camera: None,
+                easing: None,
                 ..
             }) => Ok(builder.scene(scene)),
             Self::Entry(PlaylistEntry {
                 cut: true,
                 camera: None,
+                easing: None,
                 ..
             }) => Ok(builder.cut(scene)),
             Self::Entry(PlaylistEntry {
                 cut: false,
                 camera: Some(seconds),
+                easing,
                 scene: name,
             }) if seconds.is_finite() && *seconds > 0.0 => {
-                let duration =
-                    Duration::try_from_secs_f64(*seconds).map_err(|_| CliError::Entrance {
+                let mut moved =
+                    CameraMove::new(Duration::try_from_secs_f64(*seconds).map_err(|_| {
+                        CliError::Entrance {
+                            playlist: playlist.to_owned(),
+                            scene: name.clone(),
+                        }
+                    })?);
+                if let Some(text) = easing {
+                    moved.easing = parse_easing(text).ok_or_else(|| CliError::UnknownEasing {
                         playlist: playlist.to_owned(),
                         scene: name.clone(),
+                        easing: text.clone(),
                     })?;
-                Ok(builder.camera(scene, duration))
+                }
+                Ok(builder.camera(scene, moved))
             }
             Self::Entry(entry) => Err(CliError::Entrance {
                 playlist: playlist.to_owned(),
@@ -182,9 +197,15 @@ enum CliError {
     #[error("playlist `{playlist}` names unknown scene `{scene}`")]
     UnknownScene { playlist: String, scene: String },
     #[error(
-        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds, not both"
+        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds with an optional easing"
     )]
     Entrance { playlist: String, scene: String },
+    #[error("playlist `{playlist}`: scene `{scene}` names unknown easing `{easing}`")]
+    UnknownEasing {
+        playlist: String,
+        scene: String,
+        easing: String,
+    },
     #[error("no scene `{0}`")]
     NoScene(String),
     #[error("scene `{scene}` continues unknown scene `{continues}`")]

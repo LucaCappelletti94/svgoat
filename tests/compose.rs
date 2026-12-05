@@ -210,6 +210,70 @@ fn warnings_for_bounds_conflicts_slots_and_placeholders() {
     );
 }
 
+/// Whether a 3 second scene warns `OutOfBounds` for `jar` placed at `path[0]` and moved through
+/// the rest of `path`, one second per leg from 1 s.
+fn out_of_bounds(path: &[[f64; 2]], declare: fn(InstanceSpec) -> InstanceSpec) -> bool {
+    let (registry, theme) = (registry(), theme());
+    let mut scene = SceneBuilder::new("bounds", VIEW, Duration::from_secs(3), &registry, &theme)
+        .instance_spec(declare(jar(path[0])));
+    for (leg, to) in path[1..].iter().enumerate() {
+        let start = 1.0 + f64::from(u32::try_from(leg).unwrap());
+        scene = scene.step(
+            "move",
+            &["jar"],
+            start,
+            start + 1.0,
+            Params::new().with("to", *to),
+        );
+    }
+    scene
+        .build()
+        .unwrap()
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+}
+
+const PARKED: [f64; 2] = [560.0, -100.0];
+const CENTRE: [f64; 2] = [200.0, 150.0];
+const EDGE: [f64; 2] = [395.0, 150.0];
+
+#[test]
+fn declared_entrances_and_exits_may_cross_the_frame_edge() {
+    let undeclared = |spec| spec;
+    let enters = |spec: InstanceSpec| spec.enters();
+    let exits = |spec: InstanceSpec| spec.exits();
+    let both = |spec: InstanceSpec| spec.enters().exits();
+    assert!(out_of_bounds(&[PARKED, CENTRE], undeclared));
+    assert!(!out_of_bounds(&[PARKED, CENTRE], enters));
+    assert!(out_of_bounds(&[PARKED, CENTRE], exits));
+    assert!(out_of_bounds(&[CENTRE, PARKED], undeclared));
+    assert!(!out_of_bounds(&[CENTRE, PARKED], exits));
+    assert!(out_of_bounds(&[CENTRE, PARKED], enters));
+    assert!(out_of_bounds(&[PARKED, CENTRE, PARKED], enters));
+    assert!(!out_of_bounds(&[PARKED, CENTRE, PARKED], both));
+    assert!(out_of_bounds(&[CENTRE, PARKED, CENTRE], both));
+    assert!(out_of_bounds(&[PARKED, EDGE, PARKED], both));
+    assert!(out_of_bounds(&[PARKED], both));
+}
+
+#[test]
+fn entrances_and_exits_read_from_scene_files() {
+    let instance: InstanceSpec = serde_json::from_value(serde_json::json!({
+        "id": "jar", "asset": "jar", "at": [0.0, 0.0], "enters": true, "exits": true
+    }))
+    .unwrap();
+    assert_eq!(
+        instance,
+        InstanceSpec::new("jar", "jar", [0.0, 0.0]).enters().exits()
+    );
+    let plain = serde_json::to_value(InstanceSpec::new("jar", "jar", [0.0, 0.0])).unwrap();
+    assert!(
+        plain.get("enters").is_none() && plain.get("exits").is_none(),
+        "{plain}"
+    );
+}
+
 #[test]
 fn sequences_fade_on_mismatch_or_refuse() {
     let (registry, theme) = (registry(), theme());

@@ -11,10 +11,11 @@ use svgoat::manifest::Manifest;
 use svgoat::playlist::Playlist;
 use svgoat::state::{CameraState, DifferenceKind};
 use svgoat::theme::{Role, ThemeSpec};
+use svgoat::time::Easing;
 use svgoat::timeline::Pose;
 use svgoat::{
-    BuildError, CameraError, Join, ParamValue, Params, Point, Rect, Registry, RenderCtx, Scene,
-    SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
+    BuildError, CameraError, CameraMove, Join, ParamValue, Params, Point, Rect, Registry,
+    RenderCtx, Scene, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
 };
 
 /// A box whose origin is its bottom centre, so its box centre sits 10 units above it.
@@ -419,12 +420,15 @@ fn a_camera_join_moves_the_framing_between_scenes() {
     let (first, second) = pair(&registry, &theme, 2.0);
     let built = SequenceBuilder::new("loop")
         .scene(first.clone())
-        .camera(second.clone(), Duration::from_secs(1))
+        .camera(second.clone(), CameraMove::new(Duration::from_secs(1)))
         .deny_warnings()
         .build()
         .unwrap();
     let sequence = built.output;
-    assert_eq!(sequence.joins(), [Join::Camera(Duration::from_secs(1))]);
+    assert_eq!(
+        sequence.joins(),
+        [Join::Camera(CameraMove::new(Duration::from_secs(1)))]
+    );
     assert_eq!(sequence.offsets(), [0.0, 3.0]);
     let track = &sequence.timeline().tracks[&format!("s0-{CAMERA_ID}")];
     assert!((track.pose_at(2.0).scale_x - 1.0).abs() < 1e-9);
@@ -467,7 +471,7 @@ fn a_camera_join_moves_the_framing_between_scenes() {
         .output;
     let moved = SequenceBuilder::new("loop")
         .scene(first)
-        .camera(Arc::new(elsewhere), Duration::from_secs(1))
+        .camera(Arc::new(elsewhere), CameraMove::new(Duration::from_secs(1)))
         .build()
         .unwrap();
     assert!(matches!(moved.output.joins(), [Join::Fade(_)]));
@@ -535,7 +539,7 @@ fn a_camera_join_clip_holds_the_first_frame_of_the_next_scene() {
         .output;
     let built = SequenceBuilder::new("return")
         .scene(Arc::new(gone))
-        .camera(Arc::new(back), Duration::from_secs(1))
+        .camera(Arc::new(back), CameraMove::new(Duration::from_secs(1)))
         .deny_warnings()
         .build()
         .unwrap();
@@ -613,7 +617,7 @@ fn nested_camera_joins_keep_the_outgoing_scene_visible() {
         .output;
     let outer = SequenceBuilder::new("outer")
         .scene(Arc::new(inner))
-        .camera(second, Duration::from_secs(1))
+        .camera(second, CameraMove::new(Duration::from_secs(1)))
         .build()
         .unwrap()
         .output;
@@ -637,7 +641,7 @@ fn playlist_camera_clips_move_into_nested_sequences() {
         .output;
     let outer = SequenceBuilder::new("outer")
         .scene(first)
-        .camera(Arc::new(inner), Duration::from_secs(1))
+        .camera(Arc::new(inner), CameraMove::new(Duration::from_secs(1)))
         .build()
         .unwrap()
         .output;
@@ -659,4 +663,43 @@ fn stroke_normalisation_preserves_other_units_and_style_properties() {
         assert_eq!(shape.get("stroke-width"), Some(width));
         assert_eq!(shape.get("style"), Some("fill:none;stroke:black"));
     }
+}
+
+#[test]
+fn a_camera_join_moves_on_its_easing() {
+    let (registry, theme) = (registry(), theme());
+    let (first, second) = pair(&registry, &theme, 2.0);
+    let closing = Easing::CubicBezier(0.65, 0.0, 0.35, 1.0);
+    let joined = |easing: &Easing| {
+        SequenceBuilder::new("loop")
+            .scene(first.clone())
+            .camera(
+                second.clone(),
+                CameraMove {
+                    duration: Duration::from_millis(800),
+                    easing: easing.clone(),
+                },
+            )
+            .build()
+            .unwrap()
+            .output
+    };
+    for easing in [&Easing::SMOOTH, &closing] {
+        let sequence = joined(easing);
+        let track = &sequence.timeline().tracks[&format!("s0-{CAMERA_ID}")];
+        let zoom = track.pose_at(2.2).scale_x;
+        let expected = 1.0 + easing.apply(0.25);
+        assert!(
+            (zoom - expected).abs() < 1e-6,
+            "{easing:?} {zoom} {expected}"
+        );
+    }
+    let clip = |easing: &Easing| {
+        Playlist::from_sequence(&joined(easing)).scenes[1]
+            .camera
+            .clone()
+            .unwrap()
+            .svg
+    };
+    assert_ne!(clip(&Easing::SMOOTH), clip(&closing));
 }

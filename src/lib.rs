@@ -44,7 +44,7 @@ pub use scene::{
     Caption, InstanceSpec, PlaceholderSpec, Scene, SceneBuilder, SceneSpec, Seam, StandardScene,
     StepSpec,
 };
-pub use sequence::{Fade, Join, MismatchPolicy, Sequence, SequenceBuilder};
+pub use sequence::{CameraMove, Fade, Join, MismatchPolicy, Sequence, SequenceBuilder};
 pub use state::SceneState;
 pub use theme::{Theme, ThemeSpec};
 pub use time::{Ease, Easing, EasingFn};
