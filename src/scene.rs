@@ -12,7 +12,7 @@ use crate::animation::{
 use crate::asset::{Asset, AssetInfo, paint_attributes};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::diagnostic::{
-    BuildError, Built, Diagnostic, DiagnosticCode, Location, ReleaseError, Severity,
+    BuildError, Built, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError, Severity,
 };
 use crate::geom::{Affine, Point, Rect, ViewBox};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
@@ -148,8 +148,8 @@ pub struct InstanceSpec {
     pub id: String,
     /// Registry name of the asset.
     pub asset: String,
-    /// Scene position of the asset origin, or its offset from the anchor in the parent's asset units
-    /// when attached.
+    /// Scene position of the asset origin, or its offset in the parent's asset units from the anchor
+    /// it is attached at or from the container's `inside` anchor.
     pub at: [f64; 2],
     /// Uniform scale.
     #[serde(default = "one")]
@@ -169,6 +169,10 @@ pub struct InstanceSpec {
     /// Parent instance and anchor it rides on, drawn over the parent and following every motion of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<Attach>,
+    /// Container it is drawn inside, between the container's back and its `front`, clipped by its
+    /// `inside` shape and following every motion of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<String>,
     /// Role its `ink` paints and tints take, the binding where it rides when attached and unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
@@ -211,6 +215,7 @@ impl InstanceSpec {
             parts: BTreeMap::new(),
             pose: PartState::default(),
             attach: None,
+            inside: None,
             role: None,
             part_roles: BTreeMap::new(),
             released: BTreeSet::new(),
@@ -259,6 +264,14 @@ impl InstanceSpec {
             to: to.into(),
             anchor: anchor.into(),
         });
+        self
+    }
+
+    /// Draws it inside instance `container`, its `at` becoming the offset from the container's
+    /// `inside` anchor.
+    #[must_use]
+    pub fn inside(mut self, container: impl Into<String>) -> Self {
+        self.inside = Some(container.into());
         self
     }
 
@@ -725,13 +738,42 @@ struct Placed<'a> {
     mount: Option<Mount>,
 }
 
-/// The instance an attached instance rides.
+/// The instance an attached or contained instance rides.
 struct Mount {
     parent: usize,
     /// Part of the parent drawing the anchor, which carries the instance along.
     part: Option<String>,
     /// The anchor in the parent's asset units.
     anchor: Point,
+    /// Whether it is drawn inside the parent rather than attached over it.
+    contained: bool,
+}
+
+impl Mount {
+    /// Mount at `anchor` of instance `parent`, drawn by `info`, absent when it lacks that anchor.
+    fn on(info: &AssetInfo, parent: usize, anchor: &str, contained: bool) -> Option<Self> {
+        Some(Self {
+            parent,
+            part: info
+                .parts
+                .iter()
+                .find(|part| part.anchors.iter().any(|name| name == anchor))
+                .map(|part| part.name.clone()),
+            anchor: info.anchors.get(anchor).copied()?,
+            contained,
+        })
+    }
+}
+
+/// A `place-into` transfer, checked once every step is applied.
+struct Transfer {
+    step: usize,
+    item: String,
+    container: usize,
+    /// Part of the container carrying its `inside` anchor.
+    part: Option<String>,
+    start: f64,
+    end: f64,
 }
 
 /// Scene frame of an instance's parent units, with the scale, rotation and opacity it carries.
@@ -799,6 +841,8 @@ struct Compositor<'a> {
     layers: Vec<usize>,
     /// Parts released by a step, with their instance and the time their stumps show from.
     released: Vec<(usize, String, f64)>,
+    /// `place-into` transfers, the container of each standing still throughout.
+    transfers: Vec<Transfer>,
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -820,17 +864,174 @@ fn usable_id(id: &str) -> bool {
 /// Step that swaps an attached instance, or a part, for a free instance at the same pose.
 const RELEASE: &str = "release";
 
+/// Step that moves a free instance into a container.
+const PLACE_INTO: &str = "place-into";
+
+/// Default height, in scene units, the lowest point of a placed item clears the mouth by.
+const CLEARANCE: f64 = 8.0;
+
+/// Element id of the clip path that keeps contained instance `key` inside its container.
+fn clip_id(key: &str) -> String {
+    format!("{key}--clip")
+}
+
+/// Whether an element draws ink before `front` in document order.
+fn ink_before_front(element: &Element, front: &str) -> bool {
+    if element.id() == Some(front)
+        || matches!(
+            element.name.as_str(),
+            "defs" | "title" | "desc" | "metadata"
+        )
+    {
+        return false;
+    }
+    if !matches!(element.name.as_str(), "g" | "svg") {
+        return true;
+    }
+    for child in element.elements() {
+        if ink_before_front(child, front) {
+            return true;
+        }
+        if child.find(front).is_some() {
+            break;
+        }
+    }
+    false
+}
+
+/// Inserts content below `front` while preserving drawing coordinates.
+fn insert_content(
+    drawing: &mut Element,
+    front: &str,
+    content: Element,
+    tracks: &BTreeMap<String, Track>,
+    inherited: Affine,
+) -> Result<(), &'static str> {
+    let transform = inherited.then(
+        &drawing
+            .get("transform")
+            .and_then(Affine::parse)
+            .unwrap_or_default(),
+    );
+    let position = drawing
+        .children
+        .iter()
+        .position(|child| matches!(child, Node::Element(child) if child.find(front).is_some()));
+    if let Some(position) = position {
+        let Node::Element(child) = &mut drawing.children[position] else {
+            unreachable!("the front belongs to an element");
+        };
+        let animated = child
+            .id()
+            .and_then(|id| tracks.get(id))
+            .is_some_and(|track| !track.channels.is_empty() || !track.poster.is_empty());
+        if child.id() != Some(front) {
+            if !animated {
+                return insert_content(child, front, content, tracks, transform);
+            }
+            if ink_before_front(child, front) {
+                return Err("an animated ancestor of `front` also draws the container back");
+            }
+        }
+    }
+    let inverse = transform
+        .inverse()
+        .ok_or("the content parent has a singular transform")?;
+    let content = Element::new("g")
+        .with(
+            "transform",
+            format!("matrix({})", inverse.matrix().map(fmt_num).join(" ")),
+        )
+        .child(content);
+    drawing.children.insert(
+        position.unwrap_or(drawing.children.len()),
+        Node::Element(content),
+    );
+    Ok(())
+}
+
+/// `clearance` and `at` of a `place-into` step, [`CLEARANCE`] and the `inside` anchor by default.
+fn place_params(params: &Params) -> Result<(f64, Point), PlaceError> {
+    let clearance = match params.get("clearance") {
+        None => CLEARANCE,
+        Some(ParamValue::Number(clearance)) => *clearance,
+        Some(_) => return Err(PlaceError::Param("clearance")),
+    };
+    let at = match params.get("at") {
+        None => Point::default(),
+        Some(ParamValue::Pair([x, y])) => Point::new(*x, *y),
+        Some(_) => return Err(PlaceError::Param("at")),
+    };
+    Ok((clearance, at))
+}
+
 /// Opacity switching from 1 to 0 at `time`, or from 0 to 1 when `appears`.
 fn swap_channel(time: f64, appears: bool) -> Channel {
-    let (before, after) = if appears { (0.0, 1.0) } else { (1.0, 0.0) };
-    Channel::new(
-        Prop::Opacity,
-        vec![
-            Key::new(0.0, before).eased(Easing::Steps(1)),
-            Key::new(time, before).eased(Easing::Steps(1)),
-            Key::new(time + 1e-3, after),
-        ],
-    )
+    toggle_channel(!appears, &[time])
+}
+
+/// Opacity 1 while shown and 0 while hidden, shown from the start when `shown`, switching in one
+/// frame at each of `switches`.
+fn toggle_channel(mut shown: bool, switches: &[f64]) -> Channel {
+    let value = |shown: bool| if shown { 1.0 } else { 0.0 };
+    let mut keys = vec![Key::new(0.0, value(shown)).eased(Easing::Steps(1))];
+    for &time in switches {
+        keys.push(Key::new(time, value(shown)).eased(Easing::Steps(1)));
+        shown = !shown;
+        keys.push(Key::new(time + 1e-3, value(shown)).eased(Easing::Steps(1)));
+    }
+    let last = keys.len() - 1;
+    keys[last].easing = Easing::Linear;
+    Channel::new(Prop::Opacity, keys)
+}
+
+/// Whether `track` starts turned over, its two scales of opposite signs, and the times it turns
+/// over or back, found between `samples` and the track's key times and refined by bisection.
+fn turnovers(track: &Track, samples: &[f64]) -> (bool, Vec<f64>) {
+    let turned = |time: f64| {
+        let pose = track.pose_at(time);
+        pose.scale_x * pose.scale_y < 0.0
+    };
+    let mut times: Vec<f64> = samples
+        .iter()
+        .copied()
+        .chain(
+            track
+                .channels
+                .iter()
+                .flat_map(|channel| channel.keys.iter().map(|key| key.time)),
+        )
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let mut switches = Vec::new();
+    for pair in times.windows(2) {
+        let (mut before, mut after) = (pair[0], pair[1]);
+        let side = turned(before);
+        if side == turned(after) {
+            continue;
+        }
+        for _ in 0..48 {
+            let middle = f64::midpoint(before, after);
+            if turned(middle) == side {
+                before = middle;
+            } else {
+                after = middle;
+            }
+        }
+        switches.push(after);
+    }
+    (turned(0.0), switches)
+}
+
+/// The element below `element`, or `element` itself, with a child whose id is `id`.
+fn parent_of<'e>(element: &'e mut Element, id: &str) -> Option<&'e mut Element> {
+    if element.elements().any(|child| child.id() == Some(id)) {
+        return Some(element);
+    }
+    element
+        .elements_mut()
+        .find_map(|child| parent_of(child, id))
 }
 
 /// Placement and pose that draw an asset whose units `world` maps to the scene, free of any parent.
@@ -1109,9 +1310,20 @@ impl<'a> Compositor<'a> {
                 scale: instance.scale,
                 origin: asset.info().origin,
             };
-            let mount = match &instance.attach {
-                Some(attach) => {
-                    let mount = Self::mount(spec, registry, attach)?;
+            let parent = match (&instance.attach, &instance.inside) {
+                (Some(_), Some(_)) => {
+                    return Err(BuildError::TwoParents {
+                        scene,
+                        instance: instance.id.clone(),
+                    });
+                }
+                (Some(attach), None) => Some((attach.to.as_str(), attach.anchor.as_str(), false)),
+                (None, Some(container)) => Some((container.as_str(), "inside", true)),
+                (None, None) => None,
+            };
+            let mount = match parent {
+                Some((to, anchor, contained)) => {
+                    let mount = Self::mount(spec, registry, to, anchor, contained)?;
                     placement.at = Point::new(
                         mount.anchor.x + placement.at.x,
                         mount.anchor.y + placement.at.y,
@@ -1158,6 +1370,7 @@ impl<'a> Compositor<'a> {
             missing_placeholders: BTreeSet::new(),
             layers: Vec::new(),
             released: Vec::new(),
+            transfers: Vec::new(),
         })
     }
 
@@ -1189,40 +1402,34 @@ impl<'a> Compositor<'a> {
         Ok(channels)
     }
 
-    /// Parent, carrying part and anchor point of `attach`.
-    fn mount(spec: &SceneSpec, registry: &Registry, attach: &Attach) -> Result<Mount, BuildError> {
+    /// Parent, carrying part and anchor point of an instance attached at `anchor` of instance `to`,
+    /// or drawn inside it when `contained`.
+    fn mount(
+        spec: &SceneSpec,
+        registry: &Registry,
+        to: &str,
+        anchor: &str,
+        contained: bool,
+    ) -> Result<Mount, BuildError> {
         let (parent, parent_asset) = spec
             .instances
             .iter()
             .enumerate()
-            .find(|(_, candidate)| candidate.id == attach.to)
+            .find(|(_, candidate)| candidate.id == to)
             .and_then(|(index, candidate)| Some((index, registry.asset(&candidate.asset)?)))
             .ok_or_else(|| BuildError::UnknownInstance {
                 scene: spec.id.clone(),
                 step: usize::MAX,
-                name: attach.to.clone(),
+                name: to.to_owned(),
             })?;
-        let info = parent_asset.info();
-        let anchor =
-            info.anchors
-                .get(&attach.anchor)
-                .copied()
-                .ok_or_else(|| BuildError::MissingPart {
-                    scene: spec.id.clone(),
-                    animation: "attach".to_owned(),
-                    instance: attach.to.clone(),
-                    kind: "anchor",
-                    name: attach.anchor.clone(),
-                })?;
-        let part = info
-            .parts
-            .iter()
-            .find(|part| part.anchors.contains(&attach.anchor))
-            .map(|part| part.name.clone());
-        Ok(Mount {
-            parent,
-            part,
-            anchor,
+        Mount::on(parent_asset.info(), parent, anchor, contained).ok_or_else(|| {
+            BuildError::MissingPart {
+                scene: spec.id.clone(),
+                animation: if contained { "inside" } else { "attach" }.to_owned(),
+                instance: to.to_owned(),
+                kind: "anchor",
+                name: anchor.to_owned(),
+            }
         })
     }
 
@@ -1285,7 +1492,7 @@ impl<'a> Compositor<'a> {
         if let Some(role) = &placed.spec.role {
             return Some(role);
         }
-        let mount = placed.mount.as_ref()?;
+        let mount = placed.mount.as_ref().filter(|mount| !mount.contained)?;
         match &mount.part {
             Some(part) => self.part_role(mount.parent, part),
             None => self.bound_role(mount.parent),
@@ -1370,6 +1577,7 @@ impl<'a> Compositor<'a> {
         for index in order {
             self.apply_step(index, &spec.steps[index])?;
         }
+        self.check_transfers()?;
         self.add_placeholders(&spec.placeholders)?;
         let (root, tracks) = self.compose(spec.caption.as_ref())?;
         let mut defs = Vec::new();
@@ -1556,6 +1764,9 @@ impl<'a> Compositor<'a> {
         }
         if step.animation == RELEASE {
             return self.release(index, step);
+        }
+        if step.animation == PLACE_INTO {
+            return self.place_into(index, step);
         }
         let animation = self.registry.animation(&step.animation).ok_or_else(|| {
             BuildError::UnknownAnimation {
@@ -2116,8 +2327,9 @@ impl<'a> Compositor<'a> {
             placed
                 .children
                 .extend(behind.into_iter().map(Node::Element));
+            let drawing_index = placed.children.len();
             placed.push(drawing);
-            pieces.push(Some((placed, front)));
+            pieces.push(Some((placed, front, drawing_index)));
             tracks.insert(root_id(&id), Track::new(placement.to_scene(info.pivot)));
             for name in &animated_parts {
                 let track = info.part(name).map_or_else(Track::default, |part| Track {
@@ -2137,11 +2349,12 @@ impl<'a> Compositor<'a> {
             }
             self.add_state_tracks(index, &mut tracks);
         }
-        let free = self.nest(pieces);
+        self.attach_channels(&mut tracks);
+        let free = self.nest(pieces, &tracks)?;
         root.children.extend(free.into_iter().map(Node::Element));
         root.children
             .extend(scene_overlays.into_iter().map(Node::Element));
-        self.attach_channels(&mut tracks);
+        self.add_turnovers(&mut root, &mut tracks);
         if let Some(caption) = caption {
             let mut element = self.caption_element(caption);
             self.finish_drawing(&mut element, "caption", &BTreeMap::new())?;
@@ -2204,8 +2417,13 @@ impl<'a> Compositor<'a> {
     }
 
     /// Puts each attached instance's group into its parent, in front of the parent's drawing or
-    /// inside the carrying part, and ranks instances in drawing order. Returns the free groups.
-    fn nest(&mut self, mut pieces: Vec<Option<(Element, Vec<Element>)>>) -> Vec<Element> {
+    /// inside the carrying part, and each contained one under the container's `front`, and ranks
+    /// instances in drawing order, contents before attachments. Returns the free groups.
+    fn nest(
+        &mut self,
+        mut pieces: Vec<Option<(Element, Vec<Element>, usize)>>,
+        tracks: &BTreeMap<String, Track>,
+    ) -> Result<Vec<Element>, BuildError> {
         let depth = |mut index: usize| {
             let mut depth = 0_usize;
             while let Some(mount) = &self.instances[index].mount {
@@ -2215,10 +2433,19 @@ impl<'a> Compositor<'a> {
             depth
         };
         let mut deepest_first: Vec<usize> = (0..self.instances.len()).collect();
-        deepest_first.sort_by_key(|&index| (std::cmp::Reverse(depth(index)), index));
+        deepest_first.sort_by_key(|&index| {
+            (
+                std::cmp::Reverse(depth(index)),
+                !self.instances[index]
+                    .mount
+                    .as_ref()
+                    .is_some_and(|mount| mount.contained),
+                index,
+            )
+        });
         let mut free = Vec::new();
         for index in deepest_first {
-            let (mut placed, front) = pieces[index]
+            let (mut placed, front, _) = pieces[index]
                 .take()
                 .expect("each instance is composed once");
             placed.children.extend(front.into_iter().map(Node::Element));
@@ -2229,16 +2456,45 @@ impl<'a> Compositor<'a> {
                 free.push((index, element));
                 continue;
             };
-            let (parent, _) = pieces[mount.parent]
+            let parent_key = &self.instances[mount.parent].key;
+            let element = if mount.contained {
+                self.clipped(index, mount.parent, element)
+            } else {
+                element
+            };
+            let (parent, _, drawing_index) = pieces[mount.parent]
                 .as_mut()
                 .expect("a parent is composed after its attachments");
             let holder = match &mount.part {
                 Some(part) => parent
-                    .find_mut(&part_id(&self.instances[mount.parent].key, part))
+                    .find_mut(&part_id(parent_key, part))
                     .expect("a carrying part is wrapped"),
                 None => parent,
             };
-            holder.push(element);
+            if mount.contained {
+                let drawing = if mount.part.is_some() {
+                    holder
+                } else {
+                    let Node::Element(drawing) = &mut holder.children[*drawing_index] else {
+                        unreachable!("a holder contains its drawing");
+                    };
+                    drawing
+                };
+                insert_content(
+                    drawing,
+                    &format!("{parent_key}-front"),
+                    element,
+                    tracks,
+                    Affine::default(),
+                )
+                .map_err(|reason| BuildError::Containment {
+                    scene: self.scene.clone(),
+                    instance: parent_key.clone(),
+                    reason,
+                })?;
+            } else {
+                holder.push(element);
+            }
         }
         free.sort_by_key(|(index, _)| *index);
         self.layers = vec![0; self.instances.len()];
@@ -2250,14 +2506,88 @@ impl<'a> Compositor<'a> {
         while let Some(index) = pending.pop() {
             self.layers[index] = rank;
             rank += 1;
-            pending.extend((0..self.instances.len()).rev().filter(|&child| {
-                self.instances[child]
-                    .mount
-                    .as_ref()
-                    .is_some_and(|mount| mount.parent == index)
-            }));
+            let instances = &self.instances;
+            let riding = |contained: bool| {
+                (0..instances.len()).rev().filter(move |&child| {
+                    instances[child]
+                        .mount
+                        .as_ref()
+                        .is_some_and(|mount| mount.parent == index && mount.contained == contained)
+                })
+            };
+            pending.extend(riding(false).chain(riding(true)));
         }
-        free.into_iter().map(|(_, element)| element).collect()
+        Ok(free.into_iter().map(|(_, element)| element).collect())
+    }
+
+    /// Contained instance `index`'s group wrapped in one clipped by the `inside` shape of instance
+    /// `container`, or left as it is when the container has none.
+    fn clipped(&self, index: usize, container: usize, element: Element) -> Element {
+        let Some(shape) = &self.instances[container].asset.info().inside else {
+            return element;
+        };
+        let mut shape = shape.clone();
+        for paint in paint_attributes().iter().chain(&["style"]) {
+            shape.remove(paint);
+        }
+        let id = clip_id(&self.instances[index].key);
+        Element::new("g")
+            .with("clip-path", format!("url(#{id})"))
+            .child(Element::new("clipPath").with("id", id).child(shape))
+            .child(element)
+    }
+
+    /// Gives every part its track turns over, scaling it through zero, a copy drawn last among the
+    /// part's siblings and shown while it is turned over, the part itself hidden meanwhile, so a
+    /// folded panel lands on top.
+    fn add_turnovers(&self, root: &mut Element, tracks: &mut BTreeMap<String, Track>) {
+        let samples = self.sample_times();
+        for placed in &self.instances {
+            for part in &placed.asset.info().parts {
+                let id = part_id(&placed.key, &part.name);
+                let Some((turned, switches)) = tracks
+                    .get(&id)
+                    .map(|track| turnovers(track, &samples))
+                    .filter(|(turned, switches)| *turned || !switches.is_empty())
+                else {
+                    continue;
+                };
+                let parent = parent_of(root, &id).expect("a tracked part is drawn");
+                let original = parent
+                    .elements_mut()
+                    .find(|child| child.id() == Some(id.as_str()))
+                    .expect("the parent holds the part");
+                let mut copy = original.clone();
+                let mut copied = Vec::new();
+                copy.walk_mut(&mut |element| {
+                    if let Some(inner) = element.id().map(str::to_owned) {
+                        element.set("id", format!("{inner}--flip"));
+                        copied.push(inner);
+                    }
+                });
+                *original = Element::new("g")
+                    .with("id", format!("{id}--unflipped"))
+                    .child(std::mem::take(original));
+                parent.push(copy);
+                for inner in copied {
+                    let Some(mut track) = tracks.get(&inner).cloned() else {
+                        continue;
+                    };
+                    for channel in &mut track.channels {
+                        channel.step = None;
+                    }
+                    tracks.insert(format!("{inner}--flip"), track);
+                }
+                tracks
+                    .entry(format!("{id}--flip"))
+                    .or_default()
+                    .channels
+                    .push(toggle_channel(turned, &switches));
+                let mut hidden = Track::new(Point::default());
+                hidden.channels.push(toggle_channel(!turned, &switches));
+                tracks.insert(format!("{id}--unflipped"), hidden);
+            }
+        }
     }
 
     fn caption_element(&self, caption: &Caption) -> Element {
@@ -2390,15 +2720,7 @@ impl<'a> Compositor<'a> {
                 expected: "1".to_owned(),
             });
         };
-        let target = self
-            .instances
-            .iter()
-            .rposition(|placed| &placed.spec.id == name)
-            .ok_or_else(|| BuildError::UnknownInstance {
-                scene: scene.clone(),
-                step: index,
-                name: name.clone(),
-            })?;
+        let target = self.find_instance(index, name)?;
         let fail = |error| BuildError::Release {
             scene: scene.clone(),
             step: index,
@@ -2439,6 +2761,7 @@ impl<'a> Compositor<'a> {
             at: [placement.at.x, placement.at.y],
             scale: placement.scale,
             attach: None,
+            inside: None,
             role: self.bound_role(target).map(str::to_owned),
             ..self.instances[target].spec.clone()
         };
@@ -2448,6 +2771,193 @@ impl<'a> Compositor<'a> {
         self.channels
             .push((Slot::Root(copy), swap_channel(time, true)));
         self.copy_attachments(target, copy, &|part| Some(part.map(str::to_owned)), time);
+        Ok(())
+    }
+
+    /// Index of the latest instance with id `name`, named by step `step`.
+    fn find_instance(&self, step: usize, name: &str) -> Result<usize, BuildError> {
+        self.instances
+            .iter()
+            .rposition(|placed| placed.spec.id == name)
+            .ok_or_else(|| BuildError::UnknownInstance {
+                scene: self.scene.clone(),
+                step,
+                name: name.to_owned(),
+            })
+    }
+
+    /// Lifts free instance `item` until its lowest point clears the container's mouth, carries it
+    /// over the spot it rests on and drops it there, swapping it for a contained copy as its lowest
+    /// point crosses the mouth.
+    fn place_into(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+        let scene = self.scene.clone();
+        let [item_name, container_name] = step.targets.as_slice() else {
+            return Err(BuildError::TargetCount {
+                scene,
+                animation: PLACE_INTO.to_owned(),
+                got: step.targets.len(),
+                expected: "2".to_owned(),
+            });
+        };
+        let (item, container) = (
+            self.find_instance(index, item_name)?,
+            self.find_instance(index, container_name)?,
+        );
+        let fail = |error| BuildError::PlaceInto {
+            scene: scene.clone(),
+            step: index,
+            instance: item_name.clone(),
+            error,
+        };
+        if item == container {
+            return Err(BuildError::AttachmentCycle {
+                scene,
+                instance: item_name.clone(),
+            });
+        }
+        if self.instances[item].mount.is_some() {
+            return Err(fail(PlaceError::NotFree));
+        }
+        let (clearance, at) = place_params(&step.params).map_err(fail)?;
+        let info = self.instances[container].asset.info();
+        let missing = |name: &str| BuildError::MissingPart {
+            scene: scene.clone(),
+            animation: PLACE_INTO.to_owned(),
+            instance: container_name.clone(),
+            kind: "anchor",
+            name: name.to_owned(),
+        };
+        let mount = Mount::on(info, container, "inside", true).ok_or_else(|| missing("inside"))?;
+        let mouth = info
+            .anchors
+            .get("mouth")
+            .copied()
+            .ok_or_else(|| missing("mouth"))?;
+        let (start, end) = (step.start, step.end);
+        let (lifted, over) = (start + 0.3 * (end - start), start + 0.6 * (end - start));
+        let item_info = self.instances[item].asset.info();
+        let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+        let holder = match &mount.part {
+            Some(part) => self.part_frame(container, part, start, &pose),
+            None => self.frame(container, start, &pose),
+        };
+        let inverse = holder
+            .affine
+            .inverse()
+            .ok_or_else(|| fail(PlaceError::Flat))?;
+        let world = self.frame(item, start, &pose);
+        let origin = world.affine.apply(item_info.origin);
+        let lowest = world.affine.apply_rect(&item_info.view_box).bottom() - origin.y;
+        let mouth = holder.affine.apply(mouth);
+        let rest = holder
+            .affine
+            .apply(Point::new(mount.anchor.x + at.x, mount.anchor.y + at.y));
+        let top = mouth.y - clearance - lowest;
+        let legs = |prop, values: [f64; 3]| {
+            let times = [start, lifted, over, end];
+            let values = [0.0, values[0], values[1], values[2]];
+            let keys = times.into_iter().zip(values);
+            Channel::new(
+                prop,
+                keys.map(|(time, value)| Key::new(time, value)).collect(),
+            )
+        };
+        let (across, rise, landing) = (rest.x - origin.x, top - origin.y, rest.y - origin.y);
+        self.channels.push((
+            Slot::Root(item),
+            legs(Prop::TranslateX, [0.0, across, across]),
+        ));
+        self.channels.push((
+            Slot::Root(item),
+            legs(Prop::TranslateY, [rise, rise, landing]),
+        ));
+        let crossing = (clearance / (rest.y - top).max(1e-9)).clamp(0.0, 1.0);
+        let swap = over + crossing * (end - over);
+        let fallen = inverse.apply(Point::new(rest.x, top));
+        let rested = inverse.apply(rest);
+        let offset = Point::new(fallen.x - rested.x, fallen.y - rested.y);
+        let part = mount.part.clone();
+        self.contain(item, mount, inverse, offset, [over, swap, end]);
+        self.transfers.push(Transfer {
+            step: index,
+            item: item_name.clone(),
+            container,
+            part,
+            start,
+            end,
+        });
+        Ok(())
+    }
+
+    /// Swaps free instance `item` at `times[1]` for a copy contained by `mount`, whose units
+    /// `inverse` maps the scene to, resting where `item` lands at `times[2]` and falling there by
+    /// `offset` from `times[0]`.
+    fn contain(
+        &mut self,
+        item: usize,
+        mount: Mount,
+        inverse: Affine,
+        offset: Point,
+        times: [f64; 3],
+    ) {
+        let [over, swap, end] = times;
+        let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+        let landed = self.frame(item, end, &pose);
+        let relative = Frame {
+            affine: inverse.then(&landed.affine),
+            opacity: landed.opacity,
+            ..Frame::SCENE
+        };
+        let (placement, root_pose) = free_pose(&relative, self.instances[item].asset.info());
+        let spec = InstanceSpec {
+            at: [
+                placement.at.x - mount.anchor.x,
+                placement.at.y - mount.anchor.y,
+            ],
+            scale: placement.scale,
+            inside: Some(self.instances[mount.parent].spec.id.clone()),
+            ..self.instances[item].spec.clone()
+        };
+        let copy = self.copy(item, spec, placement, Some(mount), &root_pose, swap);
+        for (prop, offset) in [(Prop::TranslateX, offset.x), (Prop::TranslateY, offset.y)] {
+            self.channels.push((
+                Slot::Root(copy),
+                Channel::new(prop, vec![Key::new(over, offset), Key::new(end, 0.0)]),
+            ));
+        }
+        self.channels
+            .push((Slot::Root(item), swap_channel(swap, false)));
+        self.channels
+            .push((Slot::Root(copy), swap_channel(swap, true)));
+        self.copy_attachments(item, copy, &|part| Some(part.map(str::to_owned)), swap);
+    }
+
+    /// Fails when the container of a `place-into` transfer, or what carries it, moves during it.
+    fn check_transfers(&self) -> Result<(), BuildError> {
+        for transfer in &self.transfers {
+            let mut slots = self.carriers(transfer.container);
+            slots.push(Slot::Root(transfer.container));
+            if let Some(part) = &transfer.part {
+                slots.extend(
+                    self.part_chain(transfer.container, part)
+                        .into_iter()
+                        .map(|name| Slot::Part(transfer.container, name)),
+                );
+            }
+            let during =
+                |(from, to): (f64, f64)| from < transfer.end - 1e-9 && to > transfer.start + 1e-9;
+            let moving = self.channels.iter().find(|(slot, channel)| {
+                slots.contains(slot) && channel.active_span().is_some_and(during)
+            });
+            if let Some((slot, _)) = moving {
+                return Err(BuildError::PlaceInto {
+                    scene: self.scene.clone(),
+                    step: transfer.step,
+                    instance: transfer.item.clone(),
+                    error: PlaceError::Moving(self.slot_element(slot)),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -2715,26 +3225,31 @@ impl<'a> Compositor<'a> {
         ridden: &dyn Fn(Option<&str>) -> Option<Option<String>>,
         time: f64,
     ) {
-        let children: Vec<(usize, Option<String>, Point)> = (0..self.instances.len())
+        let children: Vec<(usize, Option<String>, Point, bool)> = (0..self.instances.len())
             .filter_map(|child| {
                 if self.instances[child].key != self.instances[child].spec.id {
                     return None;
                 }
                 let mount = self.instances[child].mount.as_ref()?;
                 let part = ridden(mount.part.as_deref()).filter(|_| mount.parent == parent)?;
-                Some((child, part, mount.anchor))
+                Some((child, part, mount.anchor, mount.contained))
             })
             .collect();
-        for (child, part, anchor) in children {
+        for (child, part, anchor, contained) in children {
             let mut spec = self.instances[child].spec.clone();
+            let parent_id = &self.instances[copy].spec.id;
             if let Some(attach) = &mut spec.attach {
-                attach.to.clone_from(&self.instances[copy].spec.id);
+                attach.to.clone_from(parent_id);
+            }
+            if let Some(container) = &mut spec.inside {
+                container.clone_from(parent_id);
             }
             let pose = PartState::from(Self::pose(&self.channels, &Slot::Root(child), time));
             let mount = Mount {
                 parent: copy,
                 part,
                 anchor,
+                contained,
             };
             let placement = self.instances[child].placement;
             let twin = self.copy(child, spec, placement, Some(mount), &pose, time);
@@ -2837,6 +3352,12 @@ impl<'a> Compositor<'a> {
                     parent: placed
                         .mount
                         .as_ref()
+                        .filter(|mount| !mount.contained)
+                        .map(|mount| self.instances[mount.parent].spec.id.clone()),
+                    inside: placed
+                        .mount
+                        .as_ref()
+                        .filter(|mount| mount.contained)
                         .map(|mount| self.instances[mount.parent].spec.id.clone()),
                     x: origin.x,
                     y: origin.y,

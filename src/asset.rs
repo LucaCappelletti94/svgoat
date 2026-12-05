@@ -47,6 +47,10 @@ pub struct AssetInfo {
     pub slots: Vec<String>,
     /// Whether `data-closure="plug"` on the root marks a closure that seats and lifts without a turn.
     pub plug: bool,
+    /// The `id="inside"` shape marking where contents may show, the transforms around it folded
+    /// into its own and its id dropped.
+    #[serde(skip)]
+    pub inside: Option<Element>,
 }
 
 impl AssetInfo {
@@ -117,6 +121,14 @@ pub enum AssetError {
     /// `data-closure` names no closure kind.
     #[error("closure kind `{0}` is not `plug`")]
     UnknownClosure(String),
+    /// An `inside` or `front` convention id on an element of the wrong kind.
+    #[error("`{id}` cannot be a `{element}`")]
+    ConventionElement {
+        /// `inside`, a shape, or `front`, a group.
+        id: &'static str,
+        /// The element carrying it.
+        element: String,
+    },
     /// A `stump-NAME` group without a `part-NAME` group it stands in for.
     #[error("stump `{0}` has no part `{0}`")]
     StumpWithoutPart(String),
@@ -229,6 +241,8 @@ impl SvgAsset {
             .ok_or(AssetError::MissingViewBox)?;
         let default_state = root.remove("data-default-state");
         let plug = is_plug(&mut root)?;
+        let mut inside = None;
+        interior(&root, local_transform(&root), &mut inside)?;
         for key in [
             "viewBox",
             "width",
@@ -265,24 +279,7 @@ impl SvgAsset {
         }
         hide_stumps(&mut root, &parts)?;
 
-        let mut slots = BTreeSet::new();
-        root.walk(&mut |element| {
-            for (key, value) in &element.attrs {
-                if PAINT_ATTRIBUTES.contains(&key.as_str()) {
-                    if let Some(slot) = value.trim().strip_prefix("slot:") {
-                        slots.insert(slot.to_owned());
-                    }
-                } else if key == "style" {
-                    for declaration in value.split(';') {
-                        if let Some((_, value)) = declaration.split_once(':')
-                            && let Some(slot) = value.trim().strip_prefix("slot:")
-                        {
-                            slots.insert(slot.to_owned());
-                        }
-                    }
-                }
-            }
-        });
+        let slots = slots_of(&root);
 
         if let Some(state) = &default_state
             && !states.contains(state)
@@ -307,8 +304,9 @@ impl SvgAsset {
                 states,
                 default_state,
                 anchors,
-                slots: slots.into_iter().collect(),
+                slots,
                 plug,
+                inside,
             },
             root,
         })
@@ -323,6 +321,66 @@ impl Asset for SvgAsset {
     fn render(&self) -> Element {
         self.root.clone()
     }
+}
+
+/// `slot:NAME` names painted anywhere in `root`, sorted.
+fn slots_of(root: &Element) -> Vec<String> {
+    let mut slots = BTreeSet::new();
+    root.walk(&mut |element| {
+        for (key, value) in &element.attrs {
+            if PAINT_ATTRIBUTES.contains(&key.as_str()) {
+                if let Some(slot) = value.trim().strip_prefix("slot:") {
+                    slots.insert(slot.to_owned());
+                }
+            } else if key == "style" {
+                for declaration in value.split(';') {
+                    if let Some((_, value)) = declaration.split_once(':')
+                        && let Some(slot) = value.trim().strip_prefix("slot:")
+                    {
+                        slots.insert(slot.to_owned());
+                    }
+                }
+            }
+        }
+    });
+    slots.into_iter().collect()
+}
+
+/// Elements the `inside` and `front` convention ids may sit on.
+const CONVENTIONS: [(&str, &[&str]); 2] = [
+    ("inside", &["path", "rect", "circle", "ellipse", "polygon"]),
+    ("front", &["g"]),
+];
+
+/// Checks the convention ids below `element`, whose units `transform` maps to the asset's, and
+/// keeps the `inside` shape in `found` with the transforms around it folded in.
+fn interior(
+    element: &Element,
+    transform: Affine,
+    found: &mut Option<Element>,
+) -> Result<(), AssetError> {
+    for child in element.elements() {
+        let transform = transform.then(&local_transform(child));
+        if let Some((id, kinds)) = CONVENTIONS.iter().find(|(id, _)| child.id() == Some(*id)) {
+            if !kinds.contains(&child.name.as_str()) {
+                return Err(AssetError::ConventionElement {
+                    id,
+                    element: child.name.clone(),
+                });
+            }
+            if *id == "inside" {
+                let mut shape = child.clone();
+                shape.remove("id");
+                shape.set(
+                    "transform",
+                    format!("matrix({})", transform.matrix().map(fmt_num).join(" ")),
+                );
+                *found = Some(shape);
+            }
+        }
+        interior(child, transform, found)?;
+    }
+    Ok(())
 }
 
 /// Removes the root's `data-closure`, true when it marks a plug.

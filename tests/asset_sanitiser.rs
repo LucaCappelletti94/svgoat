@@ -290,12 +290,12 @@ fn drawings_with_internal_references_filters_and_conventions_load() {
   <defs>
     <linearGradient id="shade" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="10"><stop offset="0" stop-color="role:ink" stop-opacity="0.5"/></linearGradient>
     <linearGradient id="reshade" href="#shade"/>
-    <clipPath id="inside"><rect x="4" y="12" width="32" height="46"/></clipPath>
+    <clipPath id="inner"><rect x="4" y="12" width="32" height="46"/></clipPath>
     <filter id="soft" x="-1" y="-1" width="3" height="3"><feGaussianBlur in="SourceGraphic" stdDeviation="2" result="blur"/><feOffset dx="1" dy="1"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
     <marker id="tip" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto"><path d="M0 0 L4 2 L0 4z" fill="role:ink"/></marker>
     <path id="curve" d="M0 50 Q50 0 100 50"/>
   </defs>
-  <g id="part-body" clip-path="url(#inside)" filter="url(#soft)"><rect width="40" height="60" fill="url(#reshade)" stroke="slot:content" style="stroke-width:2;fill-opacity:0.9;font-family:'Noto Sans'"/></g>
+  <g id="part-body" clip-path="url(#inner)" filter="url(#soft)"><rect width="40" height="60" fill="url(#reshade)" stroke="slot:content" style="stroke-width:2;fill-opacity:0.9;font-family:'Noto Sans'"/></g>
   <path d="M0 0 L10 10" stroke="role:ink" marker-end="url(#tip)"/>
   <use xlink:href="#curve" x="1" y="1"/>
   <text font-size="8" text-anchor="middle"><textPath href="#curve" startOffset="10">{reading}</textPath><tspan dx="2">°C</tspan></text>

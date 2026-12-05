@@ -69,8 +69,8 @@ fn page(site: &Site) -> &str {
 #[test]
 fn asset_cards_list_features_and_render_each_state_with_isolated_paints() {
     let asset = SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 40 60">
-        <defs><clipPath id="inside"><rect width="20" height="30"/></clipPath></defs>
-        <g id="part-body" clip-path="url(#inside)"><rect width="20" height="30" fill="slot:fluid"/></g>
+        <defs><clipPath id="inner"><rect width="20" height="30"/></clipPath></defs>
+        <g id="part-body" clip-path="url(#inner)"><rect width="20" height="30" fill="slot:fluid"/></g>
         <g id="state-open&amp;&quot;&apos;&lt;&gt;"><circle r="4" fill="role:accent"/></g>
         <g id="state-closed"><rect width="10" height="10" style=" fill:role:ink;stroke:none;opacity:0.5; "/></g>
         <circle id="anchor-tip" cx="20" cy="30" r="1"/>
@@ -99,8 +99,8 @@ fn asset_cards_list_features_and_render_each_state_with_isolated_paints() {
         assert!(html.contains(expected), "{expected}");
     }
     for prefix in ["asset0-0-", "asset0-1-", "asset1-0-", "asset1-1-"] {
-        assert!(html.contains(&format!("id=\"{prefix}inside\"")));
-        assert!(html.contains(&format!("url(#{prefix}inside)")));
+        assert!(html.contains(&format!("id=\"{prefix}inner\"")));
+        assert!(html.contains(&format!("url(#{prefix}inner)")));
         assert!(html.contains(&format!("id=\"{prefix}svgoat-pattern-accent\"")));
         assert!(html.contains(&format!("url(#{prefix}svgoat-pattern-accent)")));
     }
@@ -208,6 +208,7 @@ fn scene(name: &str) -> ReportScene {
     let instance = InstanceState {
         asset: "vial<&\"'>".into(),
         parent: None,
+        inside: None,
         x: 12.0,
         y: 34.0,
         scale_x: 2.0,

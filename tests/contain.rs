@@ -1,0 +1,710 @@
+//! Instances drawn inside a container, `place-into`, and the copy swap of a flipped part.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use svgoat::asset::AssetError;
+use svgoat::state::{DifferenceKind, InstanceState, PartState};
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::{
+    Asset, BuildError, InstanceSpec, MismatchPolicy, Params, PlaceError, Rect, Registry, Scene,
+    SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
+};
+
+const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+  <defs><path id="inside" d="M4 -40H36V56H4Z"/></defs>
+  <rect id="back" x="2" y="10" width="36" height="48" fill="role:ink/20" stroke="role:ink"/>
+  <g id="front"><rect x="2" y="30" width="36" height="28" fill="role:paper" stroke="role:ink"/></g>
+  <circle id="anchor-mouth" cx="20" cy="10" r="1"/>
+  <circle id="anchor-inside" cx="20" cy="56" r="1"/>
+  <circle id="anchor-top" cx="20" cy="0" r="1"/>
+</svg>"#;
+
+const PEBBLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 20">
+  <rect width="10" height="20" fill="role:ink"/>
+</svg>"#;
+
+const PANEL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <g id="part-flap"><path d="M0 20L20 0L40 20Z" fill="role:paper" stroke="role:ink"/></g>
+  <rect id="body" x="0" y="20" width="40" height="20" fill="role:paper" stroke="role:ink"/>
+  <circle id="anchor-pivot-flap" cx="0" cy="20" r="1"/><circle id="anchor-axis-flap" cx="0" cy="40" r="1"/>
+</svg>"#;
+
+const TRAY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10">
+  <rect id="base" width="40" height="10" fill="role:paper" stroke="role:ink"/>
+  <circle id="anchor-inside" cx="20" cy="5" r="1"/>
+</svg>"#;
+
+const CART: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60">
+  <rect id="frame" x="0" y="50" width="60" height="10" fill="role:paper" stroke="role:ink"/>
+  <g id="part-bin">
+    <rect x="10" y="10" width="40" height="40" fill="role:paper" stroke="role:ink"/>
+    <circle id="anchor-mouth" cx="30" cy="10" r="1"/>
+    <circle id="anchor-inside" cx="30" cy="48" r="1"/>
+  </g>
+</svg>"#;
+
+const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
+
+fn theme() -> Theme {
+    let role = |hex: &str| Role {
+        color: hex.parse().unwrap(),
+        pattern: None,
+    };
+    Theme::new(ThemeSpec {
+        min_delta_e: 10.0,
+        roles: BTreeMap::from([
+            ("ink".to_owned(), role("#1A1A1A")),
+            ("paper".to_owned(), role("#FFFFFF")),
+            ("accent".to_owned(), role("#C62828")),
+        ]),
+    })
+    .unwrap()
+}
+
+fn registry() -> Registry {
+    let mut registry = Registry::standard();
+    registry.register_asset("jar", SvgAsset::parse(JAR).unwrap());
+    registry.register_asset("pebble", SvgAsset::parse(PEBBLE).unwrap());
+    registry.register_asset("panel", SvgAsset::parse(PANEL).unwrap());
+    registry.register_asset("tray", SvgAsset::parse(TRAY).unwrap());
+    registry.register_asset("cart", SvgAsset::parse(CART).unwrap());
+    registry
+}
+
+fn near(state: &InstanceState, x: f64, y: f64) -> bool {
+    (state.x - x).abs() < 1e-6 && (state.y - y).abs() < 1e-6
+}
+
+fn position(text: &str, id: &str) -> usize {
+    text.find(&format!(r#"id="{id}""#))
+        .unwrap_or_else(|| panic!("no element `{id}`"))
+}
+
+#[test]
+fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
+    let (registry, theme) = (registry(), theme());
+    let built = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(
+            InstanceSpec::new("jar", "jar", [100.0, 200.0])
+                .scale(2.0)
+                .role("accent"),
+        )
+        .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("jar", "top"))
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [3.0, 0.0]).inside("jar"))
+        .step(
+            "move",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new().with("to", [150.0, 200.0]),
+        )
+        .build()
+        .unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    let scene = built.output;
+    let entry = &scene.entry_state().instances;
+    assert!(
+        near(&entry["pebble"], 106.0, 192.0),
+        "{:?}",
+        entry["pebble"]
+    );
+    assert_eq!(entry["pebble"].inside.as_deref(), Some("jar"));
+    assert_eq!(entry["pebble"].parent, None);
+    assert_eq!(entry["pebble"].role, None);
+    assert!((entry["pebble"].scale_x - 2.0).abs() < 1e-9);
+    assert!(entry["jar"].layer < entry["pebble"].layer);
+    assert!(entry["pebble"].layer < entry["tag"].layer);
+    let exit = &scene.exit_state().instances["pebble"];
+    assert!(near(exit, 156.0, 192.0), "{exit:?}");
+    let root = &scene.timeline().root;
+    assert!(root.find("jar").unwrap().find("pebble").is_some());
+    let text = root.to_string();
+    assert!(position(&text, "jar-back") < position(&text, "pebble"));
+    assert!(position(&text, "pebble") < position(&text, "jar-front"));
+    assert!(position(&text, "jar-front") < position(&text, "tag"));
+    let clip = root.find("pebble--clip").unwrap();
+    assert_eq!(clip.name, "clipPath");
+    assert_eq!(
+        clip.elements().next().unwrap().get("d"),
+        Some("M4 -40H36V56H4Z")
+    );
+    assert!(text.contains(r#"clip-path="url(#pebble--clip)""#));
+}
+
+#[test]
+fn nested_front_keeps_contents_and_clips_outside_its_transform() {
+    let (mut registry, theme) = (registry(), theme());
+    let jar = JAR
+        .replace(
+            r#"<g id="front">"#,
+            r#"<g id="glass" transform="translate(10 0)"><g id="front">"#,
+        )
+        .replace("</g>", "</g></g>");
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+        .build()
+        .unwrap()
+        .output;
+    let root = &scene.timeline().root;
+    let glass = root.find("jar-glass").unwrap();
+    assert!(glass.find("pebble").is_some());
+    assert!(glass.find("pebble--clip").is_some());
+    let text = root.to_string();
+    assert!(position(&text, "jar-back") < position(&text, "pebble"));
+    assert!(position(&text, "pebble") < position(&text, "jar-front"));
+    assert!(near(&scene.entry_state().instances["pebble"], 200.0, 196.0));
+}
+
+#[test]
+fn shared_layers_keep_contents_above_back_in_anchor_coordinates() {
+    for (opening, closing, root_transform) in [
+        (r#"<g id="layer">"#, "</g>", ""),
+        (
+            r#"<g id="layer" transform="translate(7 3)"><g transform="translate(5 -2)">"#,
+            "</g></g>",
+            "",
+        ),
+        ("", "", r#" transform="translate(10 0)""#),
+    ] {
+        let jar = JAR
+            .replace("<svg ", &format!("<svg{root_transform} "))
+            .replace(
+                r#"<rect id="back""#,
+                &format!(r#"{opening}<rect id="back""#),
+            )
+            .replace("role:ink/20", "role:paper")
+            .replace("</g>", &format!("</g>{closing}"));
+        let (mut registry, theme) = (registry(), theme());
+        registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+        let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+            .instance("jar", "jar", [200.0, 200.0])
+            .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+            .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("jar", "top"))
+            .build()
+            .unwrap()
+            .output;
+        let root = &scene.timeline().root;
+        let text = root.to_string();
+        assert!(
+            position(&text, "jar-back") < position(&text, "pebble"),
+            "{text}"
+        );
+        assert!(
+            position(&text, "pebble") < position(&text, "jar-front"),
+            "{text}"
+        );
+        let pebble_transform = drawing_transform(root, "pebble").unwrap();
+        let tag_transform = drawing_transform(root, "tag").unwrap();
+        assert_eq!(pebble_transform, tag_transform);
+        let clip_transform = drawing_transform(root, "pebble--clip").unwrap();
+        assert_eq!(clip_transform, tag_transform);
+    }
+}
+
+fn drawing_transform(element: &svgoat::xml::Element, target: &str) -> Option<svgoat::geom::Affine> {
+    let transform = element
+        .get("transform")
+        .and_then(svgoat::geom::Affine::parse)
+        .unwrap_or_default();
+    if element.id() == Some(target) {
+        return Some(transform);
+    }
+    element.elements().find_map(|child| {
+        drawing_transform(child, target).map(|child_transform| transform.then(&child_transform))
+    })
+}
+
+#[test]
+fn animated_back_and_front_cannot_enclose_contents() {
+    let jar = JAR
+        .replace(
+            r#"<rect id="back""#,
+            r#"<g id="part-glass"><rect id="back""#,
+        )
+        .replace("</g>", "</g></g>");
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+        .step(
+            "tween",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new()
+                .with("part", "glass")
+                .with("translate", [50.0, 0.0]),
+        )
+        .build();
+    assert!(
+        matches!(result, Err(BuildError::Containment { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn root_transformed_open_container_preserves_anchor_coordinates() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset(
+        "tray",
+        SvgAsset::parse(&TRAY.replace("<svg ", r#"<svg transform="translate(10 0)" "#)).unwrap(),
+    );
+    let scene = SceneBuilder::new("open", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("tray", "tray", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("tray", "inside"))
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("tray"))
+        .build()
+        .unwrap()
+        .output;
+    let root = &scene.timeline().root;
+    assert_eq!(
+        drawing_transform(root, "pebble"),
+        drawing_transform(root, "tag")
+    );
+}
+
+#[test]
+fn moving_front_does_not_carry_a_placed_item_or_its_clip() {
+    let (mut registry, theme) = (registry(), theme());
+    let jar = JAR
+        .replace(r#"<g id="front">"#, r#"<g id="part-glass"><g id="front">"#)
+        .replace("</g>", "</g></g>");
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let scene = SceneBuilder::new("place", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance("pebble", "pebble", [100.0, 200.0])
+        .step("place-into", &["pebble", "jar"], 0.0, 1.0, Params::new())
+        .step(
+            "tween",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new()
+                .with("part", "glass")
+                .with("translate", [50.0, 0.0]),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let root = &scene.timeline().root;
+    let glass = root.find("jar--part-glass").unwrap();
+    assert!(glass.find("pebble").is_none());
+    assert!(glass.find("pebble--clip").is_none());
+    let text = root.to_string();
+    assert!(position(&text, "pebble") < position(&text, "jar--part-glass"));
+    assert!(near(&scene.exit_state().instances["pebble"], 200.0, 196.0));
+}
+
+#[test]
+fn containment_needs_one_parent_and_an_inside_anchor() {
+    let (registry, theme) = (registry(), theme());
+    let build = |pebble: InstanceSpec| {
+        SceneBuilder::new("bad", VIEW, Duration::from_secs(1), &registry, &theme)
+            .instance_spec(InstanceSpec::new("jar", "jar", [100.0, 200.0]))
+            .instance_spec(InstanceSpec::new("stone", "pebble", [300.0, 200.0]))
+            .instance_spec(pebble)
+            .build()
+    };
+    let both = build(
+        InstanceSpec::new("pebble", "pebble", [0.0, 0.0])
+            .inside("jar")
+            .attach("jar", "top"),
+    );
+    assert!(
+        matches!(&both, Err(BuildError::TwoParents { instance, .. }) if instance == "pebble"),
+        "{both:?}"
+    );
+    let no_inside = build(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("stone"));
+    assert!(
+        matches!(
+            &no_inside,
+            Err(BuildError::MissingPart { kind: "anchor", name, .. }) if name == "inside"
+        ),
+        "{no_inside:?}"
+    );
+    let unknown = build(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("vase"));
+    assert!(
+        matches!(&unknown, Err(BuildError::UnknownInstance { name, .. }) if name == "vase"),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn inside_is_a_shape_and_front_is_a_group() {
+    let parse = |body: &str| {
+        SvgAsset::parse(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{body}</svg>"#
+        ))
+    };
+    assert_eq!(
+        parse(r#"<g id="inside"><rect width="4" height="4"/></g>"#).err(),
+        Some(AssetError::ConventionElement {
+            id: "inside",
+            element: "g".to_owned(),
+        })
+    );
+    assert_eq!(
+        parse(r#"<rect id="front" width="4" height="4"/>"#).err(),
+        Some(AssetError::ConventionElement {
+            id: "front",
+            element: "rect".to_owned(),
+        })
+    );
+    let folded =
+        parse(r#"<g transform="translate(2 3)"><rect id="inside" width="4" height="4"/></g>"#)
+            .unwrap();
+    let inside = folded.info().inside.as_ref().unwrap();
+    assert_eq!(inside.get("id"), None);
+    assert_eq!(inside.get("transform"), Some("matrix(1 0 0 1 2 3)"));
+}
+
+fn placed(params: Params) -> Result<StandardScene, BuildError> {
+    let (registry, theme) = (registry(), theme());
+    SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance("pebble", "pebble", [100.0, 200.0])
+        .step("place-into", &["pebble", "jar"], 0.0, 1.0, params)
+        .build()
+        .map(|built| built.output)
+}
+
+#[test]
+fn place_into_lifts_carries_and_drops_the_item_swapping_at_the_mouth() {
+    let scene = placed(Params::new()).unwrap();
+    let entry = &scene.entry_state().instances["pebble"];
+    assert!(near(entry, 100.0, 200.0), "{entry:?}");
+    assert_eq!(entry.inside, None);
+    let exit = &scene.exit_state().instances["pebble"];
+    assert!(near(exit, 200.0, 196.0), "{exit:?}");
+    assert_eq!(exit.inside.as_deref(), Some("jar"));
+    let tracks = &scene.timeline().tracks;
+    let outside = &tracks["pebble--held1"];
+    let lifted = outside.pose_at(0.3);
+    assert!(lifted.translate_x.abs() < 1e-6 && (lifted.translate_y + 58.0).abs() < 1e-6);
+    let over = outside.pose_at(0.6);
+    assert!((over.translate_x - 100.0).abs() < 1e-6 && (over.translate_y + 58.0).abs() < 1e-6);
+    let swap = 0.6 + 0.4 * 8.0 / 54.0;
+    let inside = &tracks["pebble"];
+    assert!(outside.pose_at(swap - 0.01).opacity > 0.99);
+    assert!(outside.pose_at(swap + 0.01).opacity < 0.01);
+    assert!(inside.pose_at(swap - 0.01).opacity < 0.01);
+    assert!(inside.pose_at(swap + 0.01).opacity > 0.99);
+    assert!((inside.pose_at(swap + 1e-3).translate_y + 46.0).abs() < 0.2);
+    assert!(inside.pose_at(1.0).translate_y.abs() < 1e-6);
+    let root = &scene.timeline().root;
+    assert!(root.find("jar").unwrap().find("pebble").is_some());
+    assert!(root.find("jar").unwrap().find("pebble--held1").is_none());
+    let offset = placed(Params::new().with("at", [5.0, 0.0])).unwrap();
+    let exit = &offset.exit_state().instances["pebble"];
+    assert!(near(exit, 205.0, 196.0), "{exit:?}");
+    let high = placed(Params::new().with("clearance", 20.0)).unwrap();
+    let lifted = high.timeline().tracks["pebble--held1"].pose_at(0.3);
+    assert!((lifted.translate_y + 70.0).abs() < 1e-6, "{lifted:?}");
+}
+
+#[test]
+fn every_standard_container_takes_an_item_behind_its_front() {
+    let (registry, theme) = (registry(), theme());
+    for container in ["tube", "vial", "bottle", "beaker", "box"] {
+        let scene = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance("holder", container, [250.0, 250.0])
+            .instance_spec(InstanceSpec::new("pebble", "pebble", [60.0, 250.0]).scale(0.3))
+            .step("place-into", &["pebble", "holder"], 0.0, 1.0, Params::new())
+            .build()
+            .unwrap_or_else(|error| panic!("{container}: {error}"))
+            .output;
+        let exit = &scene.exit_state().instances["pebble"];
+        assert_eq!(exit.inside.as_deref(), Some("holder"), "{container}");
+        let root = &scene.timeline().root;
+        assert!(root.find("pebble--clip").is_some(), "{container}");
+        let text = root.to_string();
+        assert!(
+            position(&text, "pebble") < position(&text, "holder-front"),
+            "{container}"
+        );
+    }
+}
+
+#[test]
+fn place_into_needs_a_free_item_and_a_still_container() {
+    let (registry, theme) = (registry(), theme());
+    let moving = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance("pebble", "pebble", [100.0, 200.0])
+        .step("place-into", &["pebble", "jar"], 0.0, 1.0, Params::new())
+        .step(
+            "move",
+            &["jar"],
+            0.5,
+            1.5,
+            Params::new().with("to", [250.0, 200.0]),
+        )
+        .build();
+    assert!(
+        matches!(
+            &moving,
+            Err(BuildError::PlaceInto { error: PlaceError::Moving(element), .. }) if element == "jar"
+        ),
+        "{moving:?}"
+    );
+    let held = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance("tray", "jar", [50.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).attach("tray", "top"))
+        .step("place-into", &["pebble", "jar"], 0.0, 1.0, Params::new())
+        .build();
+    assert!(
+        matches!(
+            &held,
+            Err(BuildError::PlaceInto {
+                error: PlaceError::NotFree,
+                ..
+            })
+        ),
+        "{held:?}"
+    );
+    let count = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .step("place-into", &["jar"], 0.0, 1.0, Params::new())
+        .build();
+    assert!(
+        matches!(&count, Err(BuildError::TargetCount { got: 1, expected, .. }) if expected == "2"),
+        "{count:?}"
+    );
+}
+
+#[test]
+fn place_into_needs_a_mouth_two_instances_and_typed_params() {
+    let (registry, theme) = (registry(), theme());
+    let place = |item: &str, container: &str, params: Params| {
+        SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance("jar", "jar", [200.0, 200.0])
+            .instance("tray", "tray", [300.0, 200.0])
+            .instance("pebble", "pebble", [100.0, 200.0])
+            .step("place-into", &[item, container], 0.0, 1.0, params)
+            .build()
+    };
+    let no_mouth = place("pebble", "tray", Params::new());
+    assert!(
+        matches!(
+            &no_mouth,
+            Err(BuildError::MissingPart { kind: "anchor", name, .. }) if name == "mouth"
+        ),
+        "{no_mouth:?}"
+    );
+    let itself = place("jar", "jar", Params::new());
+    assert!(
+        matches!(&itself, Err(BuildError::AttachmentCycle { instance, .. }) if instance == "jar"),
+        "{itself:?}"
+    );
+    let typed = place("pebble", "jar", Params::new().with("at", "left"));
+    assert!(
+        matches!(
+            &typed,
+            Err(BuildError::PlaceInto {
+                error: PlaceError::Param("at"),
+                ..
+            })
+        ),
+        "{typed:?}"
+    );
+    let clearance = place("pebble", "jar", Params::new().with("clearance", "high"));
+    assert!(
+        matches!(
+            &clearance,
+            Err(BuildError::PlaceInto {
+                error: PlaceError::Param("clearance"),
+                ..
+            })
+        ),
+        "{clearance:?}"
+    );
+    let flat = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(InstanceSpec::new("jar", "jar", [200.0, 200.0]).scale(0.0))
+        .instance("pebble", "pebble", [100.0, 200.0])
+        .step("place-into", &["pebble", "jar"], 0.0, 1.0, Params::new())
+        .build();
+    assert!(
+        matches!(
+            &flat,
+            Err(BuildError::PlaceInto {
+                error: PlaceError::Flat,
+                ..
+            })
+        ),
+        "{flat:?}"
+    );
+}
+
+#[test]
+fn place_into_a_container_part_rides_that_part_and_needs_it_still() {
+    let (registry, theme) = (registry(), theme());
+    let build = |bin_moves: bool| {
+        let builder = SceneBuilder::new("bin", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance("cart", "cart", [200.0, 250.0])
+            .instance("pebble", "pebble", [100.0, 250.0])
+            .step("place-into", &["pebble", "cart"], 0.0, 1.0, Params::new());
+        let builder = if bin_moves {
+            builder.step(
+                "tween",
+                &["cart"],
+                0.5,
+                1.5,
+                Params::new()
+                    .with("part", "bin")
+                    .with("translate", [0.0, -10.0]),
+            )
+        } else {
+            builder
+        };
+        builder.build()
+    };
+    let scene = build(false).unwrap().output;
+    let exit = &scene.exit_state().instances["pebble"];
+    assert!(near(exit, 200.0, 238.0), "{exit:?}");
+    let bin = scene.timeline().root.find("cart--part-bin").unwrap();
+    assert!(bin.find("pebble").is_some());
+    let moving = build(true);
+    assert!(
+        matches!(
+            &moving,
+            Err(BuildError::PlaceInto { error: PlaceError::Moving(element), .. })
+                if element == "cart--part-bin"
+        ),
+        "{moving:?}"
+    );
+}
+
+#[test]
+fn a_container_without_front_or_inside_shape_draws_its_contents_on_top_unclipped() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("open", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("tray", "tray", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("tray", "inside"))
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("tray"))
+        .build()
+        .unwrap()
+        .output;
+    let root = &scene.timeline().root;
+    assert!(root.find("pebble--clip").is_none());
+    let text = root.to_string();
+    assert!(position(&text, "tray-base") < position(&text, "pebble"));
+    assert!(position(&text, "pebble") < position(&text, "tag"));
+    let entry = &scene.entry_state().instances;
+    assert!(entry["tray"].layer < entry["pebble"].layer);
+    assert!(entry["pebble"].layer < entry["tag"].layer);
+    let pebble = &scene.entry_state().instances["pebble"];
+    assert!(near(pebble, 200.0, 195.0), "{pebble:?}");
+}
+
+#[test]
+fn a_continued_scene_keeps_the_item_inside() {
+    let (registry, theme) = (registry(), theme());
+    let first = placed(Params::new()).unwrap();
+    let second = SceneBuilder::new("after", VIEW, Duration::from_secs(1), &registry, &theme)
+        .continues(&first)
+        .build()
+        .unwrap()
+        .output;
+    let entry = &second.entry_state().instances["pebble"];
+    assert_eq!(entry.inside.as_deref(), Some("jar"));
+    assert!(near(entry, 200.0, 196.0), "{entry:?}");
+    let loose = SceneBuilder::new("loose", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance("pebble", "pebble", [200.0, 196.0])
+        .build()
+        .unwrap()
+        .output;
+    let kinds: Vec<DifferenceKind> = first
+        .exit_state()
+        .diff(loose.entry_state(), 0.5)
+        .iter()
+        .map(|difference| difference.kind)
+        .collect();
+    assert_eq!(kinds, [DifferenceKind::Inside]);
+    SequenceBuilder::new("joined")
+        .scene(Arc::new(first))
+        .scene(Arc::new(second))
+        .on_mismatch(MismatchPolicy::Error)
+        .build()
+        .unwrap();
+}
+
+#[test]
+fn a_released_container_carries_its_contents() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("carry", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("tray", "jar", [100.0, 200.0])
+        .instance_spec(InstanceSpec::new("jar", "jar", [0.0, 0.0]).attach("tray", "top"))
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+        .step("release", &["jar"], 0.5, 0.5, Params::new())
+        .step(
+            "move",
+            &["jar"],
+            0.5,
+            1.5,
+            Params::new().with("to", [300.0, 100.0]),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let exit = &scene.exit_state().instances;
+    assert_eq!(exit["jar"].parent, None);
+    assert_eq!(exit["pebble"].inside.as_deref(), Some("jar"));
+    assert!(near(&exit["pebble"], 300.0, 96.0), "{:?}", exit["pebble"]);
+}
+
+#[test]
+fn a_part_scaled_through_zero_swaps_for_a_copy_drawn_on_top() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("fold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("panel", "panel", [100.0, 200.0])
+        .step(
+            "tween",
+            &["panel"],
+            0.0,
+            1.0,
+            Params::new()
+                .with("part", "flap")
+                .with("scale", [-1.0, 1.0])
+                .with("easing", "linear"),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let tracks = &scene.timeline().tracks;
+    let (copy, original) = (
+        &tracks["panel--part-flap--flip"],
+        &tracks["panel--part-flap--unflipped"],
+    );
+    assert!(copy.pose_at(0.45).opacity < 0.01);
+    assert!(copy.pose_at(0.55).opacity > 0.99);
+    assert!(original.pose_at(0.45).opacity > 0.99);
+    assert!(original.pose_at(0.55).opacity < 0.01);
+    assert!(
+        (copy.pose_at(0.75).scale_x - tracks["panel--part-flap"].pose_at(0.75).scale_x).abs()
+            < 1e-9
+    );
+    let text = scene.timeline().root.to_string();
+    assert!(position(&text, "panel-body") < position(&text, "panel--part-flap--flip"));
+    assert!((scene.exit_state().instances["panel"].parts["flap"].scale_x + 1.0).abs() < 1e-9);
+    let folded = SceneBuilder::new("folded", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(InstanceSpec::new("panel", "panel", [100.0, 200.0]).part(
+            "flap",
+            PartState {
+                scale_x: -1.0,
+                ..PartState::default()
+            },
+        ))
+        .build()
+        .unwrap()
+        .output;
+    let tracks = &folded.timeline().tracks;
+    assert!(tracks["panel--part-flap--flip"].pose_at(0.0).opacity > 0.99);
+    assert!(tracks["panel--part-flap--unflipped"].pose_at(0.0).opacity < 0.01);
+}
