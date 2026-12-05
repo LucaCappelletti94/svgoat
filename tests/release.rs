@@ -615,3 +615,68 @@ fn a_join_that_detaches_an_instance_is_a_parent_difference() {
         [DifferenceKind::Parent]
     );
 }
+
+fn release_body(registry: &Registry, asset: &str) -> Result<(), BuildError> {
+    let theme = theme();
+    SceneBuilder::new("cut", VIEW, Duration::from_secs(1), registry, &theme)
+        .instance_spec(InstanceSpec::new("source", asset, [100.0, 100.0]))
+        .step(
+            "release",
+            &["source"],
+            0.5,
+            0.5,
+            Params::new().with("part", "body").with("as", "piece"),
+        )
+        .build()
+        .map(|_| ())
+}
+
+#[test]
+fn release_body_carries_reserved_anchors() {
+    let mut registry = Registry::empty();
+    registry.register_asset("shape", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g id="part-body"><rect width="20" height="20"/><circle id="anchor-origin" cx="1" cy="2" r="1"/><circle id="anchor-pivot" cx="3" cy="4" r="1"/></g></svg>"#).unwrap());
+    release_body(&registry, "shape").unwrap();
+}
+
+#[test]
+fn release_body_carries_top_level_clip_paths() {
+    let mut registry = Registry::empty();
+    registry.register_asset("shape", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><clipPath id="clip"><rect width="10" height="10"/></clipPath><g id="part-body" clip-path="url(#clip)"><rect width="20" height="20"/></g></svg>"#).unwrap());
+    release_body(&registry, "shape").unwrap();
+    assert!(
+        registry
+            .asset("shape/body")
+            .unwrap()
+            .render()
+            .find("clip")
+            .is_some()
+    );
+}
+
+#[test]
+fn release_body_drops_stumps_for_external_parts() {
+    let mut registry = Registry::empty();
+    registry.register_asset("shape", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g id="part-body"><rect width="20" height="20"/><g id="stump-lid"><rect width="2" height="2"/></g></g><g id="part-lid"><rect width="5" height="5"/></g></svg>"#).unwrap());
+    release_body(&registry, "shape").unwrap();
+    assert!(
+        registry
+            .asset("shape/body")
+            .unwrap()
+            .render()
+            .find("stump-lid")
+            .is_none()
+    );
+}
+
+#[test]
+fn release_body_reports_cut_errors_without_poisoning_other_assets() {
+    let mut registry = Registry::empty();
+    registry.register_asset("broken", SvgAsset::parse(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g id="outside"><rect width="10" height="10"/></g><g id="part-body"><use href="#outside" width="10" height="10"/></g></svg>"##).unwrap());
+    registry.register_asset("healthy", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g id="part-body"><rect width="20" height="20"/></g></svg>"#).unwrap());
+    assert!(matches!(
+        release_body(&registry, "broken"),
+        Err(BuildError::PartCut { asset, part, error: AssetError::Unsafe(_), .. })
+            if asset == "broken" && part == "body"
+    ));
+    release_body(&registry, "healthy").unwrap();
+}

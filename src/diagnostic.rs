@@ -160,6 +160,19 @@ pub enum BuildError {
         /// Requested part.
         part: String,
     },
+    /// A part's extracted drawing cannot form a valid asset.
+    #[error("scene `{scene}` cannot cut part `{part}` from asset `{asset}`, {error}")]
+    PartCut {
+        /// Scene id.
+        scene: String,
+        /// Asset registry name.
+        asset: String,
+        /// Requested part.
+        part: String,
+        /// Extraction failure.
+        #[source]
+        error: crate::asset::AssetError,
+    },
     /// Two instances share an id, or an id is not a lowercase identifier.
     #[error("scene `{scene}`: instance id `{id}` is duplicated or not [a-z][a-z0-9-]*")]
     InvalidInstanceId {

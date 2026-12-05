@@ -4,15 +4,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::animation::Animation;
-use crate::asset::{Asset, cut};
+use crate::asset::{Asset, AssetError, cut};
+
+type CutPart = OnceLock<Result<Option<Arc<dyn Asset>>, AssetError>>;
 
 /// Assets and animations by name. Holds code only, never storage access.
 #[derive(Clone, Default)]
 pub struct Registry {
     assets: BTreeMap<String, Arc<dyn Asset>>,
     animations: BTreeMap<String, Arc<dyn Animation>>,
-    /// Every part cut out of its asset, by `ASSET/PART`, made on first use.
-    parts: OnceLock<BTreeMap<String, Arc<dyn Asset>>>,
+    /// Part results cached independently by `ASSET/PART`.
+    parts: OnceLock<BTreeMap<String, CutPart>>,
 }
 
 impl Registry {
@@ -55,25 +57,41 @@ impl Registry {
     /// origin.
     #[must_use]
     pub fn asset(&self, name: &str) -> Option<&dyn Asset> {
-        match self.assets.get(name) {
-            Some(asset) => Some(asset.as_ref()),
-            None if name.contains('/') => self.parts().get(name).map(AsRef::as_ref),
-            None => None,
-        }
+        self.try_asset(name).ok().flatten()
     }
 
-    fn parts(&self) -> &BTreeMap<String, Arc<dyn Asset>> {
-        self.parts.get_or_init(|| {
+    pub(crate) fn try_asset(&self, name: &str) -> Result<Option<&dyn Asset>, AssetError> {
+        if let Some(asset) = self.assets.get(name) {
+            return Ok(Some(asset.as_ref()));
+        }
+        let Some((asset_name, part_name)) = name.rsplit_once('/') else {
+            return Ok(None);
+        };
+        let Some(asset) = self.assets.get(asset_name) else {
+            return Ok(None);
+        };
+        let parts = self.parts.get_or_init(|| {
             self.assets
                 .iter()
                 .flat_map(|(name, asset)| {
-                    asset.info().parts.iter().filter_map(move |part| {
-                        let piece: Arc<dyn Asset> = Arc::new(cut(asset.as_ref(), &part.name)?);
-                        Some((format!("{name}/{}", part.name), piece))
-                    })
+                    asset
+                        .info()
+                        .parts
+                        .iter()
+                        .map(move |part| (format!("{name}/{}", part.name), OnceLock::new()))
                 })
                 .collect()
+        });
+        let Some(part) = parts.get(name) else {
+            return Ok(None);
+        };
+        part.get_or_init(|| {
+            cut(asset.as_ref(), part_name)
+                .map(|piece| piece.map(|piece| Arc::new(piece) as Arc<dyn Asset>))
         })
+        .as_ref()
+        .map(|piece| piece.as_deref())
+        .map_err(Clone::clone)
     }
 
     /// An animation by name.

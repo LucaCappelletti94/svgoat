@@ -367,20 +367,23 @@ fn path_to<'e>(element: &'e Element, id: &str, path: &mut Vec<&'e Element>) -> b
 ///
 /// Returns `None` when the part has no drawing or bounds.
 ///
-/// # Panics
-/// Panics if the reconstructed asset fails validation.
-#[must_use]
-pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
+/// # Errors
+/// Returns [`AssetError`] when the extracted drawing cannot form a valid asset.
+pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError> {
     let info = asset.info();
-    let part = info.part(name)?;
+    let Some(part) = info.part(name) else {
+        return Ok(None);
+    };
     let mut drawing = asset.render();
     let mut defs = Vec::new();
     take_defs(&mut drawing, &mut defs);
     let mut path = Vec::new();
     if !path_to(&drawing, &format!("part-{name}"), &mut path) {
-        return None;
+        return Ok(None);
     }
-    let (cut_out, enclosing) = path.split_last()?;
+    let Some((cut_out, enclosing)) = path.split_last() else {
+        return Ok(None);
+    };
     let mut piece = (*cut_out).clone();
     piece.remove("id");
     for group in enclosing.iter().rev() {
@@ -407,6 +410,7 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
             false
         })
         .collect();
+    drop_external_stumps(&mut piece, &nested);
     let marker = |id: String, at: Point| {
         Element::new("circle")
             .with("id", id)
@@ -414,7 +418,10 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
             .with("cy", fmt_num(at.y))
             .with("r", "1")
     };
-    let bounds = Rect::from_points(part.bounds.corners().into_iter().chain([part.pivot]))?;
+    let Some(bounds) = Rect::from_points(part.bounds.corners().into_iter().chain([part.pivot]))
+    else {
+        return Ok(None);
+    };
     let mut svg = Element::new("svg")
         .with("xmlns", "http://www.w3.org/2000/svg")
         .with(
@@ -433,10 +440,12 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
     svg.push(marker("anchor-pivot".to_owned(), part.pivot));
     for carried in std::iter::once(part).chain(nested.iter().copied()) {
         for anchor in &carried.anchors {
-            if nested.iter().any(|inner| {
-                anchor.strip_prefix("pivot-") == Some(inner.name.as_str())
-                    || anchor.strip_prefix("axis-") == Some(inner.name.as_str())
-            }) {
+            if matches!(anchor.as_str(), "origin" | "pivot")
+                || nested.iter().any(|inner| {
+                    anchor.strip_prefix("pivot-") == Some(inner.name.as_str())
+                        || anchor.strip_prefix("axis-") == Some(inner.name.as_str())
+                })
+            {
                 continue;
             }
             if let Some(&at) = info.anchors.get(anchor) {
@@ -452,13 +461,24 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Option<SvgAsset> {
             svg.push(marker(format!("anchor-axis-{}", inner.name), end));
         }
     }
-    Some(SvgAsset::parse(&svg.to_string()).expect("cut part must remain a valid asset"))
+    SvgAsset::parse(&svg.to_string()).map(Some)
 }
 
-/// Moves every `defs` element under `element` into `defs`.
+/// Moves definitions and paint servers into `defs`.
 fn take_defs(element: &mut Element, defs: &mut Vec<Element>) {
     element.children.retain_mut(|child| match child {
-        Node::Element(inner) if inner.name == "defs" => {
+        Node::Element(inner)
+            if matches!(
+                inner.name.as_str(),
+                "defs"
+                    | "clipPath"
+                    | "mask"
+                    | "filter"
+                    | "linearGradient"
+                    | "radialGradient"
+                    | "pattern"
+            ) =>
+        {
             defs.push(std::mem::take(inner));
             false
         }
@@ -467,6 +487,24 @@ fn take_defs(element: &mut Element, defs: &mut Vec<Element>) {
             true
         }
         Node::Text(_) => true,
+    });
+}
+
+/// Removes stumps whose parts are absent from the extracted drawing.
+fn drop_external_stumps(element: &mut Element, parts: &[&Part]) {
+    element.children.retain_mut(|child| {
+        let Node::Element(inner) = child else {
+            return true;
+        };
+        if inner
+            .id()
+            .and_then(|id| id.strip_prefix("stump-"))
+            .is_some_and(|name| !parts.iter().any(|part| part.name == name))
+        {
+            return false;
+        }
+        drop_external_stumps(inner, parts);
+        true
     });
 }
 

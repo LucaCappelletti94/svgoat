@@ -2484,7 +2484,13 @@ impl<'a> Compositor<'a> {
         let asset_name = format!("{}/{part}", self.instances[target].spec.asset);
         let registry = self.registry;
         let asset = registry
-            .asset(&asset_name)
+            .try_asset(&asset_name)
+            .map_err(|error| BuildError::PartCut {
+                scene: scene.clone(),
+                asset: self.instances[target].spec.asset.clone(),
+                part: part.to_owned(),
+                error,
+            })?
             .ok_or_else(|| BuildError::UnknownAsset {
                 scene,
                 name: asset_name.clone(),
