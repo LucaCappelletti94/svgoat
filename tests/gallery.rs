@@ -357,8 +357,8 @@ fn scene_cards_report_both_boundaries_overlays_and_escaped_diagnostics() {
         "rotate: 30.0",
         "<td>label&lt;&amp;&quot;&#39;&gt;</td><td>readout on subject at (5.0, 6.0) scale 1.00×2.00 rot 15.0° skew 0.0° opacity 0.50 drawing digits showing &quot;5 &lt; 6 &amp; &#39;safe&#39;&quot;</td>",
         "<ul class=\"warnings\"><li>Check &lt;level&gt; &amp; &quot;dose&quot; &#39;now&#39;</li></ul>",
-        "id=\"gallery0-subject\"",
-        "id=\"gallery1-subject\"",
+        "id=\"gallery0-_6d69783c2622273e--subject\"",
+        "id=\"gallery1-_6d69783c2622273e--subject\"",
     ] {
         assert!(html.contains(expected), "{expected}");
     }
@@ -462,5 +462,51 @@ fn animated_previews_on_one_page_keep_their_own_keyframes() {
     assert_ne!(names[0], names[1]);
     for name in names {
         assert_eq!(html.matches(&format!("animation-name:{name}")).count(), 1);
+    }
+}
+
+#[test]
+fn seamed_gallery_previews_hold_and_fade_with_isolated_ids() {
+    let mut registry = Registry::standard();
+    registry.register_asset(
+        "jar",
+        SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60"><rect width="40" height="60" fill="role:ink"/></svg>"#,
+        )
+        .unwrap(),
+    );
+    let theme = theme();
+    let scene = svgoat::SceneBuilder::new(
+        "looped",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(svgoat::InstanceSpec::new("jar", "jar", [100.0, 250.0]))
+    .step(
+        "move",
+        &["jar"],
+        0.0,
+        2.0,
+        svgoat::Params::new().with("to", [300.0, 250.0]),
+    )
+    .seam(Duration::from_secs(1), Duration::from_millis(500))
+    .build()
+    .unwrap()
+    .output;
+    let mut gallery = Gallery::new(config());
+    gallery.scene(&scene, &[]);
+    gallery.scene(&scene, &[]);
+    let site = gallery.build();
+    let html = page(&site);
+    for (index, preview) in html.split("<div class=\"preview\">").skip(1).enumerate() {
+        let preview = preview.split_once("</div>").unwrap().0;
+        assert!(
+            preview.contains(&format!("id=\"gallery{index}-looped--scene--seam\"")),
+            "{preview}"
+        );
+        assert!(preview.contains("animation-duration:4s"), "{preview}");
+        assert!(preview.contains(&format!("id=\"gallery{index}-looped--jar\"")));
     }
 }

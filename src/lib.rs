@@ -35,7 +35,8 @@ pub use geom::{Point, Rect, ViewBox};
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;
 pub use scene::{
-    Caption, InstanceSpec, PlaceholderSpec, Scene, SceneBuilder, SceneSpec, StandardScene, StepSpec,
+    Caption, InstanceSpec, PlaceholderSpec, Scene, SceneBuilder, SceneSpec, Seam, StandardScene,
+    StepSpec,
 };
 pub use sequence::{Fade, MismatchPolicy, Sequence, SequenceBuilder};
 pub use state::SceneState;

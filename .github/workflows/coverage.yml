@@ -8,6 +8,9 @@ concurrency:
 jobs:
   coverage:
     runs-on: ubuntu-latest
+    env:
+      # Executed small functions otherwise report zero hits once several test binaries are merged.
+      RUSTFLAGS: -Zcross-crate-inline-threshold=never
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal --component llvm-tools-preview
@@ -17,6 +20,10 @@ jobs:
       - run: mkdir -p target/coverage
       - run: cargo +nightly llvm-cov --workspace --all-targets --release --no-report
       - run: cargo +nightly llvm-cov --workspace --doc --release --no-clean --lcov --output-path target/coverage/coverage.lcov
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: target/coverage/coverage.lcov
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: target/coverage/coverage.lcov

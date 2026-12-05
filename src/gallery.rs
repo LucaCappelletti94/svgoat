@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::{
-    Animation, Asset, Diagnostic, RenderCtx, Scene, Sequence, Svg, Theme, compile,
+    Animation, Asset, Diagnostic, RenderCtx, Scene, Sequence, Svg, Theme,
     playlist::Playlist,
     state::SceneState,
     theme::{Paint, PaintError},
@@ -173,10 +173,7 @@ impl Gallery {
             prefix: format!("gallery{}-", self.next_id),
             ..RenderCtx::default()
         };
-        format!(
-            "<div class=\"preview\">{}</div>",
-            compile::animated(scene.timeline(), &options)
-        )
+        format!("<div class=\"preview\">{}</div>", scene.render(&options))
     }
 
     /// Adds an animated demonstration and its parameter defaults.

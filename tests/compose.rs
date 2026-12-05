@@ -702,3 +702,192 @@ fn asset_style_paints_override_presentation_paints() {
         Some("fill:var(--svgoat-ink, #1A1A1A);fill:#FFFFFF;fill:var(--svgoat-paper, #FFFFFF)")
     );
 }
+
+/// The `@keyframes` body driving the element with `id`, found through its animation class.
+fn keyframes_of(svg: &str, id: &str) -> String {
+    let document = roxmltree::Document::parse(svg).unwrap();
+    let element = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some(id))
+        .unwrap_or_else(|| panic!("no `{id}` in {svg}"));
+    let class = element
+        .attribute("class")
+        .unwrap()
+        .split_whitespace()
+        .last()
+        .unwrap();
+    let css = document
+        .descendants()
+        .find(|node| node.has_tag_name(("http://www.w3.org/2000/svg", "style")))
+        .and_then(|node| node.text())
+        .unwrap();
+    let names = css
+        .split(&format!(".{class}{{animation-name:"))
+        .nth(1)
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap();
+    names
+        .split(',')
+        .map(|name| {
+            let body = css.split(&format!("@keyframes {name}{{")).nth(1).unwrap();
+            body[..=body.find("}}").unwrap()].to_owned()
+        })
+        .collect()
+}
+
+fn travelling(identifier: &str, back: bool, seam: Option<(f64, f64)>) -> svgoat::StandardScene {
+    let (registry, theme) = (registry(), theme());
+    let mut builder =
+        SceneBuilder::new(identifier, VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance_spec(jar([100.0, 250.0]))
+            .step(
+                "move",
+                &["jar"],
+                0.0,
+                1.0,
+                Params::new().with("to", [300.0, 250.0]),
+            );
+    if back {
+        builder = builder.step(
+            "move",
+            &["jar"],
+            1.0,
+            2.0,
+            Params::new().with("to", [100.0, 250.0]),
+        );
+    }
+    if let Some((hold, fade)) = seam {
+        builder = builder.seam(Duration::from_secs_f64(hold), Duration::from_secs_f64(fade));
+    }
+    builder.build().unwrap().output
+}
+
+#[test]
+fn infinite_renders_hold_the_last_frame_then_fade_through_the_loop() {
+    let seamed = travelling("looped", false, Some((1.0, 0.5)));
+    let plain = travelling("looped", false, None);
+    let svg = seamed.render(&RenderCtx::default()).into_string();
+    assert!(svg.contains("animation-duration:4s"), "{svg}");
+    let fade = keyframes_of(&svg, "svgoat-looped--scene--seam");
+    for expected in [
+        "0%{opacity:0;",
+        "12.5%{opacity:1;",
+        "87.5%{opacity:1;",
+        "100%{opacity:0;",
+    ] {
+        assert!(fade.contains(expected), "{expected} missing from {fade}");
+    }
+    let travel = keyframes_of(&svg, "svgoat-looped--jar");
+    let transforms: Vec<(&str, &str)> = travel
+        .split('}')
+        .filter_map(|frame| frame.split_once("%{transform:"))
+        .map(|(percent, rest)| (percent, rest.split(';').next().unwrap()))
+        .collect();
+    let at = |percent: &str| {
+        transforms
+            .iter()
+            .find(|(time, _)| *time == percent)
+            .unwrap_or_else(|| panic!("no {percent}% in {travel}"))
+            .1
+    };
+    assert_eq!(at("0"), at("12.5"), "the jar waits for the fade in");
+    assert_ne!(
+        at("12.5"),
+        at("37.5"),
+        "the jar moves for the scene's second"
+    );
+    assert_eq!(at("37.5"), at("100"), "the jar holds its last pose");
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let poster = |id: &str| {
+        document
+            .descendants()
+            .find(|node| node.attribute("id") == Some(id))
+            .unwrap()
+    };
+    assert_eq!(
+        poster("svgoat-looped--scene--seam").attribute("opacity"),
+        None,
+        "the still frame shows the scene"
+    );
+    let plain_svg = plain.render(&RenderCtx::default()).into_string();
+    let plain_document = roxmltree::Document::parse(&plain_svg).unwrap();
+    assert_eq!(
+        poster("svgoat-looped--jar").attribute("transform"),
+        plain_document
+            .descendants()
+            .find(|node| node.attribute("id") == Some("svgoat-looped--jar"))
+            .unwrap()
+            .attribute("transform"),
+        "the still frame is the scene's last frame"
+    );
+    let once = RenderCtx {
+        repeat: svgoat::Repeat::Once,
+        ..RenderCtx::default()
+    };
+    assert_eq!(seamed.render(&once), plain.render(&once));
+    let held = travelling("held", false, Some((1.0, 0.0)))
+        .render(&RenderCtx::default())
+        .into_string();
+    assert!(held.contains("animation-duration:3s"), "{held}");
+    let document = roxmltree::Document::parse(&held).unwrap();
+    let group = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some("svgoat-held--scene--seam"))
+        .unwrap();
+    assert_eq!(
+        group.attribute("class"),
+        None,
+        "a seam without fade only holds"
+    );
+}
+
+#[test]
+fn scenes_that_end_where_they_start_loop_without_a_seam() {
+    let mut specification = travelling("round", true, None).spec().clone();
+    let mut described = serde_json::to_value(&specification).unwrap();
+    described["seam"] = serde_json::json!({ "hold": 1.0, "fade": 0.5 });
+    specification = serde_json::from_value(described).unwrap();
+    let (registry, theme) = (registry(), theme());
+    let seamed = SceneBuilder::from_spec(specification, &registry, &theme)
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(
+        seamed.render(&RenderCtx::default()),
+        travelling("round", true, None).render(&RenderCtx::default())
+    );
+}
+
+#[test]
+fn relative_round_trips_loop_without_a_seam() {
+    let (registry, theme) = (registry(), theme());
+    let builder = SceneBuilder::new("round", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.4, 250.0]))
+        .step(
+            "move",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new().with("by", [33.3, 0.0]),
+        )
+        .step(
+            "move",
+            &["jar"],
+            1.0,
+            2.0,
+            Params::new().with("by", [-33.3, 0.0]),
+        );
+    let plain = builder.build().unwrap().output;
+    let seamed = SceneBuilder::from_spec(plain.spec().clone(), &registry, &theme)
+        .seam(Duration::from_secs(1), Duration::from_millis(500))
+        .build()
+        .unwrap()
+        .output;
+    assert!(seamed.seam().is_none());
+    assert_eq!(
+        seamed.render(&RenderCtx::default()),
+        plain.render(&RenderCtx::default())
+    );
+}
