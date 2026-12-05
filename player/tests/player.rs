@@ -1,0 +1,78 @@
+//! Host-side playlist loading and join reports.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use svgoat::playlist::Playlist;
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::{Params, Rect, Registry, SceneBuilder, SvgAsset, Theme};
+use svgoat_player::Player;
+
+#[test]
+fn player_loads_rendered_scenes_and_compares_exit_to_entry() {
+    let roles = [("ink", "#202020"), ("paper", "#ffffff")].map(|(name, color)| {
+        (
+            name.to_owned(),
+            Role {
+                color: color.parse().unwrap(),
+                pattern: None,
+            },
+        )
+    });
+    let theme = Theme::new(ThemeSpec {
+        min_delta_e: 10.0,
+        roles: BTreeMap::from(roles),
+    })
+    .unwrap();
+    let mut registry = Registry::standard();
+    registry.register_asset(
+        "marker",
+        SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="role:ink"/></svg>"#,
+        )
+        .unwrap(),
+    );
+    let scene = |identity: &str, start: f64, finish: f64| {
+        SceneBuilder::new(
+            identity,
+            Rect::new(0.0, 0.0, 200.0, 100.0),
+            Duration::from_secs(2),
+            &registry,
+            &theme,
+        )
+        .caption(identity, "Move marker")
+        .instance("marker", "marker", [start, 50.0])
+        .step(
+            "move",
+            &["marker"],
+            0.0,
+            2.0,
+            Params::new().with("to", [finish, 50.0]),
+        )
+        .build()
+        .unwrap()
+        .output
+    };
+    let first = scene("first", 20.0, 60.0);
+    let second = scene("second", 60.0, 100.0);
+    let nearby = scene("nearby", 60.25, 100.0);
+    let third = scene("third", 30.0, 80.0);
+    let playlist = Playlist::from_scenes("procedure", &[&first, &second, &nearby, &third]);
+    let player = Player::new(&serde_json::to_string(&playlist).unwrap()).unwrap();
+    let decoded: Playlist = serde_json::from_str(&player.scenes().unwrap()).unwrap();
+    assert_eq!(decoded, playlist);
+    assert_eq!(player.differences(0, 1).unwrap(), "");
+    assert_eq!(player.differences(0, 2).unwrap(), "");
+    let difference = player.differences(1, 3).unwrap();
+    assert!(
+        difference.starts_with("marker — Position — "),
+        "{difference}"
+    );
+    assert!(difference.contains("100"), "{difference}");
+    assert!(difference.contains("30"), "{difference}");
+    assert_eq!(difference.lines().count(), 1);
+    let backwards = player.differences(3, 0).unwrap();
+    assert!(backwards.starts_with("marker — Position — "), "{backwards}");
+    assert!(backwards.contains("80"), "{backwards}");
+    assert!(backwards.contains("20"), "{backwards}");
+}

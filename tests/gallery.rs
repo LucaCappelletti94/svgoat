@@ -1,0 +1,375 @@
+//! Gallery content and navigation contracts.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use svgoat::{
+    Diagnostic, DiagnosticCode, Rect, Registry, Scene, SceneState, SequenceBuilder, Severity,
+    SvgAsset, Theme, ThemeSpec,
+    gallery::{Gallery, GalleryConfig, Site},
+    state::{InstanceState, OverlayState, PartState},
+    theme::{PaintError, Pattern, Role},
+    timeline::Timeline,
+    xml::Element,
+};
+
+/// Supplies distinct paper, ink and patterned accent paints.
+fn theme() -> Theme {
+    Theme::new(ThemeSpec {
+        min_delta_e: 0.0,
+        roles: BTreeMap::from([
+            (
+                "ink".into(),
+                Role {
+                    color: "#000000".parse().unwrap(),
+                    pattern: None,
+                },
+            ),
+            (
+                "paper".into(),
+                Role {
+                    color: "#FFFFFF".parse().unwrap(),
+                    pattern: None,
+                },
+            ),
+            (
+                "accent".into(),
+                Role {
+                    color: "#FF0000".parse().unwrap(),
+                    pattern: Some(Pattern::Dots),
+                },
+            ),
+        ]),
+    })
+    .unwrap()
+}
+
+/// Configures a gallery without external destinations.
+fn config() -> GalleryConfig {
+    GalleryConfig {
+        title: "Equipment <&\"'>".into(),
+        issue_url: None,
+        issue_template: None,
+        player_url: None,
+    }
+}
+
+/// Finds the generated landing page.
+fn page(site: &Site) -> &str {
+    std::str::from_utf8(
+        &site
+            .files
+            .iter()
+            .find(|file| file.path == "index.html")
+            .unwrap()
+            .contents,
+    )
+    .unwrap()
+}
+
+#[test]
+fn asset_cards_list_features_and_render_each_state_with_isolated_paints() {
+    let asset = SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 40 60">
+        <defs><clipPath id="inside"><rect width="20" height="30"/></clipPath></defs>
+        <g id="part-body" clip-path="url(#inside)"><rect width="20" height="30" fill="slot:fluid"/></g>
+        <g id="state-open&amp;&quot;&apos;&lt;&gt;"><circle r="4" fill="role:accent"/></g>
+        <g id="state-closed"><rect width="10" height="10" style=" fill:role:ink;stroke:none;opacity:0.5; "/></g>
+        <circle id="anchor-tip" cx="20" cy="30" r="1"/>
+    </svg>"#).unwrap();
+    let mut gallery = Gallery::new(config());
+    gallery.asset(&asset, "vial <&\"'>", &theme()).unwrap();
+    gallery.asset(&asset, "second vial", &theme()).unwrap();
+    let site = gallery.build();
+    let html = page(&site);
+    for expected in [
+        "<title>Equipment &lt;&amp;&quot;&#39;&gt;</title>",
+        "<h1>Equipment &lt;&amp;&quot;&#39;&gt;</h1>",
+        "<h2>vial &lt;&amp;&quot;&#39;&gt;</h2>",
+        "<h2>second vial</h2>",
+        "<dt>Parts</dt><dd>body</dd>",
+        "<dt>States</dt><dd>open&amp;&quot;&#39;&lt;&gt;, closed</dd>",
+        "<dt>Anchors</dt><dd>tip</dd>",
+        "<dt>Slots</dt><dd>fluid</dd>",
+        "<figcaption>open&amp;&quot;&#39;&lt;&gt;</figcaption>",
+        "<figcaption>closed</figcaption>",
+        "viewBox=\"6 16 48 68\"",
+        "fill=\"#FFFFFF\"",
+        "fill=\"#E1E1E1\"",
+        "style=\"fill:#000000;stroke:none;opacity:0.5;\"",
+    ] {
+        assert!(html.contains(expected), "{expected}");
+    }
+    for prefix in ["asset0-0-", "asset0-1-", "asset1-0-", "asset1-1-"] {
+        assert!(html.contains(&format!("id=\"{prefix}inside\"")));
+        assert!(html.contains(&format!("url(#{prefix}inside)")));
+        assert!(html.contains(&format!("id=\"{prefix}svgoat-pattern-accent\"")));
+        assert!(html.contains(&format!("url(#{prefix}svgoat-pattern-accent)")));
+    }
+    for (index, figure) in html.split("<figure>").skip(1).enumerate() {
+        let svg = format!("{}</svg>", figure.split_once("</svg>").unwrap().0);
+        let root = Element::parse(&svg).unwrap();
+        let prefix = format!("asset{}-{}-", index / 2, index % 2);
+        let open = root.find(&format!("{prefix}state-open&\"'<>")).unwrap();
+        let closed = root.find(&format!("{prefix}state-closed")).unwrap();
+        assert_eq!(
+            open.get("display"),
+            if index % 2 == 0 { None } else { Some("none") }
+        );
+        assert_eq!(
+            closed.get("display"),
+            if index % 2 == 0 { Some("none") } else { None }
+        );
+    }
+    assert!(!html.contains("slot:fluid"));
+    assert!(!html.contains("role:ink"));
+    assert!(!html.contains("<footer>"));
+}
+
+#[test]
+fn stateless_asset_and_issue_links_escape_names_without_changing_destinations() {
+    let asset = SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="none"/></svg>"#,
+    )
+    .unwrap();
+    for (base, template, expected) in [
+        (
+            "https://example.test/new",
+            None,
+            "https://example.test/new?template=improvement.yml&amp;title=Improve%20asset%2Fa%20%3C%26%22%27%3E%20%CE%B2-_.~&amp;item=asset%2Fa%20%3C%26%22%27%3E%20%CE%B2-_.~",
+        ),
+        (
+            "https://example.test/new?labels=review#form",
+            Some("asset & scene.yml".into()),
+            "https://example.test/new?labels=review&amp;template=asset%20%26%20scene.yml&amp;title=Improve%20asset%2Fa%20%3C%26%22%27%3E%20%CE%B2-_.~&amp;item=asset%2Fa%20%3C%26%22%27%3E%20%CE%B2-_.~#form",
+        ),
+    ] {
+        let mut settings = config();
+        settings.issue_url = Some(base.into());
+        settings.issue_template = template;
+        let mut gallery = Gallery::new(settings);
+        gallery.asset(&asset, "a <&\"'> β-_.~", &theme()).unwrap();
+        let site = gallery.build();
+        let html = page(&site);
+        assert!(html.contains(&format!("href=\"{expected}\">Request improvement</a>")));
+        assert!(html.contains("<figcaption></figcaption>"));
+        assert!(html.contains("<dt>States</dt><dd></dd>"));
+        assert!(html.contains("fill=\"none\""));
+    }
+}
+
+#[test]
+fn invalid_asset_paints_return_errors_without_publishing_a_partial_card() {
+    for attribute in ["fill=\"role:missing\"", "style=\"fill:role:missing\""] {
+        let asset = SvgAsset::parse(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" {attribute}/></svg>"#
+        ))
+        .unwrap();
+        let mut gallery = Gallery::new(config());
+        assert_eq!(
+            gallery.asset(&asset, "invalid", &theme()),
+            Err(PaintError::UnknownRole("missing".into()))
+        );
+        assert!(!page(&gallery.build()).contains("<article>"));
+    }
+}
+
+struct ReportScene {
+    name: String,
+    timeline: Timeline,
+    entry: SceneState,
+    exit: SceneState,
+}
+
+impl Scene for ReportScene {
+    fn id(&self) -> &str {
+        &self.name
+    }
+    fn view_box(&self) -> Rect {
+        self.timeline.view_box
+    }
+    fn duration(&self) -> Duration {
+        Duration::from_secs(2)
+    }
+    fn entry_state(&self) -> &SceneState {
+        &self.entry
+    }
+    fn exit_state(&self) -> &SceneState {
+        &self.exit
+    }
+    fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+    fn assets_used(&self) -> Vec<&str> {
+        vec!["vial<&\"'>"]
+    }
+}
+
+/// Provides different boundary reports through the public scene interface.
+fn scene(name: &str) -> ReportScene {
+    let instance = InstanceState {
+        asset: "vial<&\"'>".into(),
+        x: 12.0,
+        y: 34.0,
+        scale_x: 2.0,
+        scale_y: 3.0,
+        rotate: 45.0,
+        skew_x: 0.0,
+        opacity: 0.75,
+        layer: 0,
+        bounds: Rect::new(0.0, 0.0, 20.0, 30.0),
+        state: Some("open<&\"'>".into()),
+        slots: BTreeMap::from([("fluid".into(), "accent".into())]),
+        parts: BTreeMap::from([(
+            "lid".into(),
+            PartState {
+                rotate: 30.0,
+                ..PartState::default()
+            },
+        )]),
+    };
+    let entry = SceneState {
+        instances: BTreeMap::from([("subject<&\"'>".into(), instance.clone())]),
+        overlays: BTreeMap::from([(
+            "label<&\"'>".into(),
+            OverlayState {
+                source: "readout".into(),
+                parent: Some("subject".into()),
+                x: 5.0,
+                y: 6.0,
+                scale_x: 1.0,
+                scale_y: 2.0,
+                rotate: 15.0,
+                skew_x: 0.0,
+                opacity: 0.5,
+                text: Some("5 < 6 & 'safe'".into()),
+                content: "digits".into(),
+                layer: 0,
+            },
+        )]),
+    };
+    ReportScene {
+        name: name.into(),
+        timeline: Timeline {
+            view_box: Rect::new(0.0, 0.0, 100.0, 100.0),
+            duration: 2.0,
+            defs: vec![],
+            root: Element::new("g").child(
+                Element::new("rect")
+                    .with("id", "subject")
+                    .with("width", "20")
+                    .with("height", "30"),
+            ),
+            tracks: BTreeMap::new(),
+        },
+        entry,
+        exit: SceneState {
+            instances: BTreeMap::from([(
+                "subject<&\"'>".into(),
+                InstanceState {
+                    x: 56.0,
+                    state: None,
+                    ..instance
+                },
+            )]),
+            overlays: BTreeMap::new(),
+        },
+    }
+}
+
+#[test]
+fn scene_cards_report_both_boundaries_overlays_and_escaped_diagnostics() {
+    let scene = scene("mix<&\"'>");
+    let diagnostic = Diagnostic {
+        code: DiagnosticCode::Animation,
+        severity: Severity::Warning,
+        message: "Check <level> & \"dose\" 'now'".into(),
+        location: svgoat::diagnostic::Location::default(),
+    };
+    let mut gallery = Gallery::new(config());
+    gallery.scene(&scene, &[diagnostic]);
+    gallery.scene(&scene, &[]);
+    let site = gallery.build();
+    let html = page(&site);
+    for expected in [
+        "<h2>mix&lt;&amp;&quot;&#39;&gt;</h2>",
+        "<p>2 elements · vial&lt;&amp;&quot;&#39;&gt;</p>",
+        "<td>subject&lt;&amp;&quot;&#39;&gt;</td><td>vial&lt;&amp;&quot;&#39;&gt;</td><td>12, 34</td><td>open&lt;&amp;&quot;&#39;&gt;</td><td>2 × 3, 45°, opacity 0.75</td>",
+        "{&quot;fluid&quot;: &quot;accent&quot;} / {&quot;lid&quot;: PartState",
+        "rotate: 30.0",
+        "<td>label&lt;&amp;&quot;&#39;&gt;</td><td>readout on subject at (5.0, 6.0) scale 1.00×2.00 rot 15.0° skew 0.0° opacity 0.50 drawing digits showing &quot;5 &lt; 6 &amp; &#39;safe&#39;&quot;</td>",
+        "<ul class=\"warnings\"><li>Check &lt;level&gt; &amp; &quot;dose&quot; &#39;now&#39;</li></ul>",
+        "id=\"gallery0-subject\"",
+        "id=\"gallery1-subject\"",
+    ] {
+        assert!(html.contains(expected), "{expected}");
+    }
+    let entry = html
+        .split_once("<summary>Entry</summary>")
+        .unwrap()
+        .1
+        .split_once("</details>")
+        .unwrap()
+        .0;
+    let exit = html
+        .split_once("<summary>Exit</summary>")
+        .unwrap()
+        .1
+        .split_once("</details>")
+        .unwrap()
+        .0;
+    assert!(entry.contains("<td>12, 34</td>"));
+    assert!(entry.contains("<th>Overlay</th>"));
+    assert!(exit.contains("<td>56, 34</td><td></td>"));
+    assert!(!exit.contains("<th>Overlay</th>"));
+    assert_eq!(html.matches("class=\"warnings\"").count(), 1);
+}
+
+#[test]
+fn animation_cards_show_required_and_default_parameters() {
+    let registry = Registry::standard();
+    let mut gallery = Gallery::new(config());
+    gallery.animation(
+        "move<&",
+        registry.animation("move").unwrap(),
+        &scene("demo"),
+        &[],
+    );
+    let site = gallery.build();
+    let html = page(&site);
+    assert!(html.contains("<h2>move&lt;&amp;</h2>"));
+    assert!(html.contains(">to</td><td>required</td>"));
+    assert!(html.contains(">easing</td><td>&quot;quad-in-out&quot;</td>"));
+}
+
+#[test]
+fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
+    let sequence = SequenceBuilder::new("route<&")
+        .scene(Arc::new(scene("first<&")))
+        .scene(Arc::new(scene("second<&")))
+        .build()
+        .unwrap();
+    let mut settings = config();
+    settings.player_url = Some("player/?mode=loop#screen".into());
+    let mut gallery = Gallery::new(settings);
+    gallery
+        .playlist(&sequence.output, &sequence.diagnostics)
+        .unwrap();
+    let site = gallery.build();
+    let html = page(&site);
+    assert!(html.contains("<h2>route&lt;&amp;</h2>"));
+    assert!(html.contains("<li>first&lt;&amp; · fade "));
+    assert!(html.contains("<li>second&lt;&amp;</li>"));
+    assert!(html.contains(
+        "href=\"player/?mode=loop&amp;playlist=..%2Fplaylist-0.json#screen\">Open in player</a>"
+    ));
+    assert!(html.contains("href=\"playlist-0.json\">Download playlist</a>"));
+    let downloaded = &site
+        .files
+        .iter()
+        .find(|file| file.path == "playlist-0.json")
+        .unwrap()
+        .contents;
+    let playlist: serde_json::Value = serde_json::from_slice(downloaded).unwrap();
+    assert_eq!(playlist["id"], "route<&");
+    assert_eq!(playlist["scenes"][0]["id"], "first<&");
+    assert_eq!(playlist["scenes"][1]["id"], "second<&");
+}
