@@ -128,6 +128,14 @@ fn manifest_records_inventory_motion_and_join_fades() {
             .iter()
             .any(|parameter| parameter["name"] == "to")
     );
+    let seal = value["composites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|composite| composite["id"] == "seal")
+        .unwrap();
+    assert_eq!(seal["roles"], json!(["container", "closure"]));
+    assert_eq!(seal["steps"][0]["animation"], "cap-on");
 }
 
 #[test]

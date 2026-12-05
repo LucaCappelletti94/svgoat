@@ -1,6 +1,7 @@
 //! Generic assets and animations every registry starts with.
 
 pub mod assets;
+pub mod composites;
 pub mod indicators;
 pub mod motions;
 pub mod process;
@@ -13,4 +14,5 @@ pub fn register(registry: &mut Registry) {
     motions::register(registry);
     process::register(registry);
     indicators::register(registry);
+    composites::register(registry);
 }

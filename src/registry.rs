@@ -5,14 +5,16 @@ use std::sync::{Arc, OnceLock};
 
 use crate::animation::Animation;
 use crate::asset::{Asset, AssetError, cut};
+use crate::composite::Composite;
 
 type CutPart = OnceLock<Result<Option<Arc<dyn Asset>>, AssetError>>;
 
-/// Assets and animations by name. Holds code only, never storage access.
+/// Assets, animations and composites by name. Holds code only, never storage access.
 #[derive(Clone, Default)]
 pub struct Registry {
     assets: BTreeMap<String, Arc<dyn Asset>>,
     animations: BTreeMap<String, Arc<dyn Animation>>,
+    composites: BTreeMap<String, Arc<Composite>>,
     /// Part results cached independently by `ASSET/PART`.
     parts: OnceLock<BTreeMap<String, CutPart>>,
 }
@@ -43,13 +45,27 @@ impl Registry {
         self
     }
 
-    /// Adds or replaces an animation.
+    /// Adds or replaces an animation, dropping a composite of the same name.
     pub fn register_animation(
         &mut self,
         name: impl Into<String>,
         animation: impl Animation + 'static,
     ) -> &mut Self {
-        self.animations.insert(name.into(), Arc::new(animation));
+        let name = name.into();
+        self.composites.remove(&name);
+        self.animations.insert(name, Arc::new(animation));
+        self
+    }
+
+    /// Adds or replaces a composite, dropping an animation of the same name.
+    pub fn register_composite(
+        &mut self,
+        name: impl Into<String>,
+        composite: Composite,
+    ) -> &mut Self {
+        let name = name.into();
+        self.animations.remove(&name);
+        self.composites.insert(name, Arc::new(composite));
         self
     }
 
@@ -98,6 +114,19 @@ impl Registry {
     #[must_use]
     pub fn animation(&self, name: &str) -> Option<&dyn Animation> {
         self.animations.get(name).map(AsRef::as_ref)
+    }
+
+    /// A composite by name.
+    #[must_use]
+    pub fn composite(&self, name: &str) -> Option<&Composite> {
+        self.composites.get(name).map(AsRef::as_ref)
+    }
+
+    /// Every composite, by name.
+    pub fn composites(&self) -> impl Iterator<Item = (&str, &Composite)> {
+        self.composites
+            .iter()
+            .map(|(name, composite)| (name.as_str(), composite.as_ref()))
     }
 
     /// Every asset, by name.

@@ -47,6 +47,9 @@ pub struct AssetInfo {
     pub slots: Vec<String>,
     /// Whether `data-closure="plug"` on the root marks a closure that seats and lifts without a turn.
     pub plug: bool,
+    /// Registry name of the animation `data-act` on the root says the drawing plays, for a
+    /// composite's `act:ROLE` inner steps.
+    pub act: Option<String>,
     /// The `id="inside"` shape marking where contents may show, the transforms around it folded
     /// into its own and its id dropped.
     #[serde(skip)]
@@ -189,7 +192,7 @@ pub enum OffenceKind {
 /// Conventions: `id="part-NAME"` groups are parts, `id="state-NAME"` groups are states,
 /// elements with `id="anchor-NAME"` mark points and are removed, `data-default-state` on the root
 /// picks the default state, `data-closure="plug"` on the root marks a closure seated without a turn,
-/// and colours use `role:NAME`, `role:NAME/PCT` or `slot:NAME` tokens.
+/// `data-act` on the root names the animation the drawing plays, and colours use `role:NAME`, `role:NAME/PCT` or `slot:NAME` tokens.
 /// Loading refuses content outside an element and attribute allow-list (scripts, event handlers,
 /// `<style>`, `<foreignObject>`, links, raster images, SMIL animation) and references that do not
 /// name an element of the same asset, so a drawing from an untrusted author is safe to inline.
@@ -240,6 +243,7 @@ impl SvgAsset {
             })
             .ok_or(AssetError::MissingViewBox)?;
         let default_state = root.remove("data-default-state");
+        let act = root.remove("data-act");
         let plug = is_plug(&mut root)?;
         let mut inside = None;
         interior(&root, local_transform(&root), &mut inside)?;
@@ -306,6 +310,7 @@ impl SvgAsset {
                 anchors,
                 slots,
                 plug,
+                act,
                 inside,
             },
             root,

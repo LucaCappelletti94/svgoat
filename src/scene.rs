@@ -11,6 +11,7 @@ use crate::animation::{
 };
 use crate::asset::{Asset, AssetInfo, paint_attributes};
 use crate::compile::{self, RenderCtx, Repeat};
+use crate::composite;
 use crate::diagnostic::{
     BuildError, Built, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError, Severity,
 };
@@ -388,6 +389,10 @@ pub struct SceneSpec {
     /// Steps; order among equal start times is kept.
     #[serde(default)]
     pub steps: Vec<StepSpec>,
+    /// Named points a point param takes as `mark:NAME`, so a composite works in every scene
+    /// defining the marks it names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<String, [f64; 2]>,
     /// Placeholder displays.
     #[serde(default)]
     pub placeholders: Vec<PlaceholderSpec>,
@@ -432,6 +437,7 @@ impl<'a> SceneBuilder<'a> {
                 remove: Vec::new(),
                 instances: Vec::new(),
                 steps: Vec::new(),
+                marks: BTreeMap::new(),
                 placeholders: Vec::new(),
                 element_limit: None,
                 seam: None,
@@ -515,6 +521,13 @@ impl<'a> SceneBuilder<'a> {
             start,
             end,
         });
+        self
+    }
+
+    /// Names point `at`, which a point param then takes as `mark:NAME`.
+    #[must_use]
+    pub fn mark(mut self, name: impl Into<String>, at: [f64; 2]) -> Self {
+        self.spec.marks.insert(name.into(), at);
         self
     }
 
@@ -1566,16 +1579,37 @@ impl<'a> Compositor<'a> {
     }
 
     fn run(mut self, spec: SceneSpec) -> Result<Built<StandardScene>, BuildError> {
-        let mut order: Vec<usize> = (0..spec.steps.len()).collect();
+        let mut acts: BTreeMap<_, _> = self
+            .instances
+            .iter()
+            .map(|placed| (placed.spec.id.as_str(), placed.asset.info().act.as_deref()))
+            .collect();
+        for step in &spec.steps {
+            if step.animation == RELEASE
+                && let Some(ParamValue::Text(name)) = step.params.get("as")
+            {
+                acts.entry(name.as_str()).or_insert(None);
+            }
+        }
+        let steps = composite::expand(
+            &self.scene,
+            self.duration,
+            &spec.steps,
+            self.registry,
+            &spec.marks,
+            &acts,
+        )?;
+        let mut order: Vec<usize> = (0..steps.len()).collect();
         order.sort_by(|&first, &second| {
-            let (first, second) = (&spec.steps[first], &spec.steps[second]);
+            let (first, second) = (&steps[first].1, &steps[second].1);
             first
                 .start
                 .total_cmp(&second.start)
                 .then_with(|| (second.animation == RELEASE).cmp(&(first.animation == RELEASE)))
         });
-        for index in order {
-            self.apply_step(index, &spec.steps[index])?;
+        for position in order {
+            let (index, step) = &steps[position];
+            self.apply_step(position, *index, step)?;
         }
         self.check_transfers()?;
         self.add_placeholders(&spec.placeholders)?;
@@ -1598,7 +1632,7 @@ impl<'a> Compositor<'a> {
             root,
             tracks,
         };
-        self.check_conflicts(&timeline);
+        self.check_conflicts(&timeline, &steps);
         self.check_bounds();
         let count = timeline.root.count() + timeline.defs.iter().map(Element::count).sum::<usize>();
         let limit = spec.element_limit.unwrap_or(DEFAULT_ELEMENT_LIMIT);
@@ -1751,17 +1785,13 @@ impl<'a> Compositor<'a> {
         Ok(indices)
     }
 
-    fn apply_step(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+    fn apply_step(
+        &mut self,
+        position: usize,
+        index: usize,
+        step: &StepSpec,
+    ) -> Result<(), BuildError> {
         let scene = self.scene.clone();
-        if !(step.start >= -1e-9 && step.start <= step.end && step.end <= self.duration + 1e-9) {
-            return Err(BuildError::InvalidSpan {
-                scene,
-                step: index,
-                start: step.start,
-                end: step.end,
-                duration: self.duration,
-            });
-        }
         if step.animation == RELEASE {
             return self.release(index, step);
         }
@@ -1813,7 +1843,10 @@ impl<'a> Compositor<'a> {
                 animation: step.animation.clone(),
                 message: error.0,
             })?;
-        let output = context.out;
+        let mut output = context.out;
+        for (_, channel) in &mut output.channels {
+            channel.step = Some(position);
+        }
         drop(targets);
         self.merge_output(index, step, &indices, overlay_base, output)
     }
@@ -1841,7 +1874,7 @@ impl<'a> Compositor<'a> {
             message,
         };
         let mut placed = Vec::with_capacity(channels.len());
-        for (path, mut channel) in channels {
+        for (path, channel) in channels {
             let slot = slot_for(indices, overlay_base, &path);
             match &slot {
                 Slot::Root(instance) | Slot::Part(instance, _) if *instance == usize::MAX => {
@@ -1863,7 +1896,6 @@ impl<'a> Compositor<'a> {
                 }
                 _ => {}
             }
-            channel.step = Some(index);
             placed.push((slot, channel));
         }
         let base = format!("{}:{}", step.animation, step.targets.join("+"));
@@ -2611,7 +2643,7 @@ impl<'a> Compositor<'a> {
             )
     }
 
-    fn check_conflicts(&mut self, timeline: &Timeline) {
+    fn check_conflicts(&mut self, timeline: &Timeline, steps: &[(usize, StepSpec)]) {
         let mut found = Vec::new();
         for (id, track) in &timeline.tracks {
             for (index, first) in track.channels.iter().enumerate() {
@@ -2652,8 +2684,8 @@ impl<'a> Compositor<'a> {
                 Severity::Warning,
                 format!(
                     "steps {} and {} both drive {prop:?} of `{id}`",
-                    first.unwrap_or_default(),
-                    second.unwrap_or_default()
+                    steps[first.unwrap_or_default()].0,
+                    steps[second.unwrap_or_default()].0
                 ),
                 location,
             );
