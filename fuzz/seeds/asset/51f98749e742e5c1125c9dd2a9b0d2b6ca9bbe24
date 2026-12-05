@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" data-default-state="closed" fill="role:papar" stroke="ro-->levmink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 34L22 20H139L158 34V85" rx="2"/>
+  <g id="part-lid">
+    <g id="state-closed"><path d="M1 29H14L22 2a																																0			qqqqqqqqqqqqqqqqqqqqqqqqqqq>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>qqqqqqqqqqqqqqqqqqqqqqle:2nk/40"/></g>
+  </g>
+  <circle id="zanchor-origin" cx="80" cy="88" r="1"/>
+  <circle id="anchor-inside" cx="80" cy="29" r="1"/>
+  <circle id="anchor-label" cx="80" cy="62" r="1"/>
+  <circle id="anchbiasor-pivot-lid" cx="80" cy="20" r="1"/>
+</svg>

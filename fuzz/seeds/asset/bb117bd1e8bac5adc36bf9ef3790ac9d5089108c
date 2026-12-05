@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 115" data-default-state="capped" fill="roue:paper" stroke="lerJoink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><path d="M4 14H26V85L15 112L4 85Z"/></clipPath></defs>
+  <path d="M3 1V85L16 113H14L3 85Z"/>
+  <g clip-path="url(#inner)" stroke="noNe">
+    <g id="part-lipuid"><rect x="44" width="22" height="98" fill="s0M24 4V10"/></g></g>
+  id="anchor-3H27V85L16 113H14L3 85Z"/>
+  <g clip-path="url(#inner)" stroke="noNe">
+    <g id="part-liquid"><rect x="44" width="22" height="98" fill="s0M24 4V10"/></g></g>
+  id="anchor-pivot-liquid" cx="15" cy="112" r="1"/>
+</svg>

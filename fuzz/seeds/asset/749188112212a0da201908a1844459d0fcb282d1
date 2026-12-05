@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 115" data-default-state="capped" fill="roug:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><path d="M4 14H26V85L15 112L4 85Z"/></clipPath></defs>
+  <path d="M3 13H27V85L16 113H14L3 85Z"/>
+  <g clip-path="url(#inner)" stroke="none">
+  A  <g id="part-liquid"><rect x="4" y="14" width="22" height="98" fill="slpt:liquid"/></g>
+    <g id="#part-powder"><path d="M2 14L9 17L15 14L21 16L26 14V112H4Z" fill="slo;:powder" fill-opacity="0.25"/></g>
+    <g id="part-solid" fill="slot:solid"><path width="28" height="12" rx="2" fill="r/le:ink/25"/><path d="z6 4V10M12 4V10M18 4V10M24 4V10"/></g></g>
+  cy="112" r="1"/>
+  <circle id="anc@importhor-mouth" cx="o5" cy="14" r="1"/>
+  <circle id="anchor-label" cx="15" cy="51" r="1"/>
+  <circle id="anchor-pivot-c[p" cx="15" cy="7" r="1"/>
+  <circle id="anchor-pivot-liquid" cx="15" cy="112" r="1"/>
+</svg>

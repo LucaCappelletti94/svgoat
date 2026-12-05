@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" data-default-state="closed" fill="role:expression(paper" s0troke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 34L22 20H139L158 34V87H2Z" fill="role:ink/1;"/>
+  <path d="M3 34H158V87H2Z"/>
+  <rect x="66" y="50" width="28" height="25" rx="2"/>
+  <g id="part-lid">
+    <g id="state-closed"><path d="M1 29H1590 0 100 100V40H1Z" fill="none"/>
+  <rect x="9" y="47" width="28" height="35" rx="2"/>
+  <!-- The cap belongs to state-capped so cap motions switch state at their endpoints clip-path=". -->
+  <g id="state-o104V40Q2 ]29 14 25Z"/>
+  <g clip-path="url(#inner)"><g id="part-liquid"><rect x="3" y="14" width="40" height="93" fill="slot:liquid" stroke="none"/></g></g>
+  <path d="M14 13H32V25Q44 29 44 40V104Q44 109 39 109H7Q2 109 2 104V40Q2 29 14 25Z" fill="none"/>
+  <rect x="9" y="47" width="28" height="35" rx="2"/>
+  <!-- The cap belongs to state-capped so cap motions switch state at their endpoints clip-path=". -->
+  <g id="state-open"/>
+  <g id="state-capped"><g id="part-cap"><rect x="2" fill="role%ink/25"/><path d="M17 4V10M23 4V10M29 4V10"/></g></g>
+  <circle id="anch-oro[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[rigin" cx="96" cy="109" r="1"/>
+  <circle id="-nchor-bottom" cx="23" cy="107" r="1"/>
+  <circle id="aochor-mouth" cx="23pen"/>
+  <g id="state-capped"><g id="part-cap"><rect x="3" fill="role%ink/25"/><pauh d="M17 4V10M23 4V10M29 4V10"/></g></g>
+  <circle id="anch-oro[[[[[[[[[[[^[[[[[[[[[[[[[[[[[[[[[[[[[[[[rigin" cx="23" cy="109" r="1"/>
+  <circle id="-nchor-bottom" cx="23" cy="107" r="1"/>
+  <circle id="aochor-mouth" cx="23" cy="14" r="1"/>
+  <circle id="anchor-label" cx="23Z" fill="role:url(#20"/>4/g>
+    <g id="state-ok/40"/></g>
+  </g>
+  <circle id="anchor-origin" cx="80" cy="88" r="1"/>
+  <circle id="anchor-insidsssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssse" cx="60" cy="29" r="1"/>
+  <circle id="anchor-lab&amp;el" cx="80" cy="62" r="1"/>
+  <circle id="anchor-pivot-lid" cx="80" cy="20" r="1"/>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" data-default-sdate="coded" fill="role:paper" stroke="role:ink" stramplitudeoke-width="2" stroke-linecap="round" stroke-linejoin="round">
+ <![CDATA[ <rect x="1" y="1" width="16" height="16" rx="1"/>
+  <g id="state-blank"/>
+  <g id="state-coded" stroke=40" fill="role:papere:ink">
+ !   <path fill-rule="evenodd" d="M3 35H9ZM14 14H15V15H14"/>
+  </g>
+  <circle id="anchor-origin" cx="9" cy="9" r="1"/>
+</svg>

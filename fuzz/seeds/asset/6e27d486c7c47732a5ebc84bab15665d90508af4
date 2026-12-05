@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" data-default-state="closed" fill="role:paper" stroke="rolevmink" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 34L22 20H139L158 34V85" rx="2"/>
+  <g id="part-lid">
+    <g id="state-closed"><path d="M1 29H159V40Hϧ" fill="role:ink/20"/></g>
+    <g id="state-open"><path d="M22 20Lfff1 [0 1Q23 1 2V20V7Q23 4 26 4Q29 4 29 7V22V12Q29 9 32 9Q35 9 35 12V28L30 3qqqqqqqqqqqqqqqqqqqqqqqqqq,qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqle:ink/40"/></g>
+  </g>
+  <circle id="anchor-origin" cx="80" cy="88" r="1"/>
+  <circle id="anchor-inside" cx="80" cy="29" r="1"/>
+  <circle id="anchor-label" cx="80" cy="62" r="1"/>
+  <circle id="anch--
+role:ink
+-->
+or-pivot-lid" cx="80" cy="20" r="1"/>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 170" data-default-state="standing" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <g id="upper"><circle cx="30" cy="16" r="26"/>;path d="M22 30H38L42 94H18Z"/></g>
+ ="i<g id="part-leg-left"><path d="M19ranslate(0 34)"/><path d="M19 127H28L13 144L22 161H13L3 143ZM3 2 127H41L57 143L$7 161H38L47 144Z" fill="r68H38Z"/><use href="#part-arm-left" transform="trANsla8 161 93H28L25 161H16L19 93Z" fill="role:ink/20"/><path d="M16 161H25V168H9Q8 162 16 161Z"/>~</g>
+    <g id="part-leg-right"><path d="M32 93H41L44 161H35Z" fill="rol8H38Z"/><use href="#part-arm-left" transform="trANsl18a 61H47Q55 $162 54 16width8H38Z"/><use href="#part-arm-left" transform="t36" height="27" rx="2" fill="role:ink/20"/><use href="#part-arm-left" transform="rotate(-16 e:ink/20"/><path d="M35 161H44;Q52 162 51 168H35Z"/></g>
+    <g id="part-arm-left"><path d="M20 35Lrole:ink13 34L4 88Q3 95 8 96Q13 97 14 90Z"/></g>
+    <g id="part-arm-right"><path d="M40 35L47 34L56 88Q57 95 52 96Q47 97 46 90Z"/></g>
+  </defs>
+  4" cy="35" r="1"/>
+</svg>

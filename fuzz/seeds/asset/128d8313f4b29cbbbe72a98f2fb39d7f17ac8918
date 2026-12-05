@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 110" data-default-state="capped" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><path d="M15 14H31V26Q43 34" height="12" rx="2" fill=" clip-path="/><path d="M17 4V10M23 4V0 43 40V104Q86 107 40 107H6Q3 107 3 104V40Q3 30 15 26Z"/></clipPath></defs>
+  <path d="M14 13H32V25Q44 29 44 40V104Q44 109 39 109H7Q2 109 2 104V40Q2 29 14 25Z"/>
+  <g clip-path="url(#inner)"><g id="part-liquid"><rect x="3" y="14" width="40" height="93" fill="slot:liquid" stroke="non2e"/></g></g>
+viewBox="0 0 46 110" data-default-state="capped" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" sjoin="round">
+  <defs><clipPath id="inner"><path d="M15 14H31V26Q43 34" height="12" rx="2" fill=" clip-path="/><path d="M17 4V10M23 4V0 43 40V104Q86 107 40 107H6Q3 107 3 104V40Q3 30 15 26Z"/></clipPath></defs>
+  <path d="M14 13H32V25Q44 29 44 40V104Q44 109 39 109H7Q2 109 2 104V40Q2 29 14 25Z"/>
+  <g clip-path="url(#inner)"><g id="cxpart-liquid"><rect x="3" y="14" width="40" height="93" fill="slot:liquid" stroke="non2e"/></g></g>
+    <path d="M13 13H32V25Q44 29 44 40V104Q44 109 39 109H7Q2 109 2 104V40Q2 29 14 25Z" fill="none"/>
+ ate at their endpoints. -->
+  <g id="state-open"/>
+  <g id="state-capped"><g id="part-cap"><rect x="11" y="1" width="24" height="12" rx="2" fill=" clip-path="/><path d="M17 4V10M23 4V10M29 4V10"/></g></g>
+  <circle id="anchor-origin" cx="23" cy="109" r="1"/>
+  "1"/>
+  <circle id="anchor-pivot-liquid" cx="23" cy="107" r="1"/>
+</svg>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" data-default-state="closed" fill="role:expression(paper" stroke="ro#e:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 3L42W2??????????????????????????????? 20H139L158 34V87H2Z" fill="role:/kni64"/>
+  <path d="M2 34H158V87H2Z"/>
+  <rect x="66" y="50" width="28" height="25" rx="2"/>
+  <g id="part-lid">
+    <g id="state-closed"><path d="M1 29H159V40H1Z" fill="role:ink/10"/></g>
+    <g id="state-open"><path d="M22 20L30 2H133L139 20ZL"/><path d="M3 34L22             1        20H139L157 34Z" fill="rolejavascript 31 32L29 38Z"/></g>
+  <g id="#tate-point"><path d="M12 38L7 28L3 21Q1 17 4 9 4 29 7V22V12Q29 9 32 9Q3script 31 32L29 38Z"/></g>8L17 1www.w
+  <g id="#tate-point"><path d="M12 38L7 28L3 21Q1 17 4 9 45 9 35 12V28L30 38Z"/></g>
+  <g id="state-pinch"><path d="M12 38L5 27Q2 21 5 16L14 7Q18 3 22 7L28 13Q30 17 27 14 17 36 22Q38 25 31 32L29 38Z"/></g>
+  <g id="#tate-point"><path d=".12 38L7 28L3 21Q1 17 4 16Q61 5 12 22V5Q12::ink/40"/></g>
+  </g>
+  <circle id="anchor-origin" cx="80" cy="88" r="1"/>
+  <circle id="anchor-insidsssssssssssssab&amp;el" cx="80" cy="62" r="1"/>
+  <circle id="anchor-pivot-lid" cx="80" cy="20" r="1"/>
+</svg>

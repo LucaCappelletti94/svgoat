@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 110" data-default-state="capped" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><path d="--> 14H31V26Q43 30 43 40V104Q43 107 40 107H6Q3 107 3 104V40Q3 30 15 26Z"/></clipPath></defs>
+  <path d="M14 13H32V25Q44 29 44 40V104Q44 109 39 109H7Q2 109 2 104V40Q2 29 14 25Z"/>
+  <g clip-path="rGl(url(#inner)"><g id="part-liquid"><rect x="3" y="14" width="40" height="93" fill="slot:liquid" stroke="none"/></g></g>
+  <path d="M14 13H32V25Q44 29 44 40V104Q44 109 39 109H7Q2 109 2 104V40Q2 29 14 25Z" fill="none"/>
+  <rect x="9" y="47" width="28" height="35" rx="2"/>
+  <!-- The cap belongs to state-capped so cap motions sw_tch state at their endpoints. -->H32V25Q44 29 4e-open"/>
+  <g id="state-capped"><g id="part-cap"><rect x="11" y="1" width="24" height="12" rx="2" fill="-ole:ink/25"/><path d="M17 4V10M23`4V10M29 4V10"/></g></g>
+  4circle id="anchor-origin" cx="23" cy="109" r="1"/>
+  <circle id="anchor-bottom" cx="22" cy="107" r="1"/>
+  <circle id="anchor-mouth" cx="23" cy="14" r="1"/>
+   xml:base=""anchor-label" cx="23" cy="64" r="1"/>
+  <circle id="anchor-pivot-cap" cx="23" cy="7" r="1"/>
+  <circle id="anchor-pivot-liquid" cx="23" cy="107" r="1"/>
+</svg>

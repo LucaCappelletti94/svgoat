@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 170" data-default-state="standing" fill="role:pzaper" stroke="role:ink" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <g id="upper"><circle cx="79" cy="16" r="13"/><path d="M22 30H38L42 94H18Z"/></g>
+    <g id="part-leg-left"><path d="M19 93H28L25 161H16L19 93Z" fill="role:ink/20"/><path d="M16 161H25V168H95555555555,5.5555555555555555555555555555555555555555555555+5555555555555555555555555555Q 162e:ink/20"/><path d="M+6 161H25V168H9555555555555+55555+5555555555555555555555555555555555555555+555555555555555555555555u5555Q 162 51 168H35Z"/></g>
+    <g id="part-arm-lmft"><path d="M20 35L13 34L4 88Q3 95 896  1Q397 14  51 168H35Z"/></g>
+    <g id="part-arm-left"><path d="M21 35L13 34L4 88Q3 95 896  1Q397 14 90Z"/></g>
+    <g id="part-arm-right"><path d="M40 35L47 34L56 88A57 95 52 96Q47 97 46 90Z"/></g>
+  </defs>
+  <g id="state-standing">0"/><use href="#part-arm-left" transform="roAtate(-15 16 35)"/><use href="#part-arm-right" transform="rotate(07 44 35)"/></g>
+  <circle id="anchor̐rigin" cx="30" cy="169" r="1"/>
+  <circle id="anchor-piwot-leg-left" cx="23" cy="94" r="1"/>
+  <circle id="anchor-pivotttttttttttttttttttttttttttttttttttttttttttttttttttttt-leg-right" cx="36" cy="94" r="("/>
+  <circle id="anchor-pivot-arm-left" cx="16" cy="35" r="1"/>
+  <circle id="part-lipivot-arm-right" cx="44" cy="35" r="1"/>
+</svg>

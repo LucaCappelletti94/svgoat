@@ -171,6 +171,8 @@ fn unapproved_css_functions_are_refused_in_attributes_and_styles() {
         "IMAGE-SET('https://example.com/beacon.png' 1x)",
         "rgb(image-set('https://example.com/beacon.png' 1x))",
         "/*'*/image-set('https://example.com/beacon.png' 1x)",
+        "URL(#shade)",
+        "uRl(#dot)",
     ] {
         assert_eq!(
             offences(&asset(&format!(
@@ -192,6 +194,29 @@ fn unapproved_css_functions_are_refused_in_attributes_and_styles() {
                 "svg/rect",
                 OffenceKind::Style {
                     property: "mask".to_owned(),
+                    value: value.to_owned(),
+                }
+            )],
+        );
+    }
+}
+
+#[test]
+fn quoted_external_urls_and_expressions_are_refused() {
+    for value in [
+        "'url(YY#p)'",
+        "'x' 'URL(https://example.com/a.png)'",
+        "'expression(alert(1))'",
+        "'a' 'EXPRESSION(1)'",
+    ] {
+        assert_eq!(
+            offences(&asset(&format!(
+                r#"<rect width="1" height="1" style="font-family:{value}"/>"#
+            ))),
+            [offence(
+                "svg/rect",
+                OffenceKind::Style {
+                    property: "font-family".to_owned(),
                     value: value.to_owned(),
                 }
             )],
@@ -222,11 +247,11 @@ fn inkscape_style_declarations_are_dropped() {
 #[test]
 fn local_urls_colors_transforms_and_quoted_font_names_load() {
     let text = asset(
-        r#"<g transform="translate(2 3) rotate(10) scale(2) skewX(5) skewY(4) matrix(1 0 0 1 0 0)"><rect width="1" height="1" fill="RGB(10 20 30)" stroke="rgba(10,20,30,0.5)" style="fill:hsl(10 20% 30%);stroke:hsla(10,20%,30%,0.5);filter:URL(#shade)"/><text font-family="'Sans (Regular)'">x</text></g>"#,
+        r#"<g transform="translate(2 3) rotate(10) scale(2) skewX(5) skewY(4) matrix(1 0 0 1 0 0)"><rect width="1" height="1" fill="RGB(10 20 30)" stroke="rgba(10,20,30,0.5)" style="fill:hsl(10 20% 30%);stroke:hsla(10,20%,30%,0.5);filter:url(#shade)"/><text font-family="'Sans (Regular)'">x</text></g>"#,
     );
     let rendered = SvgAsset::parse(&text).unwrap().render().to_string();
     assert!(rendered.contains("RGB(10 20 30)"), "{rendered}");
-    assert!(rendered.contains("URL(#shade)"), "{rendered}");
+    assert!(rendered.contains("url(#shade)"), "{rendered}");
     assert!(rendered.contains("Sans (Regular)"), "{rendered}");
 }
 
