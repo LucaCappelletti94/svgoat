@@ -289,6 +289,7 @@ fn animated_scene(name: &str) -> ReportScene {
                     svgoat::timeline::Key::new(2.0, 10.0),
                 ],
             )],
+            poster: Vec::new(),
         },
     );
     scene
