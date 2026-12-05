@@ -1342,3 +1342,155 @@ fn simultaneous_release_and_contain_omit_only_the_empty_free_interval() {
         assert_eq!(exit.instances["tag"].parent.as_deref(), Some("leaf"));
     }
 }
+
+struct TranslateAtStart {
+    part: bool,
+}
+
+impl svgoat::animation::Animation for TranslateAtStart {
+    fn requirements(&self, _: &Params) -> svgoat::animation::Requirements {
+        svgoat::animation::Requirements::exactly(vec![svgoat::animation::TargetReq::new("holder")])
+    }
+
+    fn params(&self) -> Vec<svgoat::animation::ParamSpec> {
+        Vec::new()
+    }
+
+    fn apply(
+        &self,
+        context: &mut svgoat::animation::AnimationContext<'_>,
+    ) -> Result<(), svgoat::animation::AnimError> {
+        let target = if self.part {
+            svgoat::animation::TargetPath::Part(0, "bin".to_owned())
+        } else {
+            svgoat::animation::TargetPath::Root(0)
+        };
+        context.animate(
+            target,
+            svgoat::timeline::Prop::TranslateX,
+            vec![svgoat::timeline::Key::new(context.start(), 10.0)],
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn transfers_check_the_final_holder_frame_at_the_start() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_animation("translate-root", TranslateAtStart { part: false });
+    registry.register_animation("translate-part", TranslateAtStart { part: true });
+    for animation in ["contain", "place-into"] {
+        for transfer_first in [false, true] {
+            for container in ["jar", "cart"] {
+                for (motion, start, end, refused) in [
+                    ("fade", 1.0, 2.0, true),
+                    ("move", 1.0, 2.0, true),
+                    ("fade", 0.0, 1.0, false),
+                    ("move", 0.0, 1.0, false),
+                ] {
+                    let mut builder =
+                        SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
+                            .instance(container, container, [200.0, 200.0])
+                            .instance("pebble", "pebble", [190.0, 150.0]);
+                    for transfer in [transfer_first, !transfer_first] {
+                        builder = if transfer {
+                            builder.step(animation, &["pebble", container], 1.0, 3.0, Params::new())
+                        } else {
+                            builder.step(
+                                if motion == "fade" {
+                                    motion
+                                } else if container == "cart" {
+                                    "translate-part"
+                                } else {
+                                    "translate-root"
+                                },
+                                &[container],
+                                start,
+                                end,
+                                if motion == "fade" {
+                                    Params::new().with("from", 0.0).with("to", 1.0)
+                                } else {
+                                    Params::new()
+                                },
+                            )
+                        };
+                    }
+                    let result = builder.build();
+                    if refused
+                        && !(animation == "place-into" && motion == "move" && !transfer_first)
+                    {
+                        let error = result.unwrap_err();
+                        assert!(
+                            matches!(
+                                &error,
+                                BuildError::PlaceInto {
+                                    error: PlaceError::TransparentContainer,
+                                    ..
+                                }
+                            ) && motion == "fade"
+                                || matches!(&error, BuildError::PlaceInto { error: PlaceError::Moving(element), .. } if element == container)
+                                    && motion == "move",
+                            "{animation} {container} {error}"
+                        );
+                    } else {
+                        assert_eq!(
+                            result.unwrap().output.exit_state().instances["pebble"]
+                                .inside
+                                .as_deref(),
+                            Some(container)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn contain_refuses_running_subtree_state_changes_and_accepts_the_endpoint() {
+    let (registry, theme) = (registry(), theme());
+    for attached in [false, true] {
+        for (end, accepted) in [(1.0, true), (2.0, false)] {
+            let label = InstanceSpec::new("label", "qr-label", [190.0, 150.0]).state("blank");
+            let label = if attached {
+                label.attach("carrier", "top")
+            } else {
+                label
+            };
+            let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(3), &registry, &theme)
+                .instance("jar", "jar", [200.0, 200.0])
+                .instance("carrier", "jar", [190.0, 150.0])
+                .instance_spec(label)
+                .step(
+                    "set-state",
+                    &["label"],
+                    0.0,
+                    end,
+                    Params::new().with("to", "coded"),
+                )
+                .step(
+                    "contain",
+                    &[if attached { "carrier" } else { "label" }, "jar"],
+                    1.0,
+                    1.0,
+                    Params::new(),
+                )
+                .build();
+            if accepted {
+                assert_eq!(
+                    result.unwrap().output.exit_state().instances["label"]
+                        .state
+                        .as_deref(),
+                    Some("coded")
+                );
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(&error, BuildError::PlaceInto { animation: "contain", error: PlaceError::Moving(element), .. }
+                        if element.starts_with("label") && element.ends_with("--state-coded")),
+                    "{error}"
+                );
+            }
+        }
+    }
+}

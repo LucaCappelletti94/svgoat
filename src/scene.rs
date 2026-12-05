@@ -836,7 +836,7 @@ impl Mount {
     }
 }
 
-/// A `place-into` transfer, checked once every step is applied.
+/// A containment transfer, checked once every step is applied.
 struct Transfer {
     step: usize,
     animation: &'static str,
@@ -845,6 +845,8 @@ struct Transfer {
     container: usize,
     /// Part of the container carrying its `inside` anchor.
     part: Option<String>,
+    holder: Frame,
+    item_opacity: f64,
     start: f64,
     end: f64,
 }
@@ -3092,6 +3094,8 @@ impl<'a> Compositor<'a> {
             source: item,
             container,
             part,
+            holder,
+            item_opacity: landed.opacity,
             start,
             end: if animation == CONTAIN { start } else { end },
         });
@@ -3227,6 +3231,32 @@ impl<'a> Compositor<'a> {
     /// Rejects transfers while their required frames move.
     fn check_transfers(&self) -> Result<(), BuildError> {
         for transfer in &self.transfers {
+            let fail = |error| BuildError::PlaceInto {
+                animation: transfer.animation,
+                scene: self.scene.clone(),
+                step: transfer.step,
+                instance: transfer.item.clone(),
+                error,
+            };
+            let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+            let holder = match &transfer.part {
+                Some(part) => self.part_frame(transfer.container, part, transfer.start, &pose),
+                None => self.frame(transfer.container, transfer.start, &pose),
+            };
+            if transfer.item_opacity > holder.opacity * (1.0 + 1e-9) {
+                return Err(fail(PlaceError::TransparentContainer));
+            }
+            if holder
+                .affine
+                .matrix()
+                .into_iter()
+                .zip(transfer.holder.affine.matrix())
+                .any(|(actual, captured)| (actual - captured).abs() > 1e-9)
+            {
+                return Err(fail(PlaceError::Moving(
+                    self.instances[transfer.container].spec.id.clone(),
+                )));
+            }
             let mut slots = self.carriers(transfer.container);
             slots.push(Slot::Root(transfer.container));
             if let Some(part) = &transfer.part {
@@ -3238,7 +3268,11 @@ impl<'a> Compositor<'a> {
             }
             if transfer.animation == CONTAIN {
                 slots.extend(self.carriers(transfer.source));
-                slots.extend(self.slots_of(&self.subtree(transfer.source)));
+                let instances = self.subtree(transfer.source);
+                slots.extend(self.slots_of(&instances));
+                if let Some(element) = self.moving_state(&instances, transfer.start) {
+                    return Err(fail(PlaceError::Moving(element)));
+                }
             }
             let during =
                 |(from, to): (f64, f64)| from < transfer.end - 1e-9 && to > transfer.start + 1e-9;
@@ -3246,13 +3280,7 @@ impl<'a> Compositor<'a> {
                 slots.contains(slot) && channel.active_span().is_some_and(during)
             });
             if let Some((slot, _)) = moving {
-                return Err(BuildError::PlaceInto {
-                    animation: transfer.animation,
-                    scene: self.scene.clone(),
-                    step: transfer.step,
-                    instance: transfer.item.clone(),
-                    error: PlaceError::Moving(self.slot_element(slot)),
-                });
+                return Err(fail(PlaceError::Moving(self.slot_element(slot))));
             }
         }
         Ok(())
@@ -3442,15 +3470,7 @@ impl<'a> Compositor<'a> {
                 slots.contains(slot) && channel.active_span().is_some_and(under_way)
             })
             .map(|(slot, _)| self.slot_element(slot))
-            .or_else(|| {
-                self.states
-                    .iter()
-                    .find(|change| {
-                        instances.contains(&change.target)
-                            && under_way((change.time, change.time + change.fade))
-                    })
-                    .map(|change| state_id(&self.instances[change.target].key, &change.state))
-            });
+            .or_else(|| self.moving_state(instances, time));
         match moving {
             Some(element) => Err(BuildError::Release {
                 scene: self.scene.clone(),
@@ -3460,6 +3480,17 @@ impl<'a> Compositor<'a> {
             }),
             None => Ok(()),
         }
+    }
+
+    fn moving_state(&self, instances: &[usize], time: f64) -> Option<String> {
+        self.states
+            .iter()
+            .find(|change| {
+                instances.contains(&change.target)
+                    && change.time < time - 1e-9
+                    && change.time + change.fade > time + 1e-9
+            })
+            .map(|change| state_id(&self.instances[change.target].key, &change.state))
     }
 
     /// Appends a copy of instance `source` as `spec`, shown from `time`, its root posed at `pose`
