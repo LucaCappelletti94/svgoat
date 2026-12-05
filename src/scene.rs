@@ -3593,32 +3593,36 @@ impl<'a> Compositor<'a> {
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
         for (index, placed) in self.instances.iter().enumerate() {
             let mut ever_visible = false;
-            let inside: Vec<bool> = times
+            let samples: Vec<(bool, bool)> = times
                 .iter()
                 .map(|&time| {
                     let frame = self.frame(index, time, &pose);
                     let bounds: Rect = frame.affine.apply_rect(&placed.asset.info().view_box);
-                    if frame.opacity > 0.01 && bounds.intersects(&self.view_box) {
+                    let shown = frame.opacity > 0.01;
+                    if shown && bounds.intersects(&self.view_box) {
                         ever_visible = true;
                     }
-                    self.view_box.contains_rect(&bounds, 0.5)
+                    (self.view_box.contains_rect(&bounds, 0.5), shown)
                 })
                 .collect();
             let checked = match (
-                inside.iter().position(|&whole| whole),
-                inside.iter().rposition(|&whole| whole),
+                samples.iter().position(|&(whole, _)| whole),
+                samples.iter().rposition(|&(whole, _)| whole),
             ) {
                 (Some(first), Some(last)) => {
                     (if placed.spec.enters { first } else { 0 })..=(if placed.spec.exits {
                         last
                     } else {
-                        inside.len() - 1
+                        samples.len() - 1
                     })
                 }
-                _ => 0..=inside.len() - 1,
+                _ => 0..=samples.len() - 1,
             };
             let outside = checked
-                .filter(|&sample| !inside[sample])
+                .filter(|&sample| {
+                    let (inside, shown) = samples[sample];
+                    shown && !inside
+                })
                 .map(|sample| times[sample])
                 .fold(None, |span: Option<(f64, f64)>, time| {
                     Some(span.map_or((time, time), |(from, _)| (from, time)))
