@@ -1,5 +1,6 @@
 //! The [`Scene`] trait and the standard compositor behind [`SceneBuilder`].
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -40,6 +41,14 @@ pub trait Scene: Send + Sync {
     fn exit_state(&self) -> &SceneState;
     /// The composed content, for sequencing and frame rendering.
     fn timeline(&self) -> &Timeline;
+    /// Camera track identifier in [`Scene::timeline`] at entry.
+    fn entry_camera_track(&self) -> Cow<'_, str> {
+        Cow::Borrowed(CAMERA_ID)
+    }
+    /// Camera track identifier in [`Scene::timeline`] at exit.
+    fn exit_camera_track(&self) -> Cow<'_, str> {
+        self.entry_camera_track()
+    }
     /// Step id and description, placeholders already filled in.
     fn caption(&self) -> Option<&Caption> {
         None
@@ -1016,11 +1025,11 @@ fn swap_channel(time: f64, appears: bool) -> Channel {
 /// Divides every `stroke-width` of `drawing` by `scale`, giving the root the divided default, so
 /// its strokes keep their width in scene units.
 fn divide_strokes(drawing: &mut Element, scale: f64) {
-    if (scale - 1.0).abs() < 1e-12 {
-        return;
-    }
     if drawing.get("stroke-width").is_none() {
         drawing.set("stroke-width", "1");
+    }
+    if (scale - 1.0).abs() < 1e-12 {
+        return;
     }
     drawing.walk_mut(&mut |element| {
         if let Some(width) = element

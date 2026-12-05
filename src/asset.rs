@@ -225,6 +225,7 @@ impl SvgAsset {
     pub fn parse(text: &str) -> Result<Self, AssetError> {
         let mut root = Element::parse(text)?;
         crate::sanitise::check(&mut root)?;
+        root.walk_mut(&mut normalise_stroke_width);
         let view_box = root
             .get("viewBox")
             .and_then(|text| {
@@ -315,6 +316,56 @@ impl SvgAsset {
             },
             root,
         })
+    }
+}
+
+/// Moves inline stroke widths into attributes and converts pixel widths to numbers.
+fn normalise_stroke_width(element: &mut Element) {
+    if element
+        .get("style")
+        .is_some_and(|style| style.contains("stroke-width"))
+        && let Some(style) = element.remove("style")
+    {
+        let mut width = None;
+        let mut important = false;
+        let retained: Vec<_> = style
+            .split(';')
+            .filter(|declaration| {
+                let Some((property, value)) = declaration.split_once(':') else {
+                    return true;
+                };
+                if property.trim() != "stroke-width" {
+                    return true;
+                }
+                let (value, priority) = value
+                    .rsplit_once('!')
+                    .filter(|(_, priority)| priority.trim().eq_ignore_ascii_case("important"))
+                    .map_or((value, false), |(value, _)| (value, true));
+                if priority || !important {
+                    width = Some(value.trim());
+                    important = priority;
+                }
+                false
+            })
+            .collect();
+        if let Some(width) = width {
+            element.set("stroke-width", width);
+            let retained = retained.join(";");
+            if !retained.trim().is_empty() {
+                element.set("style", retained);
+            }
+        } else {
+            element.set("style", style);
+        }
+    }
+    if let Some((_, width)) = element
+        .attrs
+        .iter_mut()
+        .find(|(name, _)| name == "stroke-width")
+        && let Some(number) = width.strip_suffix("px")
+        && number.parse::<f64>().is_ok()
+    {
+        width.truncate(width.len() - 2);
     }
 }
 

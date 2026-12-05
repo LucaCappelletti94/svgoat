@@ -180,13 +180,14 @@ fn between(from: CameraState, to: CameraState, progress: f64) -> CameraState {
     }
 }
 
-/// `timeline`'s first frame held still while the camera moves from `from` to its framing there,
-/// over `duration` seconds.
-pub(crate) fn clip(timeline: &Timeline, from: CameraState, duration: f64) -> Timeline {
+/// Holds `scene`'s first frame while its entry camera moves from `from` over `duration` seconds.
+pub(crate) fn clip(scene: &dyn crate::scene::Scene, from: CameraState, duration: f64) -> Timeline {
+    let timeline = scene.timeline();
+    let camera = scene.entry_camera_track();
     let mut clip = timeline.clone();
     clip.duration = duration;
     for (id, track) in &mut clip.tracks {
-        if id == CAMERA_ID {
+        if id == camera.as_ref() {
             let to = framing(track, timeline.view_box, 0.0);
             *track = Track::new(timeline.view_box.center());
             for prop in PROPS {

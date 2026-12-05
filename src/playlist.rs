@@ -103,7 +103,7 @@ impl Playlist {
                                 .exit_state()
                                 .camera
                                 .unwrap_or_else(|| camera::whole(previous.view_box()));
-                            let clip = camera::clip(scene.timeline(), from, duration.as_secs_f64());
+                            let clip = camera::clip(scene, from, duration.as_secs_f64());
                             let options = RenderCtx {
                                 prefix: format!("{}-move-", scene.id()),
                                 ..options.clone()

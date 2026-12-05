@@ -1,9 +1,10 @@
 //! Chains scenes, checking each exit state against the next entry state.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::camera::{self, CAMERA_ID};
+use crate::camera;
 use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location, Severity};
 use crate::geom::{Point, ViewBox};
 use crate::scene::{Scene, valid_id};
@@ -307,7 +308,9 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
         timeline.shift(start);
         let mut shown_until = end;
         if let Some(Join::Camera(duration)) = joins.get(index)
-            && let Some(track) = timeline.tracks.get_mut(&format!("s{index}-{CAMERA_ID}"))
+            && let Some(track) = timeline
+                .tracks
+                .get_mut(&format!("s{index}-{}", scene.exit_camera_track()))
         {
             let framing = |scene: &dyn Scene, state: &SceneState| {
                 state
@@ -401,6 +404,18 @@ impl Scene for Sequence {
 
     fn timeline(&self) -> &Timeline {
         &self.timeline
+    }
+
+    fn entry_camera_track(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("s0-{}", self.scenes[0].entry_camera_track()))
+    }
+
+    fn exit_camera_track(&self) -> Cow<'_, str> {
+        let index = self.scenes.len() - 1;
+        Cow::Owned(format!(
+            "s{index}-{}",
+            self.scenes[index].exit_camera_track()
+        ))
     }
 
     fn assets_used(&self) -> Vec<&str> {

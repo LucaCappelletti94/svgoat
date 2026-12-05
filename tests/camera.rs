@@ -561,3 +561,102 @@ fn a_camera_join_clip_holds_the_first_frame_of_the_next_scene() {
     let html = std::str::from_utf8(&index.contents).unwrap();
     assert!(html.contains("<li>shot · camera 1 s</li>"), "{html}");
 }
+
+#[test]
+fn styled_and_pixel_strokes_match_numeric_strokes_during_zoom() {
+    let theme = theme();
+    let render = |width: &str| {
+        let mut registry = registry();
+        registry.register_asset(
+            "box",
+            SvgAsset::parse(&BOX.replace(r#"stroke-width="2""#, width)).unwrap(),
+        );
+        let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance_spec(svgoat::InstanceSpec::new("item", "box", [100.0, 200.0]).scale(2.0))
+            .camera("item", 2.0)
+            .step(
+                "camera",
+                &["item"],
+                0.0,
+                2.0,
+                Params::new().with("zoom", 4.0),
+            )
+            .build()
+            .unwrap()
+            .output;
+        [
+            compile::frame(scene.timeline(), 0.0, &RenderCtx::default()).into_string(),
+            compile::frame(scene.timeline(), 1.0, &RenderCtx::default()).into_string(),
+            scene.render(&RenderCtx::default()).into_string(),
+        ]
+    };
+    let expected = render(r#"stroke-width="2""#);
+    for width in [
+        r#"style="stroke-width:2""#,
+        r#"stroke-width="2px""#,
+        r#"stroke-width="9" style="stroke-width:3;stroke-width:2px""#,
+        r#"style="stroke-width:2px !important;stroke-width:9""#,
+        r#"style="stroke-width:9!important;stroke-width:2px!important""#,
+    ] {
+        assert_eq!(render(width), expected, "{width}");
+    }
+}
+
+#[test]
+fn nested_camera_joins_keep_the_outgoing_scene_visible() {
+    let (registry, theme) = (registry(), theme());
+    let (first, second) = pair(&registry, &theme, 2.0);
+    let inner = SequenceBuilder::new("inner")
+        .scene(first)
+        .build()
+        .unwrap()
+        .output;
+    let outer = SequenceBuilder::new("outer")
+        .scene(Arc::new(inner))
+        .camera(second, Duration::from_secs(1))
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(outer.offsets(), [0.0, 3.0]);
+    let tracks = &outer.timeline().tracks;
+    assert_eq!(tracks["s0"].pose_at(2.5).opacity, 1.0);
+    assert_eq!(tracks["s0-s0"].pose_at(2.5).opacity, 1.0);
+    assert_eq!(tracks["s1"].pose_at(2.5).opacity, 0.0);
+    let zoom = tracks["s0-s0-camera--frame"].pose_at(2.5).scale_x;
+    assert!(zoom > 1.0 && zoom < 2.0, "{zoom}");
+}
+
+#[test]
+fn playlist_camera_clips_move_into_nested_sequences() {
+    let (registry, theme) = (registry(), theme());
+    let (first, second) = pair(&registry, &theme, 2.0);
+    let inner = SequenceBuilder::new("inner")
+        .scene(second)
+        .build()
+        .unwrap()
+        .output;
+    let outer = SequenceBuilder::new("outer")
+        .scene(first)
+        .camera(Arc::new(inner), Duration::from_secs(1))
+        .build()
+        .unwrap()
+        .output;
+    let playlist = Playlist::from_sequence(&outer);
+    let clip = &playlist.scenes[1].camera.as_ref().unwrap().svg;
+    assert!(clip.contains("@keyframes"), "{clip}");
+    assert!(clip.contains("s0-camera--frame"), "{clip}");
+}
+
+#[test]
+fn stroke_normalisation_preserves_other_units_and_style_properties() {
+    for width in ["20%", "2em"] {
+        let asset = SvgAsset::parse(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" stroke-width="{width}"><rect width="20" height="20" stroke-width="9" style="fill:none;stroke-width:{width};stroke:black"/></svg>"#
+        )).unwrap();
+        let root = svgoat::Asset::render(&asset);
+        assert_eq!(root.get("stroke-width"), Some(width));
+        let shape = root.elements().next().unwrap();
+        assert_eq!(shape.get("stroke-width"), Some(width));
+        assert_eq!(shape.get("style"), Some("fill:none;stroke:black"));
+    }
+}
