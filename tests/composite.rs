@@ -19,6 +19,20 @@ const CAPPER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 
   <rect width="20" height="10" fill="role:ink"/>
 </svg>"#;
 
+const FLOWER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <g stroke="role:ink" fill="role:ink/40">
+    <path d="M20 40V20" fill="none"/>
+    <g id="part-head">
+      <circle cx="20" cy="10" r="6"/>
+      <g id="part-petal"><path d="M26 10h6"/></g>
+      <circle id="anchor-bee" cx="20" cy="4" r="1"/>
+    </g>
+    <g id="stump-head"><path d="M18 20h4"/></g>
+  </g>
+  <circle id="anchor-pivot-head" cx="20" cy="16" r="1"/>
+  <circle id="anchor-axis-petal" cx="32" cy="16" r="1"/>
+</svg>"#;
+
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
 fn theme() -> Theme {
@@ -681,6 +695,35 @@ fn unused_composite_roles_require_known_instances() {
             scene: "dock".to_owned(),
             step: 0,
             name: "ghost".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn composites_target_released_parts_and_reject_unknown_instances() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset("flower", SvgAsset::parse(FLOWER).unwrap());
+    let build = |target| {
+        SceneBuilder::new("release", VIEW, Duration::from_secs(4), &registry, &theme)
+            .instance("flower", "flower", [100.0, 100.0])
+            .step(
+                "release",
+                &["flower"],
+                0.0,
+                0.0,
+                Params::new().with("part", "head").with("as", "bloom"),
+            )
+            .step("confirm", &[target], 1.0, 3.0, Params::new())
+            .build()
+    };
+    let scene = build("bloom").unwrap().output;
+    assert!(scene.exit_state().instances.contains_key("bloom"));
+    assert_eq!(
+        build("blom").unwrap_err(),
+        BuildError::UnknownInstance {
+            scene: "release".to_owned(),
+            step: 1,
+            name: "blom".to_owned(),
         }
     );
 }

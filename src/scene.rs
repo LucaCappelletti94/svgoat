@@ -1579,11 +1579,18 @@ impl<'a> Compositor<'a> {
     }
 
     fn run(mut self, spec: SceneSpec) -> Result<Built<StandardScene>, BuildError> {
-        let acts = self
+        let mut acts: BTreeMap<_, _> = self
             .instances
             .iter()
             .map(|placed| (placed.spec.id.as_str(), placed.asset.info().act.as_deref()))
             .collect();
+        for step in &spec.steps {
+            if step.animation == RELEASE
+                && let Some(ParamValue::Text(name)) = step.params.get("as")
+            {
+                acts.entry(name.as_str()).or_insert(None);
+            }
+        }
         let steps = composite::expand(
             &self.scene,
             self.duration,
