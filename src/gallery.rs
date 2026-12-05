@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::{
-    Animation, Asset, Diagnostic, RenderCtx, Scene, Sequence, Svg, Theme,
+    Animation, Asset, Diagnostic, Join, RenderCtx, Scene, Sequence, Svg, Theme,
     playlist::Playlist,
     state::SceneState,
     theme::{Paint, PaintError},
@@ -229,15 +229,19 @@ impl Gallery {
         diagnostics: &[Diagnostic],
     ) -> Result<(), serde_json::Error> {
         let scenes: Vec<&dyn Scene> = sequence.scenes().iter().map(AsRef::as_ref).collect();
-        let playlist = Playlist::from_scenes(sequence.id(), &scenes);
+        let playlist = Playlist::from_sequence(sequence);
         let path = format!("playlist-{}.json", self.next_id);
         let contents = serde_json::to_vec_pretty(&playlist)?;
         let mut body = self.preview(sequence);
         body.push_str("<ol>");
         for (index, scene) in scenes.iter().enumerate() {
             let _ = write!(body, "<li>{}", escape(scene.id()));
-            if let Some(Some(fade)) = sequence.fades().get(index) {
-                let _ = write!(body, " · fade {} s", fade.duration.as_secs_f64());
+            match sequence.joins().get(index) {
+                Some(Join::Fade(fade)) => {
+                    let _ = write!(body, " · fade {} s", fade.duration.as_secs_f64());
+                }
+                Some(Join::Cut) => body.push_str(" · cut"),
+                Some(Join::Matched) | None => {}
             }
             body.push_str("</li>");
         }

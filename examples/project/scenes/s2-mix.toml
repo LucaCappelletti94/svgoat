@@ -1,21 +1,8 @@
 id = "s2-mix"
+continues = "s1-pour"
 view_box = { x = 0.0, y = 0.0, width = 480.0, height = 270.0 }
 duration = 4.0
 caption = { step = "S2", text = "Flask shaken at {oven.temperature} °C" }
-
-[[instances]]
-id = "bottle"
-asset = "bottle"
-at = [140.0, 230.0]
-state = "open"
-slots = { liquid = "fluid" }
-parts = { liquid = { scale_y = 0.0 } }
-
-[[instances]]
-id = "flask"
-asset = "flask"
-at = [300.0, 230.0]
-slots = { liquid = "fluid" }
 
 [[steps]]
 animation = "shake"

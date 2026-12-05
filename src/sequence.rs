@@ -44,10 +44,34 @@ impl Default for MismatchPolicy {
     }
 }
 
+/// How one scene hands over to the next.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Join {
+    /// The exit state meets the next entry state, so the scenes switch in one frame.
+    Matched,
+    /// A declared cut, switched in one frame without comparing states.
+    Cut,
+    /// The states differ and a fade bridges them.
+    Fade(Fade),
+}
+
+impl Join {
+    /// The fade, when there is one.
+    #[must_use]
+    pub fn fade(&self) -> Option<&Fade> {
+        match self {
+            Self::Fade(fade) => Some(fade),
+            Self::Matched | Self::Cut => None,
+        }
+    }
+}
+
 /// Builds a [`Sequence`]; the caller decides the order.
 pub struct SequenceBuilder {
     id: String,
     scenes: Vec<Arc<dyn Scene>>,
+    /// Whether the join into the scene of the same index is a cut.
+    cuts: Vec<bool>,
     policy: MismatchPolicy,
     deny_warnings: bool,
     tolerance: f64,
@@ -60,6 +84,7 @@ impl SequenceBuilder {
         Self {
             id: id.into(),
             scenes: Vec::new(),
+            cuts: Vec::new(),
             policy: MismatchPolicy::default(),
             deny_warnings: false,
             tolerance: 0.5,
@@ -70,6 +95,15 @@ impl SequenceBuilder {
     #[must_use]
     pub fn scene(mut self, scene: Arc<dyn Scene>) -> Self {
         self.scenes.push(scene);
+        self.cuts.push(false);
+        self
+    }
+
+    /// Appends a scene entered by a cut, so its join is neither compared nor faded.
+    #[must_use]
+    pub fn cut(mut self, scene: Arc<dyn Scene>) -> Self {
+        self.scenes.push(scene);
+        self.cuts.push(true);
         self
     }
 
@@ -118,12 +152,16 @@ impl SequenceBuilder {
             });
         }
         let mut diagnostics = Vec::new();
-        let mut fades = Vec::with_capacity(self.scenes.len().saturating_sub(1));
-        for pair in self.scenes.windows(2) {
+        let mut joins = Vec::with_capacity(self.scenes.len().saturating_sub(1));
+        for (pair, &cut) in self.scenes.windows(2).zip(&self.cuts[1..]) {
+            if cut {
+                joins.push(Join::Cut);
+                continue;
+            }
             let (from, to) = (&pair[0], &pair[1]);
             let differences = from.exit_state().diff(to.entry_state(), self.tolerance);
             if differences.is_empty() {
-                fades.push(None);
+                joins.push(Join::Matched);
                 continue;
             }
             match &self.policy {
@@ -158,7 +196,7 @@ impl SequenceBuilder {
                             ..Location::default()
                         },
                     });
-                    fades.push(Some(fade.clone()));
+                    joins.push(Join::Fade(fade.clone()));
                 }
             }
         }
@@ -169,12 +207,12 @@ impl SequenceBuilder {
         {
             return Err(BuildError::DeniedWarnings(diagnostics));
         }
-        let (timeline, offsets) = compose(&self.scenes, &fades, view_box);
+        let (timeline, offsets) = compose(&self.scenes, &joins, view_box);
         Ok(Built {
             output: Sequence {
                 id: self.id,
                 scenes: self.scenes,
-                fades,
+                joins,
                 offsets,
                 timeline,
             },
@@ -187,7 +225,7 @@ impl SequenceBuilder {
 pub struct Sequence {
     id: String,
     scenes: Vec<Arc<dyn Scene>>,
-    fades: Vec<Option<Fade>>,
+    joins: Vec<Join>,
     offsets: Vec<f64>,
     timeline: Timeline,
 }
@@ -199,10 +237,10 @@ impl Sequence {
         &self.scenes
     }
 
-    /// Fade inserted after each scene but the last, `None` where scenes join.
+    /// How each scene but the last hands over to the next.
     #[must_use]
-    pub fn fades(&self) -> &[Option<Fade>] {
-        &self.fades
+    pub fn joins(&self) -> &[Join] {
+        &self.joins
     }
 
     /// Start of each scene's own motion, in seconds.
@@ -216,17 +254,13 @@ fn step_key(time: f64, value: f64) -> Key {
     Key::new(time, value).eased(Easing::Steps(1))
 }
 
-fn compose(
-    scenes: &[Arc<dyn Scene>],
-    fades: &[Option<Fade>],
-    view_box: ViewBox,
-) -> (Timeline, Vec<f64>) {
+fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Timeline, Vec<f64>) {
     let mut offsets = Vec::with_capacity(scenes.len());
     let mut clock = 0.0;
     for (index, scene) in scenes.iter().enumerate() {
         offsets.push(clock);
         clock += scene.duration().as_secs_f64();
-        if let Some(Some(fade)) = fades.get(index) {
+        if let Some(fade) = joins.get(index).and_then(Join::fade) {
             clock += fade.duration.as_secs_f64();
         }
     }
@@ -248,8 +282,8 @@ fn compose(
         tracks.extend(timeline.tracks);
         let fade_in = index
             .checked_sub(1)
-            .and_then(|previous| fades[previous].as_ref());
-        let fade_out = fades.get(index).and_then(Option::as_ref);
+            .and_then(|previous| joins[previous].fade());
+        let fade_out = joins.get(index).and_then(Join::fade);
         let mut keys = Vec::new();
         match fade_in {
             _ if index == 0 => keys.push(step_key(0.0, 1.0)),

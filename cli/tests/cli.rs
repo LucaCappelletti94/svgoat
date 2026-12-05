@@ -430,4 +430,106 @@ fn visually_different_frames_warn_even_when_states_join() {
         "1 warning(s) denied",
     );
     assert!(!project.0.join("output").exists());
+
+    project.replace(
+        "playlists.toml",
+        "\"s2-mix\"",
+        "{ scene = \"s2-mix\", cut = true }",
+    );
+    let output = project.run("check", &["--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    assert_eq!(diagnostics(&output), "done, 0 warning(s)\n");
+}
+
+#[test]
+fn cut_entries_join_mismatched_scenes_under_deny_warnings() {
+    let project = ProjectDirectory::new();
+    fs::write(
+        project.0.join("playlists.toml"),
+        "[[playlist]]\nid = \"demo\"\nscenes = [\"s1-pour\", { scene = \"s1-pour\", cut = true }, \"s2-mix\"]\n",
+    )
+    .unwrap();
+    let output = project.run("build", &["output", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["playlists"][0]["cuts"], json!([true, false]));
+    assert_eq!(manifest["playlists"][0]["fades"], json!([null, null]));
+    let playlist: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
+            .unwrap();
+    assert_eq!(playlist["scenes"][1]["cut"], true);
+
+    project.replace("playlists.toml", "cut = true", "cut = false");
+    assert_failure(
+        &project.run("check", &["--deny-warnings"]),
+        "`s1-pour` → `s1-pour` do not join",
+    );
+}
+
+#[test]
+fn continuations_build_after_their_predecessor_and_cycles_fail() {
+    let project = ProjectDirectory::new();
+    fs::write(
+        project.0.join("scenes/s0-rest.toml"),
+        "id = \"s0-rest\"\ncontinues = \"s2-mix\"\nremove = [\"bottle\"]\nview_box = { x = 0.0, y = 0.0, width = 480.0, height = 270.0 }\nduration = 1.0\n",
+    )
+    .unwrap();
+    let output = project.run("build", &["output"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    let rest = manifest["scenes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|scene| scene["id"] == "s0-rest")
+        .unwrap();
+    let mix = manifest["scenes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|scene| scene["id"] == "s2-mix")
+        .unwrap();
+    let mut entry = rest["entry"]["instances"]["flask"].clone();
+    let mut exit = mix["exit"]["instances"]["flask"].clone();
+    assert_eq!(
+        (entry["layer"].take(), exit["layer"].take()),
+        (json!(0), json!(1))
+    );
+    assert_eq!(entry, exit);
+    assert!(rest["entry"]["instances"].get("bottle").is_none());
+
+    project.replace("scenes/s0-rest.toml", "s2-mix", "s9-absent");
+    assert_failure(
+        &project.run("check", &[]),
+        "scene `s0-rest` continues unknown scene `s9-absent`",
+    );
+    project.replace("scenes/s0-rest.toml", "s9-absent", "s2-mix");
+    project.replace(
+        "scenes/s1-pour.toml",
+        "id = \"s1-pour\"",
+        "id = \"s1-pour\"\ncontinues = \"s0-rest\"",
+    );
+    assert_failure(
+        &project.run("check", &[]),
+        "scenes continue in a cycle: `s0-rest` → `s2-mix` → `s1-pour` → `s0-rest`",
+    );
+}
+
+#[test]
+fn continuation_of_a_failed_scene_is_skipped_without_a_second_error() {
+    let project = ProjectDirectory::new();
+    project.replace(
+        "scenes/s1-pour.toml",
+        "asset = \"bottle\"",
+        "asset = \"absent-asset\"",
+    );
+    fs::write(project.0.join("playlists.toml"), "").unwrap();
+    let output = project.run("build", &["output"]);
+    assert_failure(
+        &output,
+        "note: scene `s2-mix` skipped, it continues `s1-pour`",
+    );
+    assert!(diagnostics(&output).contains("1 build error(s)"));
 }

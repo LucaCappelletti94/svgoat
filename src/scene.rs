@@ -160,6 +160,13 @@ pub struct InstanceSpec {
     /// Part → initial pose, composed with every animation of that part.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<String, PartState>,
+    /// Initial pose of the whole instance about its pivot, composed with every animation of it.
+    #[serde(default, skip_serializing_if = "is_drawn")]
+    pub pose: PartState,
+}
+
+fn is_drawn(pose: &PartState) -> bool {
+    *pose == PartState::default()
 }
 
 fn one() -> f64 {
@@ -178,6 +185,7 @@ impl InstanceSpec {
             state: None,
             slots: BTreeMap::new(),
             parts: BTreeMap::new(),
+            pose: PartState::default(),
         }
     }
 
@@ -206,6 +214,13 @@ impl InstanceSpec {
     #[must_use]
     pub fn part(mut self, part: impl Into<String>, pose: PartState) -> Self {
         self.parts.insert(part.into(), pose);
+        self
+    }
+
+    /// Starts the whole instance at `pose`, such as turned or half faded.
+    #[must_use]
+    pub fn pose(mut self, pose: PartState) -> Self {
+        self.pose = pose;
         self
     }
 }
@@ -296,7 +311,13 @@ pub struct SceneSpec {
     /// Caption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<Caption>,
-    /// Instances in drawing order.
+    /// Id of the scene whose last frame this one starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<String>,
+    /// Instances of the continued scene to leave out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<String>,
+    /// Instances in drawing order, after those continued, replacing a continued one of the same id.
     #[serde(default)]
     pub instances: Vec<InstanceSpec>,
     /// Steps; order among equal start times is kept.
@@ -323,6 +344,7 @@ pub struct SceneBuilder<'a> {
     registry: &'a Registry,
     theme: &'a Theme,
     values: Option<&'a Values>,
+    previous: Option<&'a StandardScene>,
 }
 
 impl<'a> SceneBuilder<'a> {
@@ -341,6 +363,8 @@ impl<'a> SceneBuilder<'a> {
                 view_box,
                 duration,
                 caption: None,
+                continues: None,
+                remove: Vec::new(),
                 instances: Vec::new(),
                 steps: Vec::new(),
                 placeholders: Vec::new(),
@@ -360,6 +384,7 @@ impl<'a> SceneBuilder<'a> {
             registry,
             theme,
             values: None,
+            previous: None,
         }
     }
 
@@ -367,6 +392,21 @@ impl<'a> SceneBuilder<'a> {
     #[must_use]
     pub fn values(mut self, values: &'a Values) -> Self {
         self.values = Some(values);
+        self
+    }
+
+    /// Starts from the last frame of `previous`, keeping every instance still visible there.
+    #[must_use]
+    pub fn continues(mut self, previous: &'a StandardScene) -> Self {
+        self.spec.continues = Some(previous.spec.id.clone());
+        self.previous = Some(previous);
+        self
+    }
+
+    /// Leaves out an instance of the continued scene.
+    #[must_use]
+    pub fn remove(mut self, id: impl Into<String>) -> Self {
+        self.spec.remove.push(id.into());
         self
     }
 
@@ -439,9 +479,58 @@ impl<'a> SceneBuilder<'a> {
     ///
     /// # Errors
     /// [`BuildError`] for unknown names, missing parts, invalid spans or ids, colours outside the theme,
-    /// and animations that reject their input.
+    /// animations that reject their input, a continued scene not given and a removal of an instance
+    /// it does not end with.
     pub fn build(self) -> Result<Built<StandardScene>, BuildError> {
-        Compositor::new(&self.spec, self.registry, self.theme, self.values)?.run(self.spec.clone())
+        let spec = self.resolved()?;
+        Compositor::new(&spec, self.registry, self.theme, self.values)?.run(spec.clone())
+    }
+
+    /// The spec with the instances of the continued scene filled in.
+    fn resolved(&self) -> Result<SceneSpec, BuildError> {
+        let mut spec = self.spec.clone();
+        let unknown_removal = |spec: &SceneSpec, id: String| BuildError::UnknownRemoval {
+            scene: spec.id.clone(),
+            id,
+        };
+        let previous = match (&spec.continues, self.previous) {
+            (None, _) => {
+                return match spec.remove.first() {
+                    Some(id) => Err(unknown_removal(&spec, id.clone())),
+                    None => Ok(spec),
+                };
+            }
+            (Some(continues), None) => {
+                return Err(BuildError::MissingPredecessor {
+                    scene: spec.id,
+                    continues: continues.clone(),
+                });
+            }
+            (Some(_), Some(previous)) => previous,
+        };
+        let mut instances = previous.continued_instances();
+        for id in &spec.remove {
+            let Some(index) = instances.iter().position(|instance| &instance.id == id) else {
+                return Err(unknown_removal(&spec, id.clone()));
+            };
+            instances.remove(index);
+        }
+        let mut replaced = vec![false; instances.len()];
+        for instance in std::mem::take(&mut spec.instances) {
+            match instances
+                .iter()
+                .zip(&replaced)
+                .position(|(inherited, done)| !done && inherited.id == instance.id)
+            {
+                Some(index) => {
+                    replaced[index] = true;
+                    instances[index] = instance;
+                }
+                None => instances.push(instance),
+            }
+        }
+        spec.instances = instances;
+        Ok(spec)
     }
 }
 
@@ -457,10 +546,41 @@ pub struct StandardScene {
 }
 
 impl StandardScene {
-    /// The description it was built from.
+    /// The description it was built from, with the instances of the scene it continues filled in.
     #[must_use]
     pub fn spec(&self) -> &SceneSpec {
         &self.spec
+    }
+
+    /// Its instances visible at the last frame, placed and posed as they are there.
+    fn continued_instances(&self) -> Vec<InstanceSpec> {
+        self.spec
+            .instances
+            .iter()
+            .filter_map(|instance| {
+                let state = self.exit.instances.get(&instance.id)?;
+                let pose = self
+                    .timeline
+                    .tracks
+                    .get(&root_id(&instance.id))
+                    .map(|track| track.pose_at(self.timeline.duration))
+                    .unwrap_or_default();
+                Some(InstanceSpec {
+                    id: instance.id.clone(),
+                    asset: instance.asset.clone(),
+                    at: [state.x, state.y],
+                    scale: instance.scale,
+                    state: state.state.clone(),
+                    slots: instance.slots.clone(),
+                    parts: state.parts.clone(),
+                    pose: PartState {
+                        translate_x: 0.0,
+                        translate_y: 0.0,
+                        ..pose.into()
+                    },
+                })
+            })
+            .collect()
     }
 }
 
@@ -738,6 +858,12 @@ impl<'a> Compositor<'a> {
                 scale: instance.scale,
                 origin: asset.info().origin,
             };
+            channels.extend(
+                instance
+                    .pose
+                    .channels()
+                    .map(|channel| (Slot::Root(instances.len()), channel)),
+            );
             for (part, pose) in &instance.parts {
                 if asset.info().part(part).is_none() {
                     return Err(BuildError::UnknownPart {
@@ -1668,7 +1794,9 @@ impl<'a> Compositor<'a> {
                         .tracks
                         .get(&part_id(&instance.id, &part.name))?
                         .pose_at(time);
-                    let neutral = pose.is_identity_transform() && (pose.opacity - 1.0).abs() < 1e-6;
+                    let neutral = pose.is_identity_transform()
+                        && (pose.opacity - 1.0).abs() < 1e-6
+                        && (pose.draw - 1.0).abs() < 1e-6;
                     (!neutral).then(|| (part.name.clone(), PartState::from(pose)))
                 })
                 .collect();

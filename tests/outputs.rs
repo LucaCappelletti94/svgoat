@@ -12,7 +12,8 @@ use svgoat::state::DifferenceKind;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    BuildError, Fade, MismatchPolicy, Params, Rect, Registry, Scene, SceneBuilder, SvgAsset, Theme,
+    BuildError, Fade, Join, MismatchPolicy, Params, Rect, Registry, Scene, SceneBuilder, SvgAsset,
+    Theme,
 };
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 200.0, 100.0);
@@ -85,7 +86,7 @@ fn manifest_records_inventory_motion_and_join_fades() {
     let value: serde_json::Value = serde_json::from_str(&manifest.to_json()).unwrap();
     assert_eq!(
         value["playlists"],
-        json!([{ "id": "procedure", "scenes": ["first", "second", "third"], "fades": [null, 0.5] }])
+        json!([{ "id": "procedure", "scenes": ["first", "second", "third"], "fades": [null, 0.5], "cuts": [false, false] }])
     );
     assert_eq!(value["scenes"][0]["id"], "first");
     assert_eq!(value["scenes"][0]["duration"], 2.0);
@@ -127,6 +128,34 @@ fn manifest_records_inventory_motion_and_join_fades() {
             .iter()
             .any(|parameter| parameter["name"] == "to")
     );
+}
+
+#[test]
+fn cut_joins_reach_the_manifest_and_the_player_playlist() {
+    let (registry, theme) = fixture();
+    let first = moving(&registry, &theme, "first", 20.0, 60.0);
+    let third = moving(&registry, &theme, "third", 30.0, 80.0);
+    let sequence = SequenceBuilder::new("procedure")
+        .scene(first.clone())
+        .cut(third)
+        .cut(first)
+        .deny_warnings()
+        .build()
+        .unwrap()
+        .output;
+    let mut manifest = Manifest::new(&registry);
+    manifest.add_playlist(&sequence);
+    let value: serde_json::Value = serde_json::from_str(&manifest.to_json()).unwrap();
+    assert_eq!(
+        value["playlists"],
+        json!([{ "id": "procedure", "scenes": ["first", "third", "first"], "fades": [null, null], "cuts": [true, true] }])
+    );
+    let playlist = Playlist::from_sequence(&sequence);
+    let cuts: Vec<bool> = playlist.scenes.iter().map(|scene| scene.cut).collect();
+    assert_eq!(cuts, [false, true, true]);
+    let encoded = serde_json::to_value(&playlist).unwrap();
+    assert!(encoded["scenes"][0].get("cut").is_none());
+    assert_eq!(encoded["scenes"][1]["cut"], true);
 }
 
 use svgoat::SequenceBuilder;
@@ -353,7 +382,7 @@ fn sequence_errors_identify_empty_mismatched_and_denied_joins() {
         .unwrap();
     assert_eq!(joined.diagnostics, []);
     assert_eq!(joined.output.duration(), Duration::from_secs(4));
-    assert_eq!(joined.output.fades(), [None]);
+    assert_eq!(joined.output.joins(), [Join::Matched]);
     let faded = chain()
         .on_mismatch(MismatchPolicy::Fade(Fade {
             duration: Duration::from_millis(250),

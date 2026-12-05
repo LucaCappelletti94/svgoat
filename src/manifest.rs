@@ -8,7 +8,7 @@ use crate::geom::ViewBox;
 use crate::params::Params;
 use crate::registry::Registry;
 use crate::scene::{Caption, Scene, StepSpec};
-use crate::sequence::Sequence;
+use crate::sequence::{Join, Sequence};
 use crate::state::SceneState;
 
 /// One registered asset.
@@ -65,8 +65,10 @@ pub struct PlaylistEntry {
     pub id: String,
     /// Scene ids in play order.
     pub scenes: Vec<String>,
-    /// Inserted fade lengths in seconds after each scene but the last, `null` where scenes join.
+    /// Inserted fade lengths in seconds after each scene but the last, `null` where scenes join or cut.
     pub fades: Vec<Option<f64>>,
+    /// Whether each join after each scene but the last is a declared cut.
+    pub cuts: Vec<bool>,
 }
 
 /// The whole inventory, serialisable to `manifest.json`.
@@ -134,9 +136,14 @@ impl Manifest {
                 .map(|scene| scene.id().to_owned())
                 .collect(),
             fades: sequence
-                .fades()
+                .joins()
                 .iter()
-                .map(|fade| fade.as_ref().map(|fade| fade.duration.as_secs_f64()))
+                .map(|join| join.fade().map(|fade| fade.duration.as_secs_f64()))
+                .collect(),
+            cuts: sequence
+                .joins()
+                .iter()
+                .map(|join| *join == Join::Cut)
                 .collect(),
         });
         self

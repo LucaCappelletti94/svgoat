@@ -40,21 +40,25 @@ impl Player {
         serde_json::to_string(&self.playlist).map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
-    /// Lists differences between the outgoing exit and incoming entry.
+    /// Lists differences between the outgoing exit and incoming entry, none when the incoming scene
+    /// follows the outgoing one through a cut.
     ///
     /// # Errors
     /// Returns an error for an invalid scene index.
     pub fn differences(&self, previous: usize, next: usize) -> Result<String, JsValue> {
         let scenes = &self.playlist.scenes;
-        let previous = scenes
+        let outgoing = scenes
             .get(previous)
             .ok_or_else(|| JsValue::from_str("Invalid outgoing scene."))?;
-        let next = scenes
+        let incoming = scenes
             .get(next)
             .ok_or_else(|| JsValue::from_str("Invalid incoming scene."))?;
-        Ok(previous
+        if incoming.cut && next == previous + 1 {
+            return Ok(String::new());
+        }
+        Ok(outgoing
             .exit
-            .diff(&next.entry, 0.5)
+            .diff(&incoming.entry, 0.5)
             .iter()
             .map(|difference| {
                 format!(
