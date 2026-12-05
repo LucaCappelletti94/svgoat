@@ -160,6 +160,19 @@ pub enum BuildError {
         /// Requested part.
         part: String,
     },
+    /// A part's extracted drawing cannot form a valid asset.
+    #[error("scene `{scene}` cannot cut part `{part}` from asset `{asset}`, {error}")]
+    PartCut {
+        /// Scene id.
+        scene: String,
+        /// Asset registry name.
+        asset: String,
+        /// Requested part.
+        part: String,
+        /// Extraction failure.
+        #[source]
+        error: crate::asset::AssetError,
+    },
     /// Two instances share an id, or an id is not a lowercase identifier.
     #[error("scene `{scene}`: instance id `{id}` is duplicated or not [a-z][a-z0-9-]*")]
     InvalidInstanceId {
@@ -183,6 +196,26 @@ pub enum BuildError {
         scene: String,
         /// Instance id.
         id: String,
+    },
+    /// Instances attached to each other in a loop.
+    #[error("scene `{scene}`: `{instance}` is attached, through its parents, to itself")]
+    AttachmentCycle {
+        /// Scene id.
+        scene: String,
+        /// An instance on the loop.
+        instance: String,
+    },
+    /// A `release` step cannot swap its target for a free instance.
+    #[error("scene `{scene}`: step {step} cannot release `{instance}`, {error}")]
+    Release {
+        /// Scene id.
+        scene: String,
+        /// Step index.
+        step: usize,
+        /// Instance id.
+        instance: String,
+        /// Why.
+        error: ReleaseError,
     },
     /// An animation needs a part or anchor the target lacks.
     #[error("scene `{scene}`: `{animation}` needs {kind} `{name}` on `{instance}`")]
@@ -272,4 +305,18 @@ pub enum BuildError {
     /// Warnings were promoted to errors.
     #[error("{} warning(s) denied, first: {}", .0.len(), .0[0])]
     DeniedWarnings(Vec<Diagnostic>),
+}
+
+/// Why a `release` step cannot swap.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseError {
+    /// The target is free and the step names no part.
+    #[error("it is not attached and the step names no part")]
+    Free,
+    /// A parameter that must be an id or a part name is something else or absent.
+    #[error("`{0}` needs a name")]
+    NotAName(&'static str),
+    /// An element of the carried pieces or of what carries them is moving at the release.
+    #[error("`{0}` is moving at the release")]
+    Moving(String),
 }

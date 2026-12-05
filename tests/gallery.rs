@@ -207,6 +207,7 @@ impl Scene for ReportScene {
 fn scene(name: &str) -> ReportScene {
     let instance = InstanceState {
         asset: "vial<&\"'>".into(),
+        parent: None,
         x: 12.0,
         y: 34.0,
         scale_x: 2.0,
@@ -218,6 +219,8 @@ fn scene(name: &str) -> ReportScene {
         bounds: Rect::new(0.0, 0.0, 20.0, 30.0),
         state: Some("open<&\"'>".into()),
         slots: BTreeMap::from([("fluid".into(), "accent".into())]),
+        role: None,
+        part_roles: BTreeMap::new(),
         parts: BTreeMap::from([(
             "lid".into(),
             PartState {

@@ -217,7 +217,7 @@ const REFERRING: &[&str] = &[
 ];
 
 /// Attributes only the root may carry.
-const ROOT_ATTRIBUTES: &[&str] = &["data-default-state"];
+const ROOT_ATTRIBUTES: &[&str] = &["data-default-state", "data-closure"];
 
 /// Drops inert elements, then refuses everything outside the allow-list, listing every offence in document order.
 pub(crate) fn check(root: &mut Element) -> Result<(), AssetError> {

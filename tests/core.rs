@@ -116,6 +116,10 @@ fn malformed_assets_report_the_failed_contract() {
         Err(AssetError::UnknownDefaultState("absent".into()))
     );
     assert_eq!(
+        SvgAsset::parse("<svg viewBox=\"0 0 20 20\" data-closure=\"screw\"/>"),
+        Err(AssetError::UnknownClosure("screw".into()))
+    );
+    assert_eq!(
         Element::parse("<html/>"),
         Err(XmlError::NotSvg("html".into()))
     );

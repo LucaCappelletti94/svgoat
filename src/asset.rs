@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::geom::{Affine, Point, Rect};
-use crate::xml::{Element, XmlError};
+use crate::time::fmt_num;
+use crate::xml::{Element, Node, XmlError};
 
 /// A named group of an asset that animations can move on its own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -19,6 +20,10 @@ pub struct Part {
     /// Angle in degrees of the axis scale stretches along, from the pivot to an
     /// `anchor-axis-NAME` marker, or 0.
     pub axis: f64,
+    /// Anchors drawn inside this part and no part nested in it, so they move with it.
+    pub anchors: Vec<String>,
+    /// Innermost part this part is drawn inside, absent at the asset's top level.
+    pub within: Option<String>,
 }
 
 /// What an asset offers to scenes and animations.
@@ -40,6 +45,8 @@ pub struct AssetInfo {
     pub anchors: BTreeMap<String, Point>,
     /// `slot:NAME` colour slots a scene binds to theme roles.
     pub slots: Vec<String>,
+    /// Whether `data-closure="plug"` on the root marks a closure that seats and lifts without a turn.
+    pub plug: bool,
 }
 
 impl AssetInfo {
@@ -107,6 +114,12 @@ pub enum AssetError {
     /// The default state names no state group.
     #[error("default state `{0}` has no state group")]
     UnknownDefaultState(String),
+    /// `data-closure` names no closure kind.
+    #[error("closure kind `{0}` is not `plug`")]
+    UnknownClosure(String),
+    /// A `stump-NAME` group without a `part-NAME` group it stands in for.
+    #[error("stump `{0}` has no part `{0}`")]
+    StumpWithoutPart(String),
     /// Active content, or references leaving the asset.
     #[error("asset content is not allowed:{}", Offence::list(.0))]
     Unsafe(Vec<Offence>),
@@ -163,7 +176,8 @@ pub enum OffenceKind {
 ///
 /// Conventions: `id="part-NAME"` groups are parts, `id="state-NAME"` groups are states,
 /// elements with `id="anchor-NAME"` mark points and are removed, `data-default-state` on the root
-/// picks the default state, and colours use `role:NAME`, `role:NAME/PCT` or `slot:NAME` tokens.
+/// picks the default state, `data-closure="plug"` on the root marks a closure seated without a turn,
+/// and colours use `role:NAME`, `role:NAME/PCT` or `slot:NAME` tokens.
 /// Loading refuses content outside an element and attribute allow-list (scripts, event handlers,
 /// `<style>`, `<foreignObject>`, links, raster images, SMIL animation) and references that do not
 /// name an element of the same asset, so a drawing from an untrusted author is safe to inline.
@@ -214,6 +228,7 @@ impl SvgAsset {
             })
             .ok_or(AssetError::MissingViewBox)?;
         let default_state = root.remove("data-default-state");
+        let plug = is_plug(&mut root)?;
         for key in [
             "viewBox",
             "width",
@@ -226,8 +241,10 @@ impl SvgAsset {
         }
         "g".clone_into(&mut root.name);
 
-        let mut anchors = BTreeMap::new();
-        extract_anchors(&mut root, Affine::default(), &mut anchors)?;
+        let FoundAnchors {
+            points: anchors,
+            carried,
+        } = anchors_of(&mut root)?;
 
         let mut parts = Vec::new();
         let mut states = Vec::new();
@@ -235,11 +252,18 @@ impl SvgAsset {
         collect_groups(
             &root,
             Affine::default(),
+            None,
             &anchors,
             &mut parts,
             &mut states,
             &mut seen,
         )?;
+        for (anchor, part) in carried {
+            if let Some(part) = parts.iter_mut().find(|candidate| candidate.name == part) {
+                part.anchors.push(anchor);
+            }
+        }
+        hide_stumps(&mut root, &parts)?;
 
         let mut slots = BTreeSet::new();
         root.walk(&mut |element| {
@@ -284,6 +308,7 @@ impl SvgAsset {
                 default_state,
                 anchors,
                 slots: slots.into_iter().collect(),
+                plug,
             },
             root,
         })
@@ -298,6 +323,189 @@ impl Asset for SvgAsset {
     fn render(&self) -> Element {
         self.root.clone()
     }
+}
+
+/// Removes the root's `data-closure`, true when it marks a plug.
+fn is_plug(root: &mut Element) -> Result<bool, AssetError> {
+    match root.remove("data-closure") {
+        None => Ok(false),
+        Some(kind) if kind == "plug" => Ok(true),
+        Some(kind) => Err(AssetError::UnknownClosure(kind)),
+    }
+}
+
+/// Hides every `stump-NAME` group, which the compositor shows once part `NAME` is released.
+fn hide_stumps(root: &mut Element, parts: &[Part]) -> Result<(), AssetError> {
+    let mut orphan = None;
+    root.walk_mut(&mut |element| {
+        let Some(name) = element.id().and_then(|id| id.strip_prefix("stump-")) else {
+            return;
+        };
+        if parts.iter().all(|part| part.name != name) {
+            orphan.get_or_insert_with(|| name.to_owned());
+        }
+        element.set("display", "none");
+    });
+    orphan.map_or(Ok(()), |name| Err(AssetError::StumpWithoutPart(name)))
+}
+
+/// Attributes of an enclosing group that do not pass to what it holds.
+const UNINHERITED: [&str; 6] = ["id", "opacity", "display", "clip-path", "mask", "filter"];
+
+/// The groups from `element` down to the one with `id`, both included.
+fn path_to<'e>(element: &'e Element, id: &str, path: &mut Vec<&'e Element>) -> bool {
+    path.push(element);
+    let found =
+        element.id() == Some(id) || element.elements().any(|child| path_to(child, id, path));
+    if !found {
+        path.pop();
+    }
+    found
+}
+
+/// Cuts part `name` out of `asset`, retaining inherited transforms, paints, definitions and nested parts.
+///
+/// Returns `None` when the part has no drawing or bounds.
+///
+/// # Errors
+/// Returns [`AssetError`] when the extracted drawing cannot form a valid asset.
+pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError> {
+    let info = asset.info();
+    let Some(part) = info.part(name) else {
+        return Ok(None);
+    };
+    let mut drawing = asset.render();
+    let mut defs = Vec::new();
+    take_defs(&mut drawing, &mut defs);
+    let mut path = Vec::new();
+    if !path_to(&drawing, &format!("part-{name}"), &mut path) {
+        return Ok(None);
+    }
+    let Some((cut_out, enclosing)) = path.split_last() else {
+        return Ok(None);
+    };
+    let mut piece = (*cut_out).clone();
+    piece.remove("id");
+    for group in enclosing.iter().rev() {
+        let mut wrapper = Element::new("g");
+        wrapper.attrs = group
+            .attrs
+            .iter()
+            .filter(|(key, _)| !UNINHERITED.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        piece = wrapper.child(piece);
+    }
+    let nested: Vec<&Part> = info
+        .parts
+        .iter()
+        .filter(|candidate| {
+            let mut within = candidate.within.as_deref();
+            while let Some(enclosing) = within {
+                if enclosing == name {
+                    return true;
+                }
+                within = info.part(enclosing).and_then(|part| part.within.as_deref());
+            }
+            false
+        })
+        .collect();
+    drop_external_stumps(&mut piece, &nested);
+    let marker = |id: String, at: Point| {
+        Element::new("circle")
+            .with("id", id)
+            .with("cx", fmt_num(at.x))
+            .with("cy", fmt_num(at.y))
+            .with("r", "1")
+    };
+    let Some(bounds) = Rect::from_points(part.bounds.corners().into_iter().chain([part.pivot]))
+    else {
+        return Ok(None);
+    };
+    let mut svg = Element::new("svg")
+        .with("xmlns", "http://www.w3.org/2000/svg")
+        .with(
+            "viewBox",
+            format!(
+                "{} {} {} {}",
+                fmt_num(bounds.x),
+                fmt_num(bounds.y),
+                fmt_num(bounds.width.max(1e-3)),
+                fmt_num(bounds.height.max(1e-3))
+            ),
+        );
+    svg.children.extend(defs.into_iter().map(Node::Element));
+    svg.push(piece);
+    svg.push(marker("anchor-origin".to_owned(), part.pivot));
+    svg.push(marker("anchor-pivot".to_owned(), part.pivot));
+    for carried in std::iter::once(part).chain(nested.iter().copied()) {
+        for anchor in &carried.anchors {
+            if matches!(anchor.as_str(), "origin" | "pivot")
+                || nested.iter().any(|inner| {
+                    anchor.strip_prefix("pivot-") == Some(inner.name.as_str())
+                        || anchor.strip_prefix("axis-") == Some(inner.name.as_str())
+                })
+            {
+                continue;
+            }
+            if let Some(&at) = info.anchors.get(anchor) {
+                svg.push(marker(format!("anchor-{anchor}"), at));
+            }
+        }
+    }
+    for inner in nested {
+        svg.push(marker(format!("anchor-pivot-{}", inner.name), inner.pivot));
+        if inner.axis.abs() > f64::EPSILON {
+            let (sin, cos) = inner.axis.to_radians().sin_cos();
+            let end = Point::new(inner.pivot.x + cos, inner.pivot.y + sin);
+            svg.push(marker(format!("anchor-axis-{}", inner.name), end));
+        }
+    }
+    SvgAsset::parse(&svg.to_string()).map(Some)
+}
+
+/// Moves definitions and paint servers into `defs`.
+fn take_defs(element: &mut Element, defs: &mut Vec<Element>) {
+    element.children.retain_mut(|child| match child {
+        Node::Element(inner)
+            if matches!(
+                inner.name.as_str(),
+                "defs"
+                    | "clipPath"
+                    | "mask"
+                    | "filter"
+                    | "linearGradient"
+                    | "radialGradient"
+                    | "pattern"
+            ) =>
+        {
+            defs.push(std::mem::take(inner));
+            false
+        }
+        Node::Element(inner) => {
+            take_defs(inner, defs);
+            true
+        }
+        Node::Text(_) => true,
+    });
+}
+
+/// Removes stumps whose parts are absent from the extracted drawing.
+fn drop_external_stumps(element: &mut Element, parts: &[&Part]) {
+    element.children.retain_mut(|child| {
+        let Node::Element(inner) = child else {
+            return true;
+        };
+        if inner
+            .id()
+            .and_then(|id| id.strip_prefix("stump-"))
+            .is_some_and(|name| !parts.iter().any(|part| part.name == name))
+        {
+            return false;
+        }
+        drop_external_stumps(inner, parts);
+        true
+    });
 }
 
 fn local_transform(element: &Element) -> Affine {
@@ -317,12 +525,34 @@ fn local_transform(element: &Element) -> Affine {
     transform
 }
 
+/// Anchor points of an asset, and the part carrying each anchor drawn inside one.
+struct FoundAnchors {
+    points: BTreeMap<String, Point>,
+    carried: BTreeMap<String, String>,
+}
+
+/// Anchors of `root`, markers removed.
+fn anchors_of(root: &mut Element) -> Result<FoundAnchors, AssetError> {
+    let mut points = BTreeMap::new();
+    let mut carried = BTreeMap::new();
+    extract_anchors(root, Affine::default(), None, &mut points, &mut carried)?;
+    Ok(FoundAnchors { points, carried })
+}
+
+/// Removes `anchor-NAME` markers, recording their points and the innermost part each sits in.
 fn extract_anchors(
     element: &mut Element,
     transform: Affine,
+    part: Option<&str>,
     anchors: &mut BTreeMap<String, Point>,
+    carried: &mut BTreeMap<String, String>,
 ) -> Result<(), AssetError> {
     let transform = transform.then(&local_transform(element));
+    let part = element
+        .id()
+        .and_then(|id| id.strip_prefix("part-"))
+        .map(str::to_owned)
+        .or_else(|| part.map(str::to_owned));
     let mut index = 0;
     while index < element.children.len() {
         let crate::xml::Node::Element(child) = &mut element.children[index] else {
@@ -348,10 +578,13 @@ fn extract_anchors(
                     name,
                 });
             }
+            if let Some(part) = &part {
+                carried.insert(name, part.clone());
+            }
             element.children.remove(index);
             continue;
         }
-        extract_anchors(child, transform, anchors)?;
+        extract_anchors(child, transform, part.as_deref(), anchors, carried)?;
         index += 1;
     }
     Ok(())
@@ -360,12 +593,14 @@ fn extract_anchors(
 fn collect_groups(
     element: &Element,
     transform: Affine,
+    within: Option<&str>,
     anchors: &BTreeMap<String, Point>,
     parts: &mut Vec<Part>,
     states: &mut Vec<String>,
     seen: &mut BTreeSet<(&'static str, String)>,
 ) -> Result<(), AssetError> {
     for child in element.elements() {
+        let mut child_within = within;
         let child_transform = transform.then(&local_transform(child));
         if let Some(id) = child.id() {
             if let Some(name) = id.strip_prefix("part-") {
@@ -392,7 +627,10 @@ fn collect_groups(
                     bounds,
                     pivot,
                     axis,
+                    anchors: Vec::new(),
+                    within: within.map(str::to_owned),
                 });
+                child_within = Some(name);
             } else if let Some(name) = id.strip_prefix("state-") {
                 if !seen.insert(("state", name.to_owned())) {
                     return Err(AssetError::Duplicate {
@@ -403,7 +641,15 @@ fn collect_groups(
                 states.push(name.to_owned());
             }
         }
-        collect_groups(child, child_transform, anchors, parts, states, seen)?;
+        collect_groups(
+            child,
+            child_transform,
+            child_within,
+            anchors,
+            parts,
+            states,
+            seen,
+        )?;
     }
     Ok(())
 }
