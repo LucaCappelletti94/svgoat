@@ -157,13 +157,16 @@ fn transformed_anchors_and_shape_bounds_are_in_asset_coordinates() {
         ),
         (
             "<path d=\"M0 0 C2 8 6 -4 10 2\"/>",
-            Rect::new(0.0, -4.0, 10.0, 12.0),
+            Rect::new(0.0, 0.0, 10.0, 2.85),
         ),
     ] {
-        assert_eq!(
-            bounds(&asset(drawing).render(), Affine::default()),
-            Some(expected)
-        );
+        let actual = bounds(&asset(drawing).render(), Affine::default()).unwrap();
+        if drawing.starts_with("<path") {
+            assert_eq!((actual.x, actual.y, actual.width), (0.0, 0.0, 10.0));
+            assert!((actual.height - expected.height).abs() < 0.025);
+        } else {
+            assert_eq!(actual, expected);
+        }
     }
     assert_eq!(
         bounds(
@@ -462,6 +465,7 @@ fn styles_resolve_slots_and_diagnostics_identify_unbound_content() {
         [
             DiagnosticCode::UnboundSlot,
             DiagnosticCode::MissingPlaceholder,
+            DiagnosticCode::OutOfBounds,
             DiagnosticCode::ElementLimit
         ]
     );

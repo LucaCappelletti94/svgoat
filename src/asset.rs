@@ -26,6 +26,19 @@ pub struct Part {
     pub within: Option<String>,
 }
 
+/// A convex painted outline in asset units, widened by its stroke radius.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaintedHull {
+    /// Innermost part carrying the outline, absent at the top level.
+    pub part: Option<String>,
+    /// Convex hull vertices in asset units.
+    pub points: Vec<Point>,
+    /// Half the painted stroke width in asset units.
+    pub radius: f64,
+    /// Vertex from which stroke-only extents are compensated.
+    pub stroke_origin: Option<Point>,
+}
+
 /// What an asset offers to scenes and animations.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AssetInfo {
@@ -37,6 +50,9 @@ pub struct AssetInfo {
     pub pivot: Point,
     /// Animatable parts.
     pub parts: Vec<Part>,
+    /// Painted outlines grouped by innermost part and stroke radius in asset units.
+    #[serde(skip)]
+    pub painted_hulls: Vec<PaintedHull>,
     /// Mutually exclusive `state-*` groups.
     pub states: Vec<String>,
     /// State shown when a scene names none.
@@ -282,6 +298,7 @@ impl SvgAsset {
                 part.anchors.push(anchor);
             }
         }
+        let painted_hulls = painted_hulls(&root, view_box);
         hide_stumps(&mut root, &parts)?;
 
         let slots = slots_of(&root);
@@ -306,6 +323,7 @@ impl SvgAsset {
                 origin,
                 pivot,
                 parts,
+                painted_hulls,
                 states,
                 default_state,
                 anchors,
@@ -769,49 +787,367 @@ fn collect_groups(
 }
 
 /// Approximate bounds of an element subtree in the coordinates `transform` maps to.
-///
-/// Curves contribute their control points, so the box may be slightly loose.
 #[must_use]
 pub fn bounds(element: &Element, transform: Affine) -> Option<Rect> {
+    if skips_geometry(element) {
+        return None;
+    }
     let transform = transform.then(&local_transform(element));
-    let number = |key: &str| {
+    let outline = outline(element, None, 0.025 / transform_scale(transform), false);
+    let own = Rect::from_points(
+        outline
+            .points
+            .into_iter()
+            .map(|point| transform.apply(point)),
+    );
+    element
+        .elements()
+        .filter_map(|child| bounds(child, transform))
+        .chain(own)
+        .reduce(|first, second| first.union(&second))
+}
+
+fn skips_geometry(element: &Element) -> bool {
+    matches!(
+        element.name.as_str(),
+        "defs"
+            | "clipPath"
+            | "mask"
+            | "pattern"
+            | "linearGradient"
+            | "radialGradient"
+            | "symbol"
+            | "marker"
+    )
+}
+
+pub(crate) fn transform_scale(transform: Affine) -> f64 {
+    let [horizontal, vertical, cross_horizontal, cross_vertical, _, _] = transform.matrix();
+    let sum =
+        horizontal.powi(2) + vertical.powi(2) + cross_horizontal.powi(2) + cross_vertical.powi(2);
+    let determinant = horizontal * cross_vertical - vertical * cross_horizontal;
+    sum.midpoint(
+        (sum * sum - 4.0 * determinant * determinant)
+            .max(0.0)
+            .sqrt(),
+    )
+    .sqrt()
+}
+
+pub(crate) fn stroke_width(value: &str) -> Option<f64> {
+    value
+        .trim()
+        .strip_suffix("px")
+        .unwrap_or(value.trim())
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn styled<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
+    element.get("style").and_then(|style| {
+        style
+            .split(';')
+            .filter_map(|declaration| declaration.split_once(':'))
+            .filter(|(key, _)| key.trim() == name)
+            .map(|(_, value)| value.trim())
+            .next_back()
+    })
+}
+
+fn property<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
+    styled(element, name)
+        .or_else(|| element.get(name))
+        .filter(|value| *value != "inherit")
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "SVG paint properties inherit independently"
+)]
+#[derive(Clone, Copy)]
+struct Paint {
+    fill: bool,
+    stroke: bool,
+    width: f64,
+    visible: bool,
+    miter: bool,
+    square: bool,
+    miter_limit: f64,
+}
+
+impl Paint {
+    fn inherited(self, element: &Element) -> Self {
+        let property = |name| property(element, name);
+        let width = element.get("stroke-width").and_then(stroke_width);
+        Self {
+            fill: property("fill").map_or(self.fill, |value| value != "none"),
+            stroke: property("stroke").map_or(self.stroke, |value| value != "none"),
+            width: width.unwrap_or(self.width),
+            visible: property("visibility").map_or(self.visible, |value| value == "visible"),
+            miter: property("stroke-linejoin").map_or(self.miter, |value| value == "miter"),
+            square: property("stroke-linecap").map_or(self.square, |value| value == "square"),
+            miter_limit: property("stroke-miterlimit")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(self.miter_limit),
+        }
+    }
+}
+
+fn painted_hulls(root: &Element, view_box: Rect) -> Vec<PaintedHull> {
+    let mut groups = Vec::new();
+    collect_painted(
+        root,
+        Affine::default(),
+        None,
+        Paint {
+            fill: true,
+            stroke: false,
+            width: 1.0,
+            visible: true,
+            miter: true,
+            square: false,
+            miter_limit: 4.0,
+        },
+        view_box,
+        &mut groups,
+    );
+    for group in &mut groups {
+        convex_hull(&mut group.points);
+    }
+    groups
+}
+
+fn collect_painted(
+    element: &Element,
+    transform: Affine,
+    part: Option<&str>,
+    paint: Paint,
+    view_box: Rect,
+    groups: &mut Vec<PaintedHull>,
+) {
+    if skips_geometry(element) || property(element, "display") == Some("none") {
+        return;
+    }
+    let transform = transform.then(&local_transform(element));
+    let part = element
+        .id()
+        .and_then(|name| name.strip_prefix("part-"))
+        .or(part);
+    let paint = paint.inherited(element);
+    if paint.visible
+        && (paint.stroke
+            || (paint.fill && element.name != "line")
+            || matches!(element.name.as_str(), "use" | "text"))
+    {
+        let fallback = element.name == "use";
+        let scale = transform_scale(transform);
+        let outline = outline(
+            element,
+            Some(view_box),
+            0.025 / scale,
+            paint.stroke && !fallback && (paint.miter || paint.square),
+        );
+        let radius = if paint.stroke && !fallback {
+            paint.width.max(0.0) * scale / 2.0
+        } else {
+            0.0
+        };
+        let mapping = if fallback {
+            Affine::default()
+        } else {
+            transform
+        };
+        add_hull(
+            groups,
+            part,
+            radius,
+            None,
+            outline.points.into_iter().map(|point| mapping.apply(point)),
+        );
+        if paint.stroke && !fallback {
+            for path in outline.strokes {
+                for (origin, points) in path.extents(paint) {
+                    add_hull(
+                        groups,
+                        part,
+                        0.0,
+                        Some(transform.apply(origin)),
+                        points.into_iter().map(|point| transform.apply(point)),
+                    );
+                }
+            }
+        }
+    }
+    for child in element.elements() {
+        collect_painted(child, transform, part, paint, view_box, groups);
+    }
+}
+
+fn add_hull(
+    groups: &mut Vec<PaintedHull>,
+    part: Option<&str>,
+    radius: f64,
+    stroke_origin: Option<Point>,
+    points: impl IntoIterator<Item = Point>,
+) {
+    let mut points = points.into_iter().peekable();
+    if points.peek().is_none() {
+        return;
+    }
+    let index = groups
+        .iter()
+        .position(|group| {
+            group.part.as_deref() == part
+                && group.radius.to_bits() == radius.to_bits()
+                && group.stroke_origin == stroke_origin
+        })
+        .unwrap_or_else(|| {
+            groups.push(PaintedHull {
+                part: part.map(str::to_owned),
+                points: Vec::new(),
+                radius,
+                stroke_origin,
+            });
+            groups.len() - 1
+        });
+    groups[index].points.extend(points);
+}
+
+#[derive(Default)]
+struct Outline {
+    points: Vec<Point>,
+    strokes: Vec<StrokePath>,
+}
+
+#[derive(Default)]
+struct StrokePath {
+    segments: Vec<StrokeSegment>,
+    closed: bool,
+}
+
+struct StrokeSegment {
+    start: Point,
+    end: Point,
+    first: Point,
+    last: Point,
+}
+
+fn direction(start: Point, end: Point) -> Point {
+    let horizontal = end.x - start.x;
+    let vertical = end.y - start.y;
+    let length = horizontal.hypot(vertical);
+    if length == 0.0 {
+        Point::default()
+    } else {
+        Point::new(horizontal / length, vertical / length)
+    }
+}
+
+impl StrokeSegment {
+    fn line(start: Point, end: Point) -> Self {
+        let tangent = direction(start, end);
+        Self {
+            start,
+            end,
+            first: tangent,
+            last: tangent,
+        }
+    }
+}
+
+impl StrokePath {
+    fn extents(&self, paint: Paint) -> Vec<(Point, Vec<Point>)> {
+        let mut extents = Vec::new();
+        let radius = paint.width.max(0.0) / 2.0;
+        if paint.miter {
+            let count = self.segments.len();
+            for index in 0..count {
+                if index + 1 == count && !self.closed {
+                    break;
+                }
+                let incoming = &self.segments[index];
+                let outgoing = &self.segments[(index + 1) % count];
+                let first = incoming.last;
+                let second = outgoing.first;
+                let cross = first.x * second.y - first.y * second.x;
+                let denominator = 1.0 + first.x * second.x + first.y * second.y;
+                let ratio = (2.0 / denominator.max(0.0)).sqrt();
+                if ratio > paint.miter_limit {
+                    continue;
+                }
+                let side = -cross.signum();
+                let origin = incoming.end;
+                let tip = Point::new(
+                    origin.x - side * radius * (first.y + second.y) / denominator,
+                    origin.y + side * radius * (first.x + second.x) / denominator,
+                );
+                extents.push((origin, vec![tip]));
+            }
+        }
+        if paint.square
+            && !self.closed
+            && let (Some(first), Some(last)) = (self.segments.first(), self.segments.last())
+        {
+            extents.push(square_cap(first.start, first.first, -radius));
+            extents.push(square_cap(last.end, last.last, radius));
+        }
+        extents
+    }
+}
+
+fn square_cap(origin: Point, tangent: Point, radius: f64) -> (Point, Vec<Point>) {
+    (
+        origin,
+        [-1.0, 1.0]
+            .into_iter()
+            .map(|side| {
+                Point::new(
+                    origin.x + radius * (tangent.x - side * tangent.y),
+                    origin.y + radius * (tangent.y + side * tangent.x),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn outline(element: &Element, view_box: Option<Rect>, tolerance: f64, stroke: bool) -> Outline {
+    let number = |name| {
         element
-            .get(key)
+            .get(name)
             .and_then(|value| value.parse::<f64>().ok())
             .unwrap_or(0.0)
     };
-    let own: Vec<Point> = match element.name.as_str() {
-        "rect" | "image" | "use" if element.get("width").is_some() => {
-            let (x, y) = if element.name == "use" {
-                (0.0, 0.0)
+    let points: Vec<Point> = match element.name.as_str() {
+        "rect" | "image" => Rect::new(number("x"), number("y"), number("width"), number("height"))
+            .corners()
+            .to_vec(),
+        "use" if view_box.is_some() || element.get("width").is_some() => view_box
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, number("width"), number("height")))
+            .corners()
+            .to_vec(),
+        "circle" | "ellipse" => {
+            let (radius_x, radius_y) = if element.name == "circle" {
+                (number("r"), number("r"))
             } else {
-                (number("x"), number("y"))
+                (number("rx"), number("ry"))
             };
-            Rect::new(x, y, number("width"), number("height"))
-                .corners()
-                .to_vec()
-        }
-        "circle" => {
-            let radius = number("r");
-            Rect::new(
-                number("cx") - radius,
-                number("cy") - radius,
-                2.0 * radius,
-                2.0 * radius,
-            )
-            .corners()
-            .to_vec()
-        }
-        "ellipse" => {
-            let (radius_x, radius_y) = (number("rx"), number("ry"));
-            Rect::new(
-                number("cx") - radius_x,
-                number("cy") - radius_y,
-                2.0 * radius_x,
-                2.0 * radius_y,
-            )
-            .corners()
-            .to_vec()
+            let mut count = 16_u32;
+            while radius_x.max(radius_y) * (1.0 - (std::f64::consts::PI / f64::from(count)).cos())
+                > tolerance
+                && count < 65_536
+            {
+                count *= 2;
+            }
+            (0..count)
+                .map(|index| {
+                    let angle = std::f64::consts::TAU * f64::from(index) / f64::from(count);
+                    Point::new(
+                        number("cx") + radius_x * angle.cos(),
+                        number("cy") + radius_y * angle.sin(),
+                    )
+                })
+                .collect()
         }
         "line" => vec![
             Point::new(number("x1"), number("y1")),
@@ -825,52 +1161,105 @@ pub fn bounds(element: &Element, transform: Affine) -> Option<Rect> {
                     .collect()
             })
             .unwrap_or_default(),
-        "path" => element.get("d").map(path_points).unwrap_or_default(),
-        "text" => {
-            let size = element
-                .get("font-size")
-                .and_then(|value| value.trim_end_matches("px").parse::<f64>().ok())
-                .unwrap_or(16.0);
-            let characters = element.text().chars().count();
-            let width = size * 0.6 * f64::from(u32::try_from(characters).unwrap_or(u32::MAX));
-            let anchor_shift = match element.get("text-anchor") {
-                Some("middle") => width / 2.0,
-                Some("end") => width,
-                _ => 0.0,
-            };
-            Rect::new(
-                number("x") - anchor_shift,
-                number("y") - size,
-                width,
-                size * 1.2,
-            )
-            .corners()
-            .to_vec()
+        "path" => {
+            return element
+                .get("d")
+                .map(|data| sampled_path(data, tolerance, stroke))
+                .unwrap_or_default();
         }
+        "text" => text_box(element).corners().to_vec(),
         _ => Vec::new(),
     };
-    let own = Rect::from_points(own.into_iter().map(|point| transform.apply(point)));
-    if matches!(
-        element.name.as_str(),
-        "defs" | "clipPath" | "mask" | "pattern" | "linearGradient" | "radialGradient" | "symbol"
-    ) {
-        return None;
-    }
-    element
-        .elements()
-        .filter_map(|child| bounds(child, transform))
-        .chain(own)
-        .reduce(|first, second| first.union(&second))
+    let closed = matches!(element.name.as_str(), "rect" | "polygon");
+    let strokes = if stroke
+        && matches!(
+            element.name.as_str(),
+            "rect" | "polygon" | "polyline" | "line"
+        ) {
+        let mut segments: Vec<_> = points
+            .windows(2)
+            .filter(|pair| pair[0] != pair[1])
+            .map(|pair| StrokeSegment::line(pair[0], pair[1]))
+            .collect();
+        if closed
+            && let (Some(first), Some(last)) = (points.first(), points.last())
+            && first != last
+        {
+            segments.push(StrokeSegment::line(*last, *first));
+        }
+        vec![StrokePath { segments, closed }]
+    } else {
+        Vec::new()
+    };
+    Outline { points, strokes }
 }
 
-fn path_points(data: &str) -> Vec<Point> {
+fn text_box(element: &Element) -> Rect {
+    let number = |name| {
+        element
+            .get(name)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let size = element
+        .get("font-size")
+        .and_then(|value| value.trim_end_matches("px").parse::<f64>().ok())
+        .unwrap_or(16.0);
+    let characters = element.text().chars().count();
+    let width = size * 0.6 * f64::from(u32::try_from(characters).unwrap_or(u32::MAX));
+    let anchor_shift = match element.get("text-anchor") {
+        Some("middle") => width / 2.0,
+        Some("end") => width,
+        _ => 0.0,
+    };
+    Rect::new(
+        number("x") - anchor_shift,
+        number("y") - size,
+        width,
+        size * 1.2,
+    )
+}
+
+fn sampled_path(data: &str, tolerance: f64, stroke: bool) -> Outline {
     use svgtypes::SimplePathSegment as Segment;
-    let mut points = Vec::new();
+    let mut outline = Outline::default();
+    let mut path = StrokePath::default();
+    let mut current = Point::default();
+    let mut start = current;
     for segment in svgtypes::SimplifyingPathParser::from(data).flatten() {
         match segment {
-            Segment::MoveTo { x, y } | Segment::LineTo { x, y } => points.push(Point::new(x, y)),
+            Segment::MoveTo { x, y } => {
+                if !path.segments.is_empty() {
+                    outline.strokes.push(std::mem::take(&mut path));
+                }
+                current = Point::new(x, y);
+                start = current;
+                outline.points.push(current);
+            }
+            Segment::LineTo { x, y } => {
+                if stroke && current != Point::new(x, y) {
+                    path.segments
+                        .push(StrokeSegment::line(current, Point::new(x, y)));
+                }
+                current = Point::new(x, y);
+                outline.points.push(current);
+            }
             Segment::Quadratic { x1, y1, x, y } => {
-                points.extend([Point::new(x1, y1), Point::new(x, y)]);
+                let end = Point::new(x, y);
+                let first = Point::new(
+                    current.x + (x1 - current.x) * 2.0 / 3.0,
+                    current.y + (y1 - current.y) * 2.0 / 3.0,
+                );
+                let second = Point::new(
+                    end.x + (x1 - end.x) * 2.0 / 3.0,
+                    end.y + (y1 - end.y) * 2.0 / 3.0,
+                );
+                if stroke {
+                    path.segments
+                        .push(curve_segment(current, first, second, end));
+                }
+                sample_cubic(current, first, second, end, tolerance, &mut outline.points);
+                current = end;
             }
             Segment::CurveTo {
                 x1,
@@ -880,12 +1269,123 @@ fn path_points(data: &str) -> Vec<Point> {
                 x,
                 y,
             } => {
-                points.extend([Point::new(x1, y1), Point::new(x2, y2), Point::new(x, y)]);
+                let end = Point::new(x, y);
+                if stroke {
+                    path.segments.push(curve_segment(
+                        current,
+                        Point::new(x1, y1),
+                        Point::new(x2, y2),
+                        end,
+                    ));
+                }
+                sample_cubic(
+                    current,
+                    Point::new(x1, y1),
+                    Point::new(x2, y2),
+                    end,
+                    tolerance,
+                    &mut outline.points,
+                );
+                current = end;
             }
-            Segment::ClosePath => {}
+            Segment::ClosePath => {
+                if stroke {
+                    if current != start {
+                        path.segments.push(StrokeSegment::line(current, start));
+                    }
+                    path.closed = true;
+                    outline.strokes.push(std::mem::take(&mut path));
+                }
+                current = start;
+            }
         }
     }
-    points
+    if !path.segments.is_empty() {
+        outline.strokes.push(path);
+    }
+    outline
+}
+
+fn curve_segment(start: Point, first: Point, second: Point, end: Point) -> StrokeSegment {
+    let initial = [first, second, end]
+        .into_iter()
+        .find(|point| *point != start)
+        .unwrap_or(start);
+    let final_control = [second, first, start]
+        .into_iter()
+        .find(|point| *point != end)
+        .unwrap_or(end);
+    StrokeSegment {
+        start,
+        end,
+        first: direction(start, initial),
+        last: direction(final_control, end),
+    }
+}
+
+fn sample_cubic(
+    start: Point,
+    first: Point,
+    second: Point,
+    end: Point,
+    tolerance: f64,
+    points: &mut Vec<Point>,
+) {
+    let curvature = (start.x - 2.0 * first.x + second.x)
+        .hypot(start.y - 2.0 * first.y + second.y)
+        .max((first.x - 2.0 * second.x + end.x).hypot(first.y - 2.0 * second.y + end.y));
+    let mut count = 1_u32;
+    while 0.75 * curvature / f64::from(count).powi(2) > tolerance && count < 65_536 {
+        count *= 2;
+    }
+    for index in 1..=count {
+        let fraction = f64::from(index) / f64::from(count);
+        let remaining = 1.0 - fraction;
+        points.push(Point::new(
+            remaining.powi(3) * start.x
+                + 3.0 * remaining.powi(2) * fraction * first.x
+                + 3.0 * remaining * fraction.powi(2) * second.x
+                + fraction.powi(3) * end.x,
+            remaining.powi(3) * start.y
+                + 3.0 * remaining.powi(2) * fraction * first.y
+                + 3.0 * remaining * fraction.powi(2) * second.y
+                + fraction.powi(3) * end.y,
+        ));
+    }
+}
+
+fn convex_hull(points: &mut Vec<Point>) {
+    points.sort_unstable_by(|first, second| {
+        first
+            .x
+            .total_cmp(&second.x)
+            .then(first.y.total_cmp(&second.y))
+    });
+    points.dedup();
+    if points.len() <= 2 {
+        return;
+    }
+    let mut hull: Vec<Point> = Vec::with_capacity(points.len() + 1);
+    let mut minimum = 2;
+    for (index, point) in points.iter().chain(points.iter().rev().skip(1)).enumerate() {
+        if index == points.len() {
+            minimum = hull.len() + 1;
+        }
+        while hull.len() >= minimum {
+            let first = hull[hull.len() - 2];
+            let second = hull[hull.len() - 1];
+            if (second.x - first.x) * (point.y - first.y)
+                - (second.y - first.y) * (point.x - first.x)
+                > 0.0
+            {
+                break;
+            }
+            hull.pop();
+        }
+        hull.push(*point);
+    }
+    hull.pop();
+    *points = hull;
 }
 
 #[cfg(test)]

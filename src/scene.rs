@@ -1069,7 +1069,7 @@ fn divide_strokes(drawing: &mut Element, scale: f64) {
     drawing.walk_mut(&mut |element| {
         if let Some(width) = element
             .get("stroke-width")
-            .and_then(|width| width.parse::<f64>().ok())
+            .and_then(crate::asset::stroke_width)
         {
             element.set("stroke-width", fmt_num(width / scale));
         }
@@ -3754,6 +3754,7 @@ impl<'a> Compositor<'a> {
             if self.undrawn(index) {
                 continue;
             }
+            let static_scale = self.total_scale(index);
             let mut ever_visible = false;
             let samples: Vec<(bool, bool)> = times
                 .iter()
@@ -3764,7 +3765,33 @@ impl<'a> Compositor<'a> {
                     if shown && bounds.intersects(&self.view_box) {
                         ever_visible = true;
                     }
-                    (self.view_box.contains_rect(&bounds, 0.5), shown)
+                    let inside = placed.asset.info().painted_hulls.iter().all(|hull| {
+                        let frame = hull
+                            .part
+                            .as_deref()
+                            .map_or(frame, |part| self.part_frame(index, part, time, &pose));
+                        let radius = hull.radius * crate::asset::transform_scale(frame.affine)
+                            / static_scale;
+                        hull.points.iter().all(|&point| {
+                            let point = hull.stroke_origin.map_or(point, |origin| {
+                                Point::new(
+                                    origin.x + (point.x - origin.x) / static_scale,
+                                    origin.y + (point.y - origin.y) / static_scale,
+                                )
+                            });
+                            let point = frame.affine.apply(point);
+                            self.view_box.contains_rect(
+                                &Rect::new(
+                                    point.x - radius,
+                                    point.y - radius,
+                                    2.0 * radius,
+                                    2.0 * radius,
+                                ),
+                                0.5,
+                            )
+                        })
+                    });
+                    (inside, shown)
                 })
                 .collect();
             let checked = match (
