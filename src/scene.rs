@@ -986,7 +986,8 @@ fn ink_before_front(element: &Element, front: &str) -> bool {
     false
 }
 
-/// Inserts content below `front` while preserving drawing coordinates.
+/// Inserts content below `front`, keeping it in the units `inherited` maps the inside of
+/// `drawing` to.
 fn insert_content(
     drawing: &mut Element,
     front: &str,
@@ -994,12 +995,6 @@ fn insert_content(
     tracks: &BTreeMap<String, Track>,
     inherited: Affine,
 ) -> Result<(), &'static str> {
-    let transform = inherited.then(
-        &drawing
-            .get("transform")
-            .and_then(Affine::parse)
-            .unwrap_or_default(),
-    );
     let position = drawing
         .children
         .iter()
@@ -1008,20 +1003,28 @@ fn insert_content(
         let Node::Element(child) = &mut drawing.children[position] else {
             unreachable!("the front belongs to an element");
         };
-        let animated = child
-            .id()
-            .and_then(|id| tracks.get(id))
-            .is_some_and(|track| !track.channels.is_empty() || !track.poster.is_empty());
+        let track = child.id().and_then(|id| tracks.get(id));
+        let animated =
+            track.is_some_and(|track| !track.channels.is_empty() || !track.poster.is_empty());
         if child.id() != Some(front) {
             if !animated {
-                return insert_content(child, front, content, tracks, transform);
+                let own = track.map_or_else(
+                    || {
+                        child
+                            .get("transform")
+                            .and_then(Affine::parse)
+                            .unwrap_or_default()
+                    },
+                    |track| track.to_parent,
+                );
+                return insert_content(child, front, content, tracks, inherited.then(&own));
             }
             if ink_before_front(child, front) {
                 return Err("an animated ancestor of `front` also draws the container back");
             }
         }
     }
-    let inverse = transform
+    let inverse = inherited
         .inverse()
         .ok_or("the content parent has a singular transform")?;
     let content = Element::new("g")
@@ -2307,42 +2310,59 @@ impl<'a> Compositor<'a> {
         Ok(())
     }
 
-    /// Wraps `part-*` groups listed in `parts` and every `state-*` group in id-bearing `<g>`s, then prefixes ids.
+    /// Wraps `part-*` groups listed in `parts` and every `state-*` group in id-bearing `<g>`s, then
+    /// prefixes ids. A wrapped part inside transformed groups gets their transform again on a `<g>`
+    /// inside its wrapper, so the wrapper holds asset units.
     fn import(
         mut drawing: Element,
         prefix: &str,
+        info: &AssetInfo,
         parts: &BTreeSet<String>,
         stumps: &BTreeSet<String>,
     ) -> Element {
-        fn wrap(element: &mut Element, parts: &BTreeSet<String>, stumps: &BTreeSet<String>) {
+        fn wrap(
+            element: &mut Element,
+            info: &AssetInfo,
+            parts: &BTreeSet<String>,
+            stumps: &BTreeSet<String>,
+        ) {
             for child in &mut element.children {
                 let Node::Element(inner) = child else {
                     continue;
                 };
-                wrap(inner, parts, stumps);
-                let wrapper_id = match inner.id() {
-                    Some(id)
-                        if id
-                            .strip_prefix("part-")
-                            .is_some_and(|name| parts.contains(name)) =>
-                    {
-                        format!("-{id}")
-                    }
-                    Some(id) if id.starts_with("state-") => format!("-{id}"),
-                    Some(id)
-                        if id
-                            .strip_prefix("stump-")
-                            .is_some_and(|name| stumps.contains(name)) =>
-                    {
-                        format!("-{id}")
-                    }
-                    _ => continue,
+                wrap(inner, info, parts, stumps);
+                let Some(id) = inner.id() else {
+                    continue;
                 };
-                let taken = std::mem::take(inner);
-                *inner = Element::new("g").with("id", wrapper_id).child(taken);
+                let part = id
+                    .strip_prefix("part-")
+                    .filter(|name| parts.contains(*name));
+                if part.is_none()
+                    && !id.starts_with("state-")
+                    && !id
+                        .strip_prefix("stump-")
+                        .is_some_and(|name| stumps.contains(name))
+                {
+                    continue;
+                }
+                let frame = part
+                    .and_then(|name| info.part(name))
+                    .map(|part| part.frame)
+                    .filter(|frame| *frame != Affine::default());
+                let wrapper_id = format!("-{id}");
+                let mut content = std::mem::take(inner);
+                if let Some(frame) = frame {
+                    content = Element::new("g")
+                        .with(
+                            "transform",
+                            format!("matrix({})", frame.matrix().map(fmt_num).join(" ")),
+                        )
+                        .child(content);
+                }
+                *inner = Element::new("g").with("id", wrapper_id).child(content);
             }
         }
-        wrap(&mut drawing, parts, stumps);
+        wrap(&mut drawing, info, parts, stumps);
         drawing.prefix_ids(prefix);
         drawing
     }
@@ -2369,7 +2389,7 @@ impl<'a> Compositor<'a> {
                     },
                 };
                 let none = BTreeSet::new();
-                drawing = Self::import(drawing, &format!("{id}-"), &none, &none);
+                drawing = Self::import(drawing, &format!("{id}-"), asset.info(), &none, &none);
                 let origin = asset.info().origin;
                 Element::new("g")
                     .with(
@@ -2491,6 +2511,10 @@ impl<'a> Compositor<'a> {
             let track = info.part(name).map_or_else(Track::default, |part| Track {
                 pivot: part.pivot,
                 axis: part.axis,
+                to_parent: part
+                    .frame
+                    .inverse()
+                    .expect("parsing refuses a part its groups flatten"),
                 channels: Vec::new(),
                 poster: Vec::new(),
             });
@@ -2626,7 +2650,13 @@ impl<'a> Compositor<'a> {
         reveal_stumps(&mut raw, &|name| {
             timed.contains(name) || placed.spec.released.contains(name)
         });
-        Self::import(raw, &format!("{}-", placed.key), animated_parts, &timed)
+        Self::import(
+            raw,
+            &format!("{}-", placed.key),
+            placed.asset.info(),
+            animated_parts,
+            &timed,
+        )
     }
 
     /// `part` of instance `target` with the parts nested in it, and the instances riding them with
@@ -2715,20 +2745,24 @@ impl<'a> Compositor<'a> {
                 None => parent,
             };
             if mount.contained {
-                let drawing = if mount.part.is_some() {
-                    holder
+                let (drawing, inherited) = if mount.part.is_some() {
+                    (holder, Affine::default())
                 } else {
                     let Node::Element(drawing) = &mut holder.children[*drawing_index] else {
                         unreachable!("a holder contains its drawing");
                     };
-                    drawing
+                    let inherited = drawing
+                        .get("transform")
+                        .and_then(Affine::parse)
+                        .unwrap_or_default();
+                    (drawing, inherited)
                 };
                 insert_content(
                     drawing,
                     &format!("{parent_key}-front"),
                     element,
                     tracks,
-                    Affine::default(),
+                    inherited,
                 )
                 .map_err(|reason| BuildError::Containment {
                     scene: self.scene.clone(),

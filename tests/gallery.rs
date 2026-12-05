@@ -288,6 +288,7 @@ fn animated_scene(name: &str) -> ReportScene {
         svgoat::timeline::Track {
             pivot: svgoat::Point::new(0.0, 0.0),
             axis: 0.0,
+            to_parent: svgoat::geom::Affine::default(),
             channels: vec![svgoat::timeline::Channel::new(
                 svgoat::timeline::Prop::TranslateX,
                 vec![
@@ -454,6 +455,7 @@ fn animated_previews_on_one_page_keep_their_own_keyframes() {
         Track {
             pivot: svgoat::Point::new(0.0, 0.0),
             axis: 0.0,
+            to_parent: svgoat::geom::Affine::default(),
             channels: vec![Channel::new(
                 Prop::TranslateX,
                 vec![Key::new(0.0, 0.0), Key::new(2.0, 40.0)],

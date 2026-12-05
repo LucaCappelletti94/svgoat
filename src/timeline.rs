@@ -251,13 +251,17 @@ impl Pose {
     }
 }
 
-/// Channels driving one element, transformed about a fixed pivot in the element's parent units.
+/// Channels driving one element, posed about a fixed pivot in the units `to_parent` maps to the
+/// element's parent units.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Track {
     /// Centre for rotation, scale and skew.
     pub pivot: Point,
     /// Angle in degrees of the axis `ScaleX` stretches along, in the element's rotated frame.
     pub axis: f64,
+    /// Map from the units the pose is taken in, which the element's content is drawn in, to the
+    /// element's parent units.
+    pub to_parent: Affine,
     /// Driving channels.
     pub channels: Vec<Channel>,
     /// Opacity channels the static poster frame composes in place of those in `channels`, empty when
@@ -272,6 +276,7 @@ impl Track {
         Self {
             pivot,
             axis: 0.0,
+            to_parent: Affine::default(),
             channels: Vec::new(),
             poster: Vec::new(),
         }

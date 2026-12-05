@@ -1665,3 +1665,129 @@ fn relative_round_trips_loop_without_a_seam() {
         plain.render(&RenderCtx::default())
     );
 }
+
+const LID_AT_ROOT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+  <rect x="2" y="30" width="36" height="28" fill="role:ink"/>
+  <g id="part-lid"><rect id="cover" x="2" y="10" width="36" height="20" fill="role:paper"/><circle id="anchor-hinge" cx="38" cy="10" r="1"/></g>
+  <circle id="anchor-origin" cx="20" cy="30" r="1"/>
+  <circle id="anchor-pivot-lid" cx="20" cy="30" r="1"/>
+  <circle id="anchor-axis-lid" cx="30" cy="40" r="1"/>
+</svg>"#;
+
+const LID_IN_GROUP: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" transform="translate(0 30)">
+  <rect x="2" y="0" width="36" height="28" fill="role:ink"/>
+  <g transform="rotate(30)"><g id="part-lid" transform="skewX(20) scale(2 1)"><g transform="scale(0.5 1) skewX(-20) rotate(-30) translate(0 -30)"><rect id="cover" x="2" y="10" width="36" height="20" fill="role:paper"/><circle id="anchor-hinge" cx="38" cy="10" r="1"/></g></g></g>
+  <circle id="anchor-origin" cx="20" cy="0" r="1"/>
+  <circle id="anchor-pivot-lid" cx="20" cy="0" r="1"/>
+  <circle id="anchor-axis-lid" cx="30" cy="10" r="1"/>
+</svg>"#;
+
+const RIDER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+  <rect width="10" height="10" fill="role:ink"/>
+  <circle id="anchor-origin" cx="5" cy="5" r="1"/>
+</svg>"#;
+
+/// Transform from `element`'s parent units to the units of the descendant with id `target`.
+fn transform_to(element: &svgoat::xml::Element, target: &str) -> Option<svgoat::geom::Affine> {
+    let transform = element
+        .get("transform")
+        .and_then(svgoat::geom::Affine::parse)
+        .unwrap_or_default();
+    if element.id() == Some(target) {
+        return Some(transform);
+    }
+    element
+        .elements()
+        .find_map(|child| transform_to(child, target).map(|inner| transform.then(&inner)))
+}
+
+/// Asserts the element `in_group` is drawn where `at_root` is drawn moved by `shift`, to the
+/// hundredth of a unit the four-decimal output allows across the corners of a 40 by 60 box.
+fn assert_shifted(
+    frame: &svgoat::xml::Element,
+    at_root: &str,
+    in_group: &str,
+    shift: svgoat::geom::Affine,
+) {
+    let expected = shift.then(&transform_to(frame, at_root).unwrap());
+    let actual = transform_to(frame, in_group).unwrap();
+    for (x, y) in [(0.0, 0.0), (40.0, 0.0), (0.0, 60.0), (40.0, 60.0)] {
+        let (expected, actual) = (
+            expected.apply(Point::new(x, y)),
+            actual.apply(Point::new(x, y)),
+        );
+        assert!(
+            (expected.x - actual.x).hypot(expected.y - actual.y) < 0.01,
+            "`{in_group}` draws ({x}, {y}) at {actual:?}, `{at_root}` shifted at {expected:?}"
+        );
+    }
+}
+
+/// Transform values of each keyframe driving the element with `id`, in SVG attribute syntax.
+fn keyframe_transforms(svg: &str, id: &str) -> Vec<String> {
+    keyframes_of(svg, id)
+        .split("transform:")
+        .skip(1)
+        .map(|frame| {
+            frame[..frame.find(';').unwrap()]
+                .replace("px", "")
+                .replace("deg", "")
+        })
+        .collect()
+}
+
+#[test]
+fn parts_under_transformed_groups_pose_and_carry_in_asset_units() {
+    let theme = theme();
+    let mut registry = svgoat::Registry::standard();
+    registry.register_asset("plain", SvgAsset::parse(LID_AT_ROOT).unwrap());
+    registry.register_asset("grouped", SvgAsset::parse(LID_IN_GROUP).unwrap());
+    registry.register_asset("rider", SvgAsset::parse(RIDER).unwrap());
+    let pose = || {
+        Params::new()
+            .with("part", "lid")
+            .with("rotate", 30.0)
+            .with("scale", [1.0, 0.5])
+            .with("translate", [5.0, -3.0])
+    };
+    let scene = SceneBuilder::new("lids", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("plain", "plain", [100.0, 150.0])
+        .instance("grouped", "grouped", [250.0, 150.0])
+        .instance_spec(InstanceSpec::new("rider-a", "rider", [0.0, 0.0]).attach("plain", "hinge"))
+        .instance_spec(InstanceSpec::new("rider-b", "rider", [0.0, 0.0]).attach("grouped", "hinge"))
+        .step("tween", &["plain"], 0.0, 1.0, pose())
+        .step("tween", &["grouped"], 0.0, 1.0, pose())
+        .build()
+        .unwrap()
+        .output;
+    let shift = svgoat::geom::Affine::translate(150.0, 0.0);
+    let unprefixed = RenderCtx {
+        prefix: String::new(),
+        ..RenderCtx::default()
+    };
+    for time in [0.0, 0.5, 1.0] {
+        let frame = svgoat::compile::frame_element(scene.timeline(), time, &unprefixed);
+        assert_shifted(&frame, "plain-cover", "grouped-cover", shift);
+        assert_shifted(&frame, "rider-a", "rider-b", shift);
+    }
+
+    let svg = scene.render(&RenderCtx::default()).into_string();
+    let at_root = keyframe_transforms(&svg, "svgoat-lids--plain--part-lid");
+    let in_group = keyframe_transforms(&svg, "svgoat-lids--grouped--part-lid");
+    assert_eq!(at_root.len(), in_group.len());
+    let mut animated = svgoat::xml::Element::parse(&svg).unwrap();
+    for (at_root, in_group) in at_root.into_iter().zip(in_group) {
+        for (id, transform) in [
+            ("svgoat-lids--plain--part-lid", at_root),
+            ("svgoat-lids--grouped--part-lid", in_group),
+        ] {
+            animated.find_mut(id).unwrap().set("transform", transform);
+        }
+        assert_shifted(
+            &animated,
+            "svgoat-lids--plain-cover",
+            "svgoat-lids--grouped-cover",
+            shift,
+        );
+    }
+}

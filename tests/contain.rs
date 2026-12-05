@@ -304,6 +304,35 @@ fn shared_layers_keep_contents_above_back_in_anchor_coordinates() {
     }
 }
 
+#[test]
+fn contents_keep_anchor_coordinates_through_a_carrying_part_in_a_moved_group() {
+    let jar = JAR
+        .replace(
+            r#"<rect id="back""#,
+            r#"<g transform="translate(7 3)"><g id="part-layer"><g transform="translate(-7 -3)"><circle id="anchor-hook" cx="20" cy="0" r="1"/><rect id="back""#,
+        )
+        .replace("role:ink/20", "role:paper")
+        .replace("</g>", "</g></g></g></g>");
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+        .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("jar", "top"))
+        .instance_spec(InstanceSpec::new("rider", "pebble", [0.0, 0.0]).attach("jar", "hook"))
+        .build()
+        .unwrap()
+        .output;
+    let unprefixed = svgoat::RenderCtx {
+        prefix: String::new(),
+        ..svgoat::RenderCtx::default()
+    };
+    let frame = svgoat::compile::frame_element(scene.timeline(), 0.0, &unprefixed);
+    let tag_transform = drawing_transform(&frame, "tag").unwrap();
+    assert_eq!(drawing_transform(&frame, "pebble").unwrap(), tag_transform);
+    assert_eq!(drawing_transform(&frame, "rider").unwrap(), tag_transform);
+}
+
 fn drawing_transform(element: &svgoat::xml::Element, target: &str) -> Option<svgoat::geom::Affine> {
     let transform = element
         .get("transform")

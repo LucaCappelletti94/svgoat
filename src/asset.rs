@@ -24,6 +24,9 @@ pub struct Part {
     pub anchors: Vec<String>,
     /// Innermost part this part is drawn inside, absent at the asset's top level.
     pub within: Option<String>,
+    /// Map from the units of the group holding the part to asset units, invertible.
+    #[serde(skip)]
+    pub(crate) frame: Affine,
 }
 
 /// A convex painted outline in asset units, widened by its stroke radius.
@@ -151,6 +154,9 @@ pub enum AssetError {
     /// A `stump-NAME` group without a `part-NAME` group it stands in for.
     #[error("stump `{0}` has no part `{0}`")]
     StumpWithoutPart(String),
+    /// A part inside groups whose transforms flatten it, so no pose of it can be drawn.
+    #[error("part `{0}` sits in groups whose transforms flatten it")]
+    FlattenedPart(String),
     /// Active content, or references leaving the asset.
     #[error("asset content is not allowed:{}", Offence::list(.0))]
     Unsafe(Vec<Offence>),
@@ -286,7 +292,7 @@ impl SvgAsset {
         let mut seen = BTreeSet::new();
         collect_groups(
             &root,
-            Affine::default(),
+            local_transform(&root),
             None,
             &anchors,
             &mut parts,
@@ -742,6 +748,9 @@ fn collect_groups(
                         name: name.to_owned(),
                     });
                 }
+                if transform.inverse().is_none() {
+                    return Err(AssetError::FlattenedPart(name.to_owned()));
+                }
                 let bounds = bounds(child, transform).unwrap_or_default();
                 let pivot = anchors
                     .get(&format!("pivot-{name}"))
@@ -761,6 +770,7 @@ fn collect_groups(
                     axis,
                     anchors: Vec::new(),
                     within: within.map(str::to_owned),
+                    frame: transform,
                 });
                 child_within = Some(name);
             } else if let Some(name) = id.strip_prefix("state-") {
@@ -1436,6 +1446,15 @@ mod tests {
                 kind: "part",
                 name: "a".into()
             })
+        );
+    }
+
+    #[test]
+    fn parts_their_groups_flatten_are_rejected() {
+        let text = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><g transform="scale(1 0)"><g id="part-a"><rect width="1" height="1"/></g></g></svg>"#;
+        assert_eq!(
+            SvgAsset::parse(text),
+            Err(AssetError::FlattenedPart("a".into()))
         );
     }
 }
