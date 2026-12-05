@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Point, ViewBox};
+use crate::sequence::CameraMove;
 use crate::state::CameraState;
 use crate::time::Easing;
 use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
@@ -145,20 +146,19 @@ fn value(prop: Prop, camera: CameraState, view: ViewBox) -> f64 {
     }
 }
 
-/// Appends to camera `track` a move from `from` to `to` over `duration` seconds from `start`.
+/// Appends to camera `track` the move from `from` to `to` that `camera` makes from `start`.
 pub(crate) fn extend(
     track: &mut Track,
     view: ViewBox,
     (from, to): (CameraState, CameraState),
-    start: f64,
-    duration: f64,
+    (start, camera): (f64, &CameraMove),
 ) {
     let mut shots = Shots::new(from);
     shots.samples[0].0 = start;
     shots.record(
         start,
-        start + duration,
-        &Easing::SMOOTH,
+        start + camera.duration.as_secs_f64(),
+        &camera.easing,
         &mut |_, progress| between(from, to, progress),
     );
     for channel in &mut track.channels {
@@ -180,14 +180,18 @@ fn between(from: CameraState, to: CameraState, progress: f64) -> CameraState {
     }
 }
 
-/// Holds `scene`'s first frame while its entry camera moves from `from` over `duration` seconds.
-pub(crate) fn clip(scene: &dyn crate::scene::Scene, from: CameraState, duration: f64) -> Timeline {
+/// Holds `scene`'s first frame while its entry camera moves from `from` to its framing there.
+pub(crate) fn clip(
+    scene: &dyn crate::scene::Scene,
+    from: CameraState,
+    camera: &CameraMove,
+) -> Timeline {
     let timeline = scene.timeline();
-    let camera = scene.entry_camera_track();
+    let entry = scene.entry_camera_track();
     let mut clip = timeline.clone();
-    clip.duration = duration;
+    clip.duration = camera.duration.as_secs_f64();
     for (id, track) in &mut clip.tracks {
-        if id == camera.as_ref() {
+        if id == entry.as_ref() {
             let to = framing(track, timeline.view_box, 0.0);
             *track = Track::new(timeline.view_box.center());
             for prop in PROPS {
@@ -196,7 +200,7 @@ pub(crate) fn clip(scene: &dyn crate::scene::Scene, from: CameraState, duration:
                     value(prop, from, timeline.view_box),
                 ));
             }
-            extend(track, timeline.view_box, (from, to), 0.0, duration);
+            extend(track, timeline.view_box, (from, to), (0.0, camera));
         } else {
             let pose = track.pose_at(0.0);
             track.poster.clear();

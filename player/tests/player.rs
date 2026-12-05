@@ -7,7 +7,8 @@ use std::time::Duration;
 use svgoat::playlist::Playlist;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    Params, Rect, Registry, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
+    CameraMove, Params, Rect, Registry, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset,
+    Theme,
 };
 use svgoat_player::Player;
 
@@ -130,7 +131,10 @@ fn camera_moves_leave_the_framing_out_of_the_join_report() {
     .output;
     let moved = SequenceBuilder::new("moved")
         .scene(Arc::new(moving(&registry, &theme, "first", 20.0, 60.0)))
-        .camera(Arc::new(zoomed), Duration::from_millis(500))
+        .camera(
+            Arc::new(zoomed),
+            CameraMove::new(Duration::from_millis(500)),
+        )
         .build()
         .unwrap()
         .output;

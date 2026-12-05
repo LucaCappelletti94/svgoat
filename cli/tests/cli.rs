@@ -591,10 +591,39 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
         serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
             .unwrap();
     assert_eq!(playlist["scenes"][1]["camera"]["duration"], 0.5);
+    let smooth = playlist["scenes"][1]["camera"]["svg"].clone();
+    let eased = "{ scene = \"s2-mix\", camera = 0.5, easing = \"bezier(0.65,0,0.35,1)\" }";
+    project.replace(
+        "playlists.toml",
+        "{ scene = \"s2-mix\", camera = 0.5 }",
+        eased,
+    );
+    let output = project.run("build", &["output", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let playlist: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
+            .unwrap();
+    assert_ne!(playlist["scenes"][1]["camera"]["svg"], smooth);
+    project.replace(
+        "playlists.toml",
+        eased,
+        "{ scene = \"s2-mix\", camera = 0.5, easing = \"wobbly\" }",
+    );
+    assert_failure(
+        &project.run("build", &["output"]),
+        "playlist `demo`: scene `s2-mix` names unknown easing `wobbly`",
+    );
+    project.replace(
+        "playlists.toml",
+        "{ scene = \"s2-mix\", camera = 0.5, easing = \"wobbly\" }",
+        "{ scene = \"s2-mix\", camera = 0.5 }",
+    );
     for entry in [
         "{ scene = \"s2-mix\", camera = 0.5, cut = true }",
         "{ scene = \"s2-mix\", camera = -1.0 }",
         "{ scene = \"s2-mix\", camera = 1e20 }",
+        "{ scene = \"s2-mix\", easing = \"linear\" }",
+        "{ scene = \"s2-mix\", cut = true, easing = \"linear\" }",
     ] {
         project.replace(
             "playlists.toml",
@@ -603,7 +632,7 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
         );
         assert_failure(
             &project.run("build", &["output"]),
-            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds, not both",
+            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds with an optional easing",
         );
         project.replace(
             "playlists.toml",

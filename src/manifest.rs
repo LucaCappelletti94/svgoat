@@ -171,7 +171,7 @@ impl Manifest {
                 .joins()
                 .iter()
                 .map(|join| match join {
-                    Join::Camera(duration) => Some(duration.as_secs_f64()),
+                    Join::Camera(camera) => Some(camera.duration.as_secs_f64()),
                     _ => None,
                 })
                 .collect(),

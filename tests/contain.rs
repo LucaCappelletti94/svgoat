@@ -8,8 +8,8 @@ use svgoat::asset::AssetError;
 use svgoat::state::{DifferenceKind, InstanceState, PartState};
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    Asset, BuildError, InstanceSpec, MismatchPolicy, Params, PlaceError, Rect, Registry, Scene,
-    SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
+    Asset, BuildError, DiagnosticCode, InstanceSpec, MismatchPolicy, Params, PlaceError, Rect,
+    Registry, Scene, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
 };
 
 const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
@@ -80,6 +80,70 @@ fn near(state: &InstanceState, x: f64, y: f64) -> bool {
 fn position(text: &str, id: &str) -> usize {
     text.find(&format!(r#"id="{id}""#))
         .unwrap_or_else(|| panic!("no element `{id}`"))
+}
+
+#[test]
+fn hidden_containment_copy_does_not_warn_during_container_entrance() {
+    let (registry, theme) = (registry(), theme());
+    let built = SceneBuilder::new("entrance", VIEW, Duration::from_secs(3), &registry, &theme)
+        .instance_spec(InstanceSpec::new("jar", "jar", [560.0, 250.0]).enters())
+        .instance("pebble", "pebble", [100.0, 200.0])
+        .step(
+            "move",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new().with("to", [300.0, 250.0]),
+        )
+        .step("place-into", &["pebble", "jar"], 1.5, 3.0, Params::new())
+        .build()
+        .unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+}
+
+#[test]
+fn shown_instance_outside_the_frame_warns() {
+    let (registry, theme) = (registry(), theme());
+    let built = SceneBuilder::new("outside", VIEW, Duration::from_secs(3), &registry, &theme)
+        .instance("pebble", "pebble", [560.0, 200.0])
+        .build()
+        .unwrap();
+    assert!(
+        built
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds),
+        "{:?}",
+        built.diagnostics
+    );
+}
+
+#[test]
+fn fading_instance_leaving_the_frame_warns_while_shown() {
+    let (registry, theme) = (registry(), theme());
+    let built = SceneBuilder::new("leaving", VIEW, Duration::from_secs(3), &registry, &theme)
+        .instance("pebble", "pebble", [300.0, 200.0])
+        .step(
+            "move",
+            &["pebble"],
+            0.0,
+            1.0,
+            Params::new().with("to", [560.0, 200.0]),
+        )
+        .step("fade", &["pebble"], 0.0, 3.0, Params::new().with("to", 0.0))
+        .build()
+        .unwrap();
+    let diagnostic = built
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+        .unwrap();
+    let (first, last) = diagnostic.location.time.unwrap();
+    assert!(first > 0.0 && first < 1.0, "{diagnostic:?}");
+    assert!((1.0..3.0).contains(&last), "{diagnostic:?}");
+    let track = &built.output.timeline().tracks["pebble"];
+    assert!(track.pose_at(first).opacity > 0.01);
+    assert!(track.pose_at(last).opacity > 0.01);
 }
 
 #[test]
