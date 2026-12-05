@@ -382,10 +382,14 @@ fn reference(name: &str, value: &str) -> OffenceKind {
     }
 }
 
-/// Whether functions in `value` are allowed and every `url(`, quoted or not, names an element of
-/// the asset.
+/// Whether functions in `value` are allowed, no `expression(` appears even quoted, and every
+/// `url(`, quoted or not, names an element of the asset.
 fn value_stays_inside(value: &str, ids: &BTreeSet<String>) -> bool {
     if value.contains('\\') || value.contains("/*") {
+        return false;
+    }
+    let lowered = value.to_ascii_lowercase();
+    if lowered.contains("expression(") {
         return false;
     }
     let local = |start: usize| {
@@ -394,11 +398,7 @@ fn value_stays_inside(value: &str, ids: &BTreeSet<String>) -> bool {
             .and_then(|rest| rest.split_once(')'))
             .is_some_and(|(target, _)| ids.contains(target))
     };
-    if !value
-        .to_ascii_lowercase()
-        .match_indices("url(")
-        .all(|(start, _)| local(start))
-    {
+    if !lowered.match_indices("url(").all(|(start, _)| local(start)) {
         return false;
     }
     let mut characters = value.char_indices().peekable();

@@ -200,8 +200,13 @@ fn unapproved_css_functions_are_refused_in_attributes_and_styles() {
 }
 
 #[test]
-fn quoted_external_urls_are_refused() {
-    for value in ["'url(YY#p)'", "'x' 'URL(https://example.com/a.png)'"] {
+fn quoted_external_urls_and_expressions_are_refused() {
+    for value in [
+        "'url(YY#p)'",
+        "'x' 'URL(https://example.com/a.png)'",
+        "'expression(alert(1))'",
+        "'a' 'EXPRESSION(1)'",
+    ] {
         assert_eq!(
             offences(&asset(&format!(
                 r#"<rect width="1" height="1" style="font-family:{value}"/>"#
