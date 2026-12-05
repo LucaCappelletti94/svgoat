@@ -87,8 +87,25 @@ pub struct Theme {
 pub enum Paint {
     /// Left as written (`none`, `url(#…)`, `inherit`).
     Keep,
-    /// Replaced by this text.
-    Value(String),
+    /// Replaced by this value.
+    Value(Resolved),
+}
+
+/// The theme's colour for a paint, with the CSS value that follows the page's role variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    /// The theme's colour, or a pattern reference.
+    pub literal: String,
+    /// `var(--svgoat-ROLE, #HEX)`, a `color-mix` of two for a tint, or `None` for a pattern.
+    pub themed: Option<String>,
+}
+
+/// Prefix of the CSS custom property a page sets to recolour a role.
+pub const VARIABLE_PREFIX: &str = "--svgoat-";
+
+/// `var(--svgoat-ROLE, #HEX)`.
+fn variable(role: &str, color: Color) -> String {
+    format!("var({VARIABLE_PREFIX}{role}, {color})")
 }
 
 /// A colour value the theme does not allow.
@@ -201,7 +218,7 @@ impl Theme {
     ///
     /// # Errors
     /// [`PaintError`] for unknown roles or bad tints.
-    pub fn resolve_role(&self, token: &str, fill: bool) -> Result<String, PaintError> {
+    pub fn resolve_role(&self, token: &str, fill: bool) -> Result<Resolved, PaintError> {
         let (name, tint) = match token.split_once('/') {
             Some((name, tint)) => {
                 let percent: f64 = tint
@@ -210,7 +227,7 @@ impl Theme {
                 if !(0.0..=100.0).contains(&percent) {
                     return Err(PaintError::BadTint(token.to_owned()));
                 }
-                (name, Some(percent / 100.0))
+                (name, Some(percent))
             }
             None => (token, None),
         };
@@ -218,9 +235,23 @@ impl Theme {
             .role(name)
             .ok_or_else(|| PaintError::UnknownRole(name.to_owned()))?;
         Ok(match (tint, role.pattern) {
-            (Some(amount), _) => role.color.tint(self.paper(), amount).to_string(),
-            (None, Some(_)) if fill => format!("url(#{})", Self::pattern_id(name)),
-            (None, _) => role.color.to_string(),
+            (Some(percent), _) => Resolved {
+                literal: role.color.tint(self.paper(), percent / 100.0).to_string(),
+                themed: Some(format!(
+                    "color-mix(in srgb-linear, {} {}%, {})",
+                    variable(name, role.color),
+                    fmt_num(percent),
+                    variable(PAPER, self.paper())
+                )),
+            },
+            (None, Some(_)) if fill => Resolved {
+                literal: format!("url(#{})", Self::pattern_id(name)),
+                themed: None,
+            },
+            (None, _) => Resolved {
+                literal: role.color.to_string(),
+                themed: Some(variable(name, role.color)),
+            },
         })
     }
 
@@ -245,23 +276,29 @@ impl Theme {
             return Ok(Paint::Keep);
         }
         if value.eq_ignore_ascii_case("currentcolor") {
-            return Ok(Paint::Value(self.ink().to_string()));
+            return self.resolve_role(INK, false).map(Paint::Value);
         }
         let parsed: svgtypes::Color = value
             .parse()
             .map_err(|_| PaintError::NotInTheme(value.to_owned()))?;
         let color = Color::new(parsed.red, parsed.green, parsed.blue);
-        if self.spec.roles.values().any(|role| role.color == color) {
-            Ok(Paint::Value(color.to_string()))
-        } else {
-            Err(PaintError::NotInTheme(value.to_owned()))
-        }
+        let (name, _) = self
+            .spec
+            .roles
+            .iter()
+            .find(|(_, role)| role.color == color)
+            .ok_or_else(|| PaintError::NotInTheme(value.to_owned()))?;
+        Ok(Paint::Value(Resolved {
+            literal: color.to_string(),
+            themed: Some(variable(name, color)),
+        }))
     }
 
     /// `<pattern>` definitions for roles that have one.
     #[must_use]
     pub fn pattern_defs(&self) -> Vec<Element> {
         let ink = self.ink().to_string();
+        let themed_ink = variable(INK, self.ink());
         self.spec
             .roles
             .iter()
@@ -277,12 +314,14 @@ impl Theme {
                         Element::new("rect")
                             .with("width", fmt_num(size))
                             .with("height", fmt_num(size))
-                            .with("fill", role.color.to_string()),
+                            .with("fill", role.color.to_string())
+                            .with("style", format!("fill:{}", variable(name, role.color))),
                     );
                 let texture = |d: &str| {
                     Element::new("path")
                         .with("d", d)
                         .with("stroke", ink.clone())
+                        .with("style", format!("stroke:{themed_ink}"))
                         .with("stroke-opacity", "0.35")
                         .with("stroke-width", "0.75")
                         .with("fill", "none")
@@ -294,6 +333,7 @@ impl Theme {
                             .with("cy", "3")
                             .with("r", "0.9")
                             .with("fill", ink.clone())
+                            .with("style", format!("fill:{themed_ink}"))
                             .with("fill-opacity", "0.35"),
                     ),
                     Pattern::Hatch => element.push(texture("M-1 1L1 -1M0 6L6 0M5 7L7 5")),
@@ -365,21 +405,22 @@ mod tests {
     fn literal_colours_must_be_role_colours() {
         let theme = Theme::new(spec(&[("fluid", "#56B4E9")], 5.0)).unwrap();
         let no_slots = |_: &str| String::from("ink");
-        assert_eq!(
-            theme.resolve("#56b4e9", true, &no_slots),
-            Ok(Paint::Value("#56B4E9".into()))
-        );
+        let fluid = Paint::Value(Resolved {
+            literal: "#56B4E9".into(),
+            themed: Some("var(--svgoat-fluid, #56B4E9)".into()),
+        });
+        assert_eq!(theme.resolve("#56b4e9", true, &no_slots), Ok(fluid.clone()));
         assert_eq!(
             theme.resolve("red", true, &no_slots),
             Err(PaintError::NotInTheme("red".into()))
         );
-        assert_eq!(
-            theme.resolve("role:fluid", true, &no_slots),
-            Ok(Paint::Value("#56B4E9".into()))
-        );
+        assert_eq!(theme.resolve("role:fluid", true, &no_slots), Ok(fluid));
         assert_eq!(
             theme.resolve("slot:x", true, &no_slots),
-            Ok(Paint::Value("#1A1A1A".into()))
+            Ok(Paint::Value(Resolved {
+                literal: "#1A1A1A".into(),
+                themed: Some("var(--svgoat-ink, #1A1A1A)".into()),
+            }))
         );
         assert_eq!(theme.resolve("url(#a)", true, &no_slots), Ok(Paint::Keep));
         assert!(matches!(

@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 use svgoat::{
-    Params, Rect, Registry, SceneBuilder, StandardScene, SvgAsset, Theme, ThemeSpec,
+    Params, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme, ThemeSpec,
     render::Renderer, theme::Role,
 };
 
@@ -95,4 +95,63 @@ fn frame_iterator_excludes_endpoint_and_encodes_png() {
             .all(|frame| frame.starts_with(b"\x89PNG\r\n\x1a\n"))
     );
     assert!(renderer.frames(&scene, 0, 100).is_err());
+}
+
+#[test]
+fn raster_frames_paint_theme_colours() {
+    let mut registry = Registry::empty();
+    registry.register_asset("swatch", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="role:fluid" stroke="role:ink" stroke-width="4" style="fill-opacity:1"/></svg>"#).unwrap());
+    let roles = BTreeMap::from([
+        (
+            String::from("ink"),
+            Role {
+                color: "#1A1A1A".parse().unwrap(),
+                pattern: None,
+            },
+        ),
+        (
+            String::from("paper"),
+            Role {
+                color: "#FFFFFF".parse().unwrap(),
+                pattern: None,
+            },
+        ),
+        (
+            String::from("fluid"),
+            Role {
+                color: "#56B4E9".parse().unwrap(),
+                pattern: None,
+            },
+        ),
+    ]);
+    let theme = Theme::new(ThemeSpec {
+        min_delta_e: 10.0,
+        roles,
+    })
+    .unwrap();
+    let scene = SceneBuilder::new(
+        "swatch",
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .instance("chip", "swatch", [50.0, 60.0])
+    .build()
+    .unwrap()
+    .output;
+    let renderer = Renderer::new();
+    let pixels = renderer
+        .rasterise(
+            &svgoat::compile::frame(scene.timeline(), 0.0, &svgoat::RenderCtx::default()),
+            100,
+        )
+        .unwrap();
+    let inside = pixels.pixel(50, 50).unwrap();
+    assert_eq!(
+        (inside.red(), inside.green(), inside.blue()),
+        (0x56, 0xB4, 0xE9)
+    );
+    let edge = pixels.pixel(40, 50).unwrap();
+    assert_eq!((edge.red(), edge.green(), edge.blue()), (0x1A, 0x1A, 0x1A));
 }

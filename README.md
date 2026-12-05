@@ -43,6 +43,6 @@ assert!(svg.as_str().contains("@keyframes"));
 - **Assets** follow an id convention: `part-NAME` groups animate on their own, `state-NAME` groups are exclusive states, `anchor-NAME` markers name points. Colours are theme roles (`role:ink`, `role:ink/40`) or per-instance slots (`slot:content`), and any other colour fails the build.
 - **Animations** implement [`Animation`] and are looked up by name in a [`Registry`], which starts with a standard library of generic motions, indicators and assets.
 - **Scenes** declare their entry and exit states. [`SequenceBuilder`] chains scenes, inserting a fade and a warning where one scene's last frame differs from the next one's first.
-- **Themes** run a colour-blind check (CIEDE2000 under simulated protanopia, deuteranopia and tritanopia) when built.
+- **Themes** run a colour-blind check (CIEDE2000 under simulated protanopia, deuteranopia and tritanopia) when built. An inlined SVG takes its role colours from the page's `--svgoat-ROLE` CSS variables, falling back to the theme's, and every id, class and keyframe it carries starts with `RenderCtx::prefix` and the scene id.
 
 The `svgoat` command line tool (`cli/`) compiles a project of scene files into scenes, playlists, storyboards and `manifest.json`, checks that joined scenes meet pixel for pixel, and writes PNG frames (`cargo run --release -p svgoat-cli -- build examples/project/project.toml out`). The WebAssembly player (`player/`) plays playlists with controls, and the gallery generator builds the [engine gallery](https://lucacappelletti94.github.io/svgoat/).

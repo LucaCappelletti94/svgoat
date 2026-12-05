@@ -12,7 +12,7 @@ use svgoat::{
     compile,
     geom::Affine,
     state::{DifferenceKind, PartState},
-    theme::{Paint, PaintError, Pattern, Role, ThemeError},
+    theme::{Paint, PaintError, Pattern, Resolved, Role, ThemeError},
     timeline::{Channel, Key, Prop, Timeline, Track},
     xml::{Element, XmlError},
 };
@@ -47,6 +47,14 @@ fn asset(drawing: &str) -> SvgAsset {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\">{drawing}</svg>"
     ))
     .unwrap()
+}
+
+/// Render options that keep the timeline's own ids, for tests that look elements up by them.
+fn unprefixed() -> RenderCtx {
+    RenderCtx {
+        prefix: String::new(),
+        ..RenderCtx::default()
+    }
 }
 
 /// Builds a two-second scene in a visible positive coordinate frame.
@@ -220,11 +228,18 @@ fn paint_resolution_distinguishes_patterns_strokes_and_tints() {
     }
     let palette = Theme::new(specification).unwrap();
     assert_eq!(
-        palette.resolve_role("dots_1", true).unwrap(),
+        palette.resolve_role("dots_1", true).unwrap().literal,
         "url(#svgoat-pattern-dots_1)"
     );
-    assert_eq!(palette.resolve_role("dots_1", false).unwrap(), "#000000");
-    assert_eq!(palette.resolve_role("dots_1/50", true).unwrap(), "#BCBCBC");
+    assert_eq!(palette.resolve_role("dots_1", true).unwrap().themed, None);
+    assert_eq!(
+        palette.resolve_role("dots_1", false).unwrap().literal,
+        "#000000"
+    );
+    assert_eq!(
+        palette.resolve_role("dots_1/50", true).unwrap().literal,
+        "#BCBCBC"
+    );
     for token in ["ink/no", "ink/-1", "ink/101", "ink/NaN"] {
         assert_eq!(
             palette.resolve_role(token, false),
@@ -239,7 +254,10 @@ fn paint_resolution_distinguishes_patterns_strokes_and_tints() {
         palette
             .resolve("CURRENTcolor", true, &str::to_owned)
             .unwrap(),
-        Paint::Value("#000000".into())
+        Paint::Value(Resolved {
+            literal: "#000000".into(),
+            themed: Some("var(--svgoat-ink, #000000)".into()),
+        })
     );
     assert_eq!(
         palette.resolve("nonsense", true, &str::to_owned),
@@ -456,7 +474,7 @@ fn styles_resolve_slots_and_diagnostics_identify_unbound_content() {
             .output
             .render(&RenderCtx::default())
             .as_str()
-            .contains("style=\"fill:#D3D3D3;stroke:none;stroke-width:2\"")
+            .contains("style=\"fill:#D3D3D3;fill:color-mix(in srgb-linear, var(--svgoat-ink, #000000) 35%, var(--svgoat-paper, #FFFFFF));stroke:none;stroke-width:2\"")
     );
     registry.register_asset("bad", asset("<rect style=\"fill:role:absent\"/>"));
     assert_eq!(
@@ -549,21 +567,22 @@ fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
         captions: false,
         sample_rate: 2.0,
         size: Some((200.0, 100.0)),
+        prefix: "p-".into(),
     };
     let svg = compile::animated(&timeline, &options);
     let root = Element::parse(svg.as_str()).unwrap();
     assert_eq!(root.get("width"), Some("200"));
     assert_eq!(root.get("height"), Some("100"));
     assert_eq!(
-        root.find("item").unwrap().get("transform"),
+        root.find("p-item").unwrap().get("transform"),
         Some("translate(4 3) skewX(15) translate(-2 -3)")
     );
-    assert_eq!(root.find("item").unwrap().get("opacity"), Some("0.5"));
+    assert_eq!(root.find("p-item").unwrap().get("opacity"), Some("0.5"));
     assert_eq!(
-        root.find("item").unwrap().get("class"),
-        Some("original svgoat-a a0")
+        root.find("p-item").unwrap().get("class"),
+        Some("original p-a p-a0")
     );
-    assert!(root.find("paint").is_some());
+    assert!(root.find("p-paint").is_some());
     assert!(svg.as_str().contains("25%{transform:translate(2.5px,3px)"));
     assert!(svg.as_str().contains("animation-iteration-count:1;"));
     assert!(svg.as_str().contains("translate(-10 -20)"));
@@ -580,8 +599,8 @@ fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
             .contains("animation-iteration-count:infinite;")
     );
     let frame = compile::frame_element(&timeline, 1.0, &options);
-    assert!(frame.find("paint").is_some());
-    assert_eq!(frame.find("item").unwrap().get("opacity"), Some("0.5"));
+    assert!(frame.find("p-paint").is_some());
+    assert_eq!(frame.find("p-item").unwrap().get("opacity"), Some("0.5"));
     let mut stationary = timeline;
     stationary.duration = 0.0;
     assert!(
@@ -919,16 +938,21 @@ fn patterned_fills_include_only_referenced_definitions() {
     let mut registry = Registry::empty();
     registry.register_asset(
         "box",
-        asset("<rect width=\"20\" height=\"20\" fill=\"role:ink\" stroke=\"role:paper\"/>"),
+        asset("<rect width=\"20\" height=\"20\" fill=\"role:ink\" stroke=\"role:paper\"/><circle r=\"4\" style=\"fill:role:ink\"/>"),
     );
     let built = scene(&registry, &palette)
         .instance("item", "box", [30.0, 30.0])
         .build()
         .unwrap();
-    let root = compile::frame_element(built.output.timeline(), 0.0, &RenderCtx::default());
+    let root = compile::frame_element(built.output.timeline(), 0.0, &unprefixed());
     assert!(root.find("svgoat-pattern-ink").is_some());
     assert!(root.find("svgoat-pattern-paper").is_none());
-    assert!(root.to_string().contains("stroke=\"#FFFFFF\""));
+    let drawn = root.to_string();
+    assert!(drawn.contains("stroke=\"#FFFFFF\""));
+    assert!(
+        drawn.contains("style=\"fill:url(#svgoat-pattern-ink)\""),
+        "a pattern paint has no page variable: {drawn}"
+    );
 }
 
 #[test]
@@ -1030,7 +1054,7 @@ fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
         .step("cue", &["item"], 0.0, 1.0, Params::new())
         .build()
         .unwrap();
-    let root = compile::frame_element(built.output.timeline(), 1.0, &RenderCtx::default());
+    let root = compile::frame_element(built.output.timeline(), 1.0, &unprefixed());
     let children: Vec<_> = root
         .find("item")
         .unwrap()
@@ -1190,7 +1214,7 @@ fn hidden_parents_hide_their_overlays_and_report_never_visible() {
         built.diagnostics[0].location.instance.as_deref(),
         Some("item")
     );
-    let frame = compile::frame_element(built.output.timeline(), 1.0, &RenderCtx::default());
+    let frame = compile::frame_element(built.output.timeline(), 1.0, &unprefixed());
     assert_eq!(frame.find("item").unwrap().get("opacity"), Some("0"));
     assert!(frame.find("item").unwrap().find("item--ov0").is_some());
 }

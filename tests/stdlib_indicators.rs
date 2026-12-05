@@ -87,7 +87,7 @@ fn indicators_only_show_during_the_step() {
                 let root = Element::parse(svg.as_str()).unwrap();
                 for identifier in &identifiers {
                     let opacity = root
-                        .find(identifier)
+                        .find(&format!("svgoat-{identifier}"))
                         .unwrap()
                         .get("opacity")
                         .unwrap_or("1")
@@ -331,8 +331,8 @@ fn timer_colors_face_and_hand_slots_and_preserves_definitions() {
     assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
     let frame = svgoat::compile::frame(built.output.timeline(), 2.5, &RenderCtx::default());
     let root = Element::parse(frame.as_str()).unwrap();
-    let face = root.find("subject--ov0").unwrap();
-    let hand = root.find("subject--ov1").unwrap();
+    let face = root.find("svgoat-subject--ov0").unwrap();
+    let hand = root.find("svgoat-subject--ov1").unwrap();
     let mut face_colored = false;
     let mut hand_colored = false;
     face.walk(&mut |element| {
@@ -343,7 +343,7 @@ fn timer_colors_face_and_hand_slots_and_preserves_definitions() {
     });
     assert!(face_colored);
     assert!(hand_colored);
-    assert!(hand.find("subject--ov1-shade").is_some());
+    assert!(hand.find("svgoat-subject--ov1-shade").is_some());
     assert!(
         (built.output.timeline().tracks["subject--ov1"]
             .pose_at(2.5)

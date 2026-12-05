@@ -111,6 +111,9 @@ impl<T> Built<T> {
 /// A build that cannot produce output.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum BuildError {
+    /// A scene id cannot form an unambiguous CSS identifier.
+    #[error("invalid scene id `{0}`")]
+    InvalidSceneId(String),
     /// No asset is registered under the name.
     #[error("scene `{scene}`: unknown asset `{name}`")]
     UnknownAsset {

@@ -69,7 +69,7 @@ impl Renderer {
     /// # Errors
     /// Returns an error for invalid SVG or unallocatable dimensions.
     pub fn rasterise(&self, svg: &Svg, width: u32) -> Result<tiny_skia::Pixmap, RenderError> {
-        let tree = usvg::Tree::from_str(svg.as_str(), &self.options)?;
+        let tree = without_page_variables(svg.as_str(), &self.options)?;
         let size = tree
             .size()
             .to_int_size()
@@ -164,6 +164,56 @@ impl Renderer {
         let second = self.rasterise(&compile::frame(second.timeline(), 0.0, &options), width)?;
         pixel_difference(&first, &second)
     }
+}
+
+/// The parsed SVG without `style` declarations naming a page variable, which the rasteriser has no
+/// page to resolve.
+///
+/// usvg prefers a style declaration to the attribute and paints an unknown fill black, so the
+/// literal paint is only reached once the themed declaration is gone.
+fn without_page_variables(svg: &str, options: &usvg::Options) -> Result<usvg::Tree, usvg::Error> {
+    let document = roxmltree::Document::parse_with_options(
+        svg,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..roxmltree::ParsingOptions::default()
+        },
+    )?;
+    let mut edits = Vec::new();
+    for node in document.descendants() {
+        for attribute in node.attributes() {
+            let value = attribute.value();
+            if attribute.name() != "style" || !value.contains(PAGE_VARIABLE) {
+                continue;
+            }
+            let kept: Vec<&str> = value
+                .split(';')
+                .filter(|declaration| !declaration.contains(PAGE_VARIABLE))
+                .collect();
+            edits.push((attribute.range_value(), escape_attribute(&kept.join(";"))));
+        }
+    }
+    if edits.is_empty() {
+        return usvg::Tree::from_xmltree(&document, options);
+    }
+    let mut cleaned = String::with_capacity(svg.len());
+    let mut copied = 0;
+    for (range, value) in edits {
+        cleaned.push_str(&svg[copied..range.start]);
+        cleaned.push_str(&value);
+        copied = range.end;
+    }
+    cleaned.push_str(&svg[copied..]);
+    usvg::Tree::from_str(&cleaned, options)
+}
+
+const PAGE_VARIABLE: &str = "var(--svgoat-";
+
+fn escape_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
 }
 
 fn encode(pixels: &tiny_skia::Pixmap) -> Result<Vec<u8>, RenderError> {

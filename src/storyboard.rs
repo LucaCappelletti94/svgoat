@@ -72,20 +72,20 @@ pub fn storyboard(
                 .with("fill", ink.clone())
                 .child(title),
         );
-    let render_options = RenderCtx {
-        captions: false,
-        ..RenderCtx::default()
-    };
     for (index, scene) in scenes.iter().enumerate() {
         let x = gap + as_f64(index % columns) * (width + gap);
         let y = title_height + as_f64(index / columns) * cell_height;
         let time = scene.duration().as_secs_f64() * options.at.clamp(0.0, 1.0);
+        let render_options = RenderCtx {
+            captions: false,
+            prefix: format!("f{index}-"),
+            ..RenderCtx::default()
+        };
         let mut frame = frame_element(scene.timeline(), time, &render_options);
         frame.set("x", fmt_num(x));
         frame.set("y", fmt_num(y));
         frame.set("width", fmt_num(width));
         frame.set("height", fmt_num(frame_height));
-        frame.prefix_ids(&format!("f{index}-"));
         root.push(frame);
         root.push(
             Element::new("rect")
