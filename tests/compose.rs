@@ -11,7 +11,7 @@ use svgoat::state::DifferenceKind;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
-    AnimError, Animation, AnimationContext, BuildError, InstanceSpec, Join, MismatchPolicy,
+    AnimError, Animation, AnimationContext, Asset, BuildError, InstanceSpec, Join, MismatchPolicy,
     Overlay, ParamKind, ParamSpec, ParamValue, Params, PlaceholderSpec, Rect, RenderCtx,
     Requirements, Scene, SceneBuilder, SequenceBuilder, SvgAsset, TargetPath, TargetReq, Theme,
     Value, Values,
@@ -272,6 +272,422 @@ fn entrances_and_exits_read_from_scene_files() {
         plain.get("enters").is_none() && plain.get("exits").is_none(),
         "{plain}"
     );
+}
+
+fn painted_warning(drawing: &str, instance: InstanceSpec) -> bool {
+    let mut registry = registry();
+    registry.register_asset("drawing", SvgAsset::parse(drawing).unwrap());
+    SceneBuilder::new("ink", VIEW, Duration::from_secs(1), &registry, &theme())
+        .instance_spec(instance)
+        .build()
+        .unwrap()
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+}
+
+#[test]
+fn painted_bounds_ignore_rotated_empty_corners() {
+    let scissors = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <path d="M90 90 L110 110 M90 110 L110 90" fill="none" stroke="role:ink" stroke-width="2"/>
+        <circle id="anchor-origin" cx="100" cy="100" r="1"/>
+    </svg>"#;
+    let instance = |height| {
+        InstanceSpec::new("drawing", "drawing", [200.0, height]).pose(svgoat::state::PartState {
+            rotate: -45.0,
+            ..Default::default()
+        })
+    };
+    assert!(!painted_warning(scissors, instance(20.0)));
+    assert!(painted_warning(scissors, instance(5.0)));
+}
+
+#[test]
+fn painted_bounds_follow_part_poses() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g id="part-tip"><rect x="8" y="8" width="4" height="4"/></g></svg>"#;
+    let instance = InstanceSpec::new("drawing", "drawing", [200.0, 20.0]);
+    assert!(!painted_warning(drawing, instance.clone()));
+    assert!(painted_warning(
+        drawing,
+        instance.part(
+            "tip",
+            svgoat::state::PartState {
+                translate_y: -20.0,
+                ..Default::default()
+            }
+        )
+    ));
+}
+
+#[test]
+fn painted_bounds_include_inherited_stroke_width() {
+    for (width, expected) in [(1, false), (8, true)] {
+        let drawing = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g style="fill:none;stroke:role:ink;stroke-width:{width}"><line x1="5" y1="2" x2="15" y2="2"/></g></svg>"#
+        );
+        assert_eq!(
+            painted_warning(
+                &drawing,
+                InstanceSpec::new("drawing", "drawing", [200.0, 20.0])
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn painted_bounds_match_placement_stroke_compensation() {
+    for (group, shape, compensated) in [
+        ("stroke-width=\"8\"", "", true),
+        ("style=\"stroke-width:8\"", "", false),
+        ("style=\"stroke-width:8\"", "stroke-width=\"8\"", true),
+        (
+            "stroke-width=\"8\"",
+            "stroke-width=\"8\" style=\"stroke-width:8\"",
+            false,
+        ),
+    ] {
+        let drawing = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+            <g fill="none" stroke="role:ink" {group}>
+                <line x1="5" y1="0" x2="15" y2="0" {shape}/>
+            </g>
+            <circle id="anchor-origin" cx="10" cy="0" r="1"/>
+        </svg>"#
+        );
+        for (scale, height, expected) in [(0.25, 2.0, compensated), (4.0, 5.0, !compensated)] {
+            assert_eq!(
+                painted_warning(
+                    &drawing,
+                    InstanceSpec::new("drawing", "drawing", [200.0, height]).scale(scale)
+                ),
+                expected,
+                "{group} {shape} at {scale}"
+            );
+        }
+    }
+}
+
+#[test]
+fn painted_bounds_compensate_default_stroke_width() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+        <line x1="5" y1="0" x2="15" y2="0" fill="none" stroke="role:ink"/>
+        <circle id="anchor-origin" cx="10" cy="0" r="1"/>
+    </svg>"#;
+    assert!(!painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [200.0, 0.5]).scale(4.0)
+    ));
+}
+
+#[test]
+fn painted_hulls_stay_out_of_serialized_asset_info() {
+    let asset = SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g id="part-body"><rect width="10" height="10"/></g></svg>"#,
+    )
+    .unwrap();
+    assert_eq!(asset.info().painted_hulls.len(), 1);
+    let value = serde_json::to_value(asset.info()).unwrap();
+    assert!(value.get("painted_hulls").is_none(), "{value}");
+    assert_eq!(value["parts"][0]["name"], "body");
+}
+
+#[test]
+fn painted_bounds_ignore_definitions_and_unpainted_shapes() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <defs><rect x="-500" y="-500" width="1000" height="1000"/></defs>
+        <g fill="none"><rect x="-500" y="-500" width="1000" height="1000"/></g>
+    </svg>"#;
+    assert!(!painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [200.0, 20.0])
+    ));
+}
+
+#[test]
+fn painted_bounds_sample_curves_instead_of_control_points() {
+    for path in ["M0 10 Q10 -10 20 10", "M0 10 C0 -3 20 -3 20 10"] {
+        let drawing = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="{path}"/></svg>"#
+        );
+        assert!(!painted_warning(
+            &drawing,
+            InstanceSpec::new("drawing", "drawing", [200.0, 20.0])
+        ));
+        assert!(painted_warning(
+            &drawing,
+            InstanceSpec::new("drawing", "drawing", [200.0, 18.0])
+        ));
+    }
+}
+
+#[test]
+fn painted_bounds_transform_ellipses_and_nested_parts() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <g id="part-outer" transform="translate(50 50)">
+            <g id="part-inner" transform="rotate(45)">
+                <ellipse rx="10" ry="10"/>
+            </g>
+        </g>
+        <circle id="anchor-origin" cx="50" cy="50" r="1"/>
+    </svg>"#;
+    let instance = InstanceSpec::new("drawing", "drawing", [200.0, 11.0]);
+    assert!(!painted_warning(drawing, instance.clone()));
+    assert!(painted_warning(
+        drawing,
+        instance.part(
+            "outer",
+            svgoat::state::PartState {
+                translate_y: -3.0,
+                ..Default::default()
+            }
+        )
+    ));
+}
+
+#[test]
+fn painted_bounds_style_overrides_inherited_and_presentation_paints() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+        <g fill="role:ink" stroke="role:ink" stroke-width="20">
+            <rect x="-500" y="-500" width="1000" height="1000" fill="role:ink" style="fill:none;stroke:none"/>
+            <rect x="5" y="2" width="10" height="5" stroke-width="20" style="stroke-width:1"/>
+        </g>
+    </svg>"#;
+    assert!(!painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [200.0, 20.0])
+    ));
+}
+
+#[test]
+fn painted_bounds_use_stock_person_view_box() {
+    let registry = svgoat::Registry::standard();
+    for state in ["standing", "walking", "crouching"] {
+        for position in [[200.0, 299.0], [369.0, 200.0]] {
+            let mut instance = InstanceSpec::new("person", "person", position);
+            instance.state = Some(state.into());
+            let built =
+                SceneBuilder::new("person", VIEW, Duration::from_secs(1), &registry, &theme())
+                    .instance_spec(instance)
+                    .build()
+                    .unwrap();
+            assert!(
+                !built
+                    .diagnostics
+                    .iter()
+                    .any(|entry| entry.code == DiagnosticCode::OutOfBounds),
+                "{state} {position:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn painted_bounds_sampling_uses_asset_units() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <circle r="1" transform="translate(100 100) scale(100)"/>
+        <circle id="anchor-origin" cx="100" cy="100" r="1"/>
+        <circle id="anchor-pivot" cx="100" cy="100" r="1"/>
+    </svg>"#;
+    assert!(painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [200.0, 98.6]).pose(svgoat::state::PartState {
+            rotate: 11.25,
+            ..Default::default()
+        })
+    ));
+}
+
+#[test]
+fn painted_bounds_ignore_unrendered_geometry() {
+    for shape in [
+        r#"<g display="none"><rect x="-100" width="10" height="10"/></g>"#,
+        r#"<g visibility="hidden"><rect x="-100" width="10" height="10"/></g>"#,
+        r#"<line x1="-100" x2="-90" y2="10"/>"#,
+    ] {
+        let drawing =
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">{shape}</svg>"#);
+        assert!(
+            !painted_warning(
+                &drawing,
+                InstanceSpec::new("drawing", "drawing", [20.0, 20.0])
+            ),
+            "{shape}"
+        );
+    }
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g visibility="hidden"><rect visibility="visible" x="-100" width="10" height="10"/></g></svg>"#;
+    assert!(painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [20.0, 20.0])
+    ));
+}
+
+#[test]
+fn painted_bounds_include_miters_and_square_caps() {
+    for (shape, expected) in [
+        (r#"<polygon points="10,5 15,13.660254 5,13.660254"/>"#, true),
+        (
+            r#"<polygon points="10,5 15,13.660254 5,13.660254" stroke-linejoin="round"/>"#,
+            false,
+        ),
+        (
+            r#"<polygon points="10,5 15,13.660254 5,13.660254" stroke-linejoin="round" style="stroke-linejoin:miter"/>"#,
+            true,
+        ),
+        (
+            r#"<polygon points="10,5 15,13.660254 5,13.660254" stroke-miterlimit="1"/>"#,
+            false,
+        ),
+        (r#"<path d="M10 5 L15 13.660254 L5 13.660254 Z"/>"#, true),
+        (
+            r#"<path d="M5 13.660254 Q7.5 9.330127 10 5 Q12.5 9.330127 15 13.660254"/>"#,
+            true,
+        ),
+        (
+            r#"<polygon points="10,5 15,13.660254 5,13.660254 10,5"/>"#,
+            true,
+        ),
+        (
+            r#"<g stroke-linejoin="round"><polygon points="10,5 15,13.660254 5,13.660254"/></g>"#,
+            false,
+        ),
+        (
+            r#"<g stroke-linejoin="round" style="stroke-linejoin:miter"><polygon points="10,5 15,13.660254 5,13.660254"/></g>"#,
+            true,
+        ),
+        (
+            r#"<g stroke-miterlimit="1"><polygon points="10,5 15,13.660254 5,13.660254"/></g>"#,
+            false,
+        ),
+        (
+            r#"<g stroke-miterlimit="1" style="stroke-miterlimit:4"><polygon points="10,5 15,13.660254 5,13.660254"/></g>"#,
+            true,
+        ),
+        (
+            r#"<path d="M10 5 L15 13.660254 L5 13.660254 L10 5 Z"/>"#,
+            true,
+        ),
+        (
+            r#"<path d="M5 20 L10 20 C10 20 10 20 10 20 L15 20"/>"#,
+            false,
+        ),
+        (
+            r#"<polyline points="5,13.660254 10,5 15,13.660254"/>"#,
+            true,
+        ),
+        (r#"<polygon points="10,5 11,20 9,20"/>"#, false),
+        (
+            r#"<line x1="10" y1="5" x2="20" y2="15" stroke-linecap="square"/>"#,
+            true,
+        ),
+        (
+            r#"<line x1="10" y1="5" x2="20" y2="15" stroke-linecap="butt"/>"#,
+            false,
+        ),
+        (
+            r#"<line x1="10" y1="5" x2="20" y2="15" stroke-linecap="square" stroke-linejoin="round"/>"#,
+            true,
+        ),
+        (
+            r#"<g stroke-linecap="square"><line x1="10" y1="5" x2="20" y2="15"/></g>"#,
+            true,
+        ),
+        (
+            r#"<g stroke-linecap="square" style="stroke-linecap:butt"><line x1="10" y1="5" x2="20" y2="15"/></g>"#,
+            false,
+        ),
+    ] {
+        let drawing = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 30"><g fill="none" stroke="role:ink" stroke-width="8">{shape}</g><circle id="anchor-origin" cx="10" cy="5" r="1"/></svg>"#
+        );
+        assert_eq!(
+            painted_warning(
+                &drawing,
+                InstanceSpec::new("drawing", "drawing", [200.0, 5.0])
+            ),
+            expected,
+            "{shape}"
+        );
+    }
+}
+
+#[test]
+fn painted_bounds_compensate_pixel_stroke_width() {
+    fn line_widths(element: &svgoat::xml::Element) -> Vec<&str> {
+        element
+            .elements()
+            .flat_map(line_widths)
+            .chain((element.name == "line").then(|| element.get("stroke-width").unwrap()))
+            .collect()
+    }
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><line id="ink" x1="5" x2="15" stroke="role:ink" stroke-width="8px"/><circle id="anchor-origin" cx="10" cy="0" r="1"/></svg>"#;
+    assert!(!painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [200.0, 5.0]).scale(4.0)
+    ));
+    let mut registry = registry();
+    registry.register_asset("drawing", SvgAsset::parse(drawing).unwrap());
+    let scene = SceneBuilder::new("ink", VIEW, Duration::from_secs(1), &registry, &theme())
+        .instance_spec(InstanceSpec::new("drawing", "drawing", [200.0, 5.0]).scale(4.0))
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(line_widths(&scene.timeline().root), ["2"]);
+}
+
+#[test]
+fn geometry_bounds_skip_markers_and_sample_curves() {
+    use svgoat::geom::Affine;
+    let asset = SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><marker><rect x="-100" width="10" height="10"/></marker><path d="M0 10 Q10 -10 20 10"/></svg>"#).unwrap();
+    let bounds = svgoat::asset::bounds(&asset.render(), Affine::default()).unwrap();
+    assert!(bounds.y.abs() < 1e-12);
+    assert_eq!((bounds.x, bounds.width, bounds.height), (0.0, 20.0, 10.0));
+}
+
+#[test]
+fn painted_bounds_compensate_join_and_cap_extents() {
+    for (shape, height) in [
+        (r#"<polygon points="10,5 15,13.660254 5,13.660254"/>"#, 9.0),
+        (
+            r#"<line x1="10" y1="5" x2="20" y2="15" stroke-linecap="square"/>"#,
+            6.0,
+        ),
+    ] {
+        for scale in [0.25, 4.0] {
+            let drawing = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 30"><g fill="none" stroke="role:ink" stroke-width="8">{shape}</g><circle id="anchor-origin" cx="10" cy="5" r="1"/></svg>"#
+            );
+            assert!(!painted_warning(
+                &drawing,
+                InstanceSpec::new("drawing", "drawing", [200.0, height]).scale(scale)
+            ));
+            assert!(painted_warning(
+                &drawing,
+                InstanceSpec::new("drawing", "drawing", [200.0, height - 2.0]).scale(scale)
+            ));
+        }
+    }
+}
+
+#[test]
+fn painted_bounds_include_release_stumps() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g id="part-tip"><rect x="5" y="5" width="2" height="2"/></g><g id="stump-tip"><rect x="-100" width="10" height="10"/></g></svg>"#;
+    assert!(painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [20.0, 20.0])
+    ));
+}
+
+#[test]
+fn painted_bounds_include_rotated_rectangle_miters() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="10" height="10" fill="none" stroke="role:ink" stroke-width="8"/><circle id="anchor-origin" cx="0" cy="0" r="1"/><circle id="anchor-pivot" cx="0" cy="0" r="1"/></svg>"#;
+    assert!(painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [200.0, 5.0]).pose(svgoat::state::PartState {
+            rotate: 45.0,
+            ..Default::default()
+        })
+    ));
 }
 
 #[test]
