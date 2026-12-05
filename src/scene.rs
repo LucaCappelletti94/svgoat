@@ -803,6 +803,12 @@ struct Placed<'a> {
     mount: Option<Mount>,
 }
 
+#[derive(Default)]
+struct SwapTimes {
+    appears: Option<f64>,
+    disappears: Option<f64>,
+}
+
 /// The instance an attached or contained instance rides.
 struct Mount {
     parent: usize,
@@ -833,7 +839,9 @@ impl Mount {
 /// A `place-into` transfer, checked once every step is applied.
 struct Transfer {
     step: usize,
+    animation: &'static str,
     item: String,
+    source: usize,
     container: usize,
     /// Part of the container carrying its `inside` anchor.
     part: Option<String>,
@@ -906,6 +914,7 @@ struct Compositor<'a> {
     layers: Vec<usize>,
     /// Parts released by a step, with their instance and the time their stumps show from.
     released: Vec<(usize, String, f64)>,
+    swaps: BTreeMap<usize, SwapTimes>,
     /// `place-into` transfers, the container of each standing still throughout.
     transfers: Vec<Transfer>,
     /// Framings over the scene.
@@ -937,6 +946,8 @@ const RELEASE: &str = "release";
 
 /// Step that moves a free instance into a container.
 const PLACE_INTO: &str = "place-into";
+
+const CONTAIN: &str = "contain";
 
 /// Step that moves the camera.
 const CAMERA: &str = "camera";
@@ -1069,9 +1080,16 @@ fn toggle_channel(mut shown: bool, switches: &[f64]) -> Channel {
     let value = |shown: bool| if shown { 1.0 } else { 0.0 };
     let mut keys = vec![Key::new(0.0, value(shown)).eased(Easing::Steps(1))];
     for &time in switches {
-        keys.push(Key::new(time, value(shown)).eased(Easing::Steps(1)));
+        let held = (time - 1e-3).max(0.0);
+        if keys.last().is_some_and(|key| held > key.time) {
+            keys.push(Key::new(held, value(shown)).eased(Easing::Steps(1)));
+        }
         shown = !shown;
-        keys.push(Key::new(time + 1e-3, value(shown)).eased(Easing::Steps(1)));
+        if time == 0.0 {
+            keys[0].value = value(shown);
+        } else {
+            keys.push(Key::new(time, value(shown)).eased(Easing::Steps(1)));
+        }
     }
     let last = keys.len() - 1;
     keys[last].easing = Easing::Linear;
@@ -1469,6 +1487,7 @@ impl<'a> Compositor<'a> {
             missing_placeholders: BTreeSet::new(),
             layers: Vec::new(),
             released: Vec::new(),
+            swaps: BTreeMap::new(),
             transfers: Vec::new(),
             shots: Shots::new(camera::whole(spec.view_box)),
             camera_steps: Vec::new(),
@@ -1667,6 +1686,20 @@ impl<'a> Compositor<'a> {
         track.pose_at(time)
     }
 
+    fn step_rank(animation: &str) -> u8 {
+        match animation {
+            RELEASE => 0,
+            CONTAIN => 1,
+            _ => 2,
+        }
+    }
+
+    fn step_order(first: &StepSpec, second: &StepSpec) -> std::cmp::Ordering {
+        first.start.total_cmp(&second.start).then_with(|| {
+            Self::step_rank(&first.animation).cmp(&Self::step_rank(&second.animation))
+        })
+    }
+
     /// `spec`'s steps with composites expanded, each with the index of the step it came from.
     fn expanded_steps(&self, spec: &SceneSpec) -> Result<Vec<(usize, StepSpec)>, BuildError> {
         let mut acts: BTreeMap<_, _> = self
@@ -1699,13 +1732,7 @@ impl<'a> Compositor<'a> {
         let entry_instances = self.instances.len();
         let steps = self.expanded_steps(&spec)?;
         let mut order: Vec<usize> = (0..steps.len()).collect();
-        order.sort_by(|&first, &second| {
-            let (first, second) = (&steps[first].1, &steps[second].1);
-            first
-                .start
-                .total_cmp(&second.start)
-                .then_with(|| (second.animation == RELEASE).cmp(&(first.animation == RELEASE)))
-        });
+        order.sort_by(|&first, &second| Self::step_order(&steps[first].1, &steps[second].1));
         for position in order {
             let (index, step) = &steps[position];
             self.apply_step(position, *index, step)?;
@@ -1907,8 +1934,8 @@ impl<'a> Compositor<'a> {
         if step.animation == RELEASE {
             return self.release(index, step);
         }
-        if step.animation == PLACE_INTO {
-            return self.place_into(index, step);
+        if matches!(step.animation.as_str(), PLACE_INTO | CONTAIN) {
+            return self.transfer_into(index, step);
         }
         if step.animation == CAMERA {
             let [name] = step.targets.as_slice() else {
@@ -2425,6 +2452,57 @@ impl<'a> Compositor<'a> {
         }
     }
 
+    fn swap(&mut self, instance: usize, time: f64, appears: bool) {
+        let times = self.swaps.entry(instance).or_default();
+        if appears {
+            times.appears = Some(time);
+        } else {
+            times.disappears = Some(time);
+        }
+        self.channels
+            .push((Slot::Root(instance), swap_channel(time, appears)));
+    }
+
+    fn undrawn(&self, mut instance: usize) -> bool {
+        loop {
+            if self.swaps.get(&instance).is_some_and(|times| {
+                matches!((times.appears, times.disappears), (Some(start), Some(end)) if start >= end)
+            }) {
+                return true;
+            }
+            let Some(mount) = &self.instances[instance].mount else {
+                return false;
+            };
+            instance = mount.parent;
+        }
+    }
+
+    fn add_part_tracks(
+        &self,
+        index: usize,
+        parts: &BTreeSet<String>,
+        tracks: &mut BTreeMap<String, Track>,
+    ) {
+        let placed = &self.instances[index];
+        let info = placed.asset.info();
+        for name in parts {
+            let track = info.part(name).map_or_else(Track::default, |part| Track {
+                pivot: part.pivot,
+                axis: part.axis,
+                channels: Vec::new(),
+                poster: Vec::new(),
+            });
+            tracks.insert(part_id(&placed.key, name), track);
+        }
+        for (owner, part, time) in &self.released {
+            if *owner == index {
+                let mut track = Track::new(Point::default());
+                track.channels.push(swap_channel(*time, true));
+                tracks.insert(stump_id(&placed.key, part), track);
+            }
+        }
+    }
+
     fn compose(
         &mut self,
         caption: Option<&Caption>,
@@ -2434,6 +2512,12 @@ impl<'a> Compositor<'a> {
         let mut scene_overlays = Vec::new();
         let mut instance_overlays: BTreeMap<usize, (Vec<Element>, Vec<Element>)> = BTreeMap::new();
         for index in 0..self.overlays.len() {
+            if self.overlays[index]
+                .parent
+                .is_some_and(|parent| self.undrawn(parent))
+            {
+                continue;
+            }
             let (element, track) = self.overlay_element(index)?;
             let id = element.id().unwrap_or_default().to_owned();
             tracks.insert(id, track);
@@ -2454,6 +2538,10 @@ impl<'a> Compositor<'a> {
         }
         let mut pieces = Vec::with_capacity(self.instances.len());
         for index in 0..self.instances.len() {
+            if self.undrawn(index) {
+                pieces.push(None);
+                continue;
+            }
             let (asset, placement) = (self.instances[index].asset, self.instances[index].placement);
             let id = self.instances[index].key.clone();
             let slots = self.instances[index].spec.slots.clone();
@@ -2492,22 +2580,7 @@ impl<'a> Compositor<'a> {
             placed.push(drawing);
             pieces.push(Some((placed, front, drawing_index)));
             tracks.insert(root_id(&id), Track::new(placement.to_scene(info.pivot)));
-            for name in &animated_parts {
-                let track = info.part(name).map_or_else(Track::default, |part| Track {
-                    pivot: part.pivot,
-                    axis: part.axis,
-                    channels: Vec::new(),
-                    poster: Vec::new(),
-                });
-                tracks.insert(part_id(&id, name), track);
-            }
-            for (owner, part, time) in &self.released {
-                if *owner == index {
-                    let mut track = Track::new(Point::default());
-                    track.channels.push(swap_channel(*time, true));
-                    tracks.insert(stump_id(&id, part), track);
-                }
-            }
+            self.add_part_tracks(index, &animated_parts, &mut tracks);
             self.add_state_tracks(index, &mut tracks);
         }
         self.attach_channels(&mut tracks);
@@ -2613,9 +2686,9 @@ impl<'a> Compositor<'a> {
         });
         let mut free = Vec::new();
         for index in deepest_first {
-            let (mut placed, front, _) = pieces[index]
-                .take()
-                .expect("each instance is composed once");
+            let Some((mut placed, front, _)) = pieces[index].take() else {
+                continue;
+            };
             placed.children.extend(front.into_iter().map(Node::Element));
             let element = Element::new("g")
                 .with("id", root_id(&self.instances[index].key))
@@ -2934,10 +3007,8 @@ impl<'a> Compositor<'a> {
             ..self.instances[target].spec.clone()
         };
         let copy = self.copy(target, spec, placement, None, &root_pose, time);
-        self.channels
-            .push((Slot::Root(target), swap_channel(time, false)));
-        self.channels
-            .push((Slot::Root(copy), swap_channel(time, true)));
+        self.swap(target, time, false);
+        self.swap(copy, time, true);
         self.copy_attachments(target, copy, &|part| Some(part.map(str::to_owned)), time);
         Ok(())
     }
@@ -2954,15 +3025,18 @@ impl<'a> Compositor<'a> {
             })
     }
 
-    /// Lifts free instance `item` until its lowest point clears the container's mouth, carries it
-    /// over the spot it rests on and drops it there, swapping it for a contained copy as its lowest
-    /// point crosses the mouth.
-    fn place_into(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+    /// Swaps a free item into a container, optionally lifting and dropping it first.
+    fn transfer_into(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
         let scene = self.scene.clone();
+        let animation = if step.animation == CONTAIN {
+            CONTAIN
+        } else {
+            PLACE_INTO
+        };
         let [item_name, container_name] = step.targets.as_slice() else {
             return Err(BuildError::TargetCount {
                 scene,
-                animation: PLACE_INTO.to_owned(),
+                animation: animation.to_owned(),
                 got: step.targets.len(),
                 expected: "2".to_owned(),
             });
@@ -2972,6 +3046,7 @@ impl<'a> Compositor<'a> {
             self.find_instance(index, container_name)?,
         );
         let fail = |error| BuildError::PlaceInto {
+            animation,
             scene: scene.clone(),
             step: index,
             instance: item_name.clone(),
@@ -2986,33 +3061,83 @@ impl<'a> Compositor<'a> {
         if self.instances[item].mount.is_some() {
             return Err(fail(PlaceError::NotFree));
         }
-        let (clearance, at) = place_params(&step.params).map_err(fail)?;
         let info = self.instances[container].asset.info();
         let missing = |name: &str| BuildError::MissingPart {
             scene: scene.clone(),
-            animation: PLACE_INTO.to_owned(),
+            animation: animation.to_owned(),
             instance: container_name.clone(),
             kind: "anchor",
             name: name.to_owned(),
         };
         let mount = Mount::on(info, container, "inside", true).ok_or_else(|| missing("inside"))?;
-        let mouth = info
-            .anchors
-            .get("mouth")
-            .copied()
-            .ok_or_else(|| missing("mouth"))?;
         let (start, end) = (step.start, step.end);
-        let (lifted, over) = (start + 0.3 * (end - start), start + 0.6 * (end - start));
-        let item_info = self.instances[item].asset.info();
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
         let holder = match &mount.part {
             Some(part) => self.part_frame(container, part, start, &pose),
             None => self.frame(container, start, &pose),
         };
+        let landed = self.frame(item, if animation == CONTAIN { start } else { end }, &pose);
+        if landed.opacity > holder.opacity * (1.0 + 1e-9) {
+            return Err(fail(PlaceError::TransparentContainer));
+        }
         let inverse = holder
             .affine
             .inverse()
             .ok_or_else(|| fail(PlaceError::Flat))?;
+        let part = mount.part.clone();
+        self.transfers.push(Transfer {
+            step: index,
+            animation,
+            item: item_name.clone(),
+            source: item,
+            container,
+            part,
+            start,
+            end: if animation == CONTAIN { start } else { end },
+        });
+        if animation == CONTAIN {
+            self.contain(item, mount, (inverse, holder.opacity), None, [start; 3]);
+            return Ok(());
+        }
+        self.place_into(index, item, mount, holder, inverse, step)
+    }
+
+    /// Lifts, carries and drops an item through the container's mouth.
+    fn place_into(
+        &mut self,
+        index: usize,
+        item: usize,
+        mount: Mount,
+        holder: Frame,
+        inverse: Affine,
+        step: &StepSpec,
+    ) -> Result<(), BuildError> {
+        let (clearance, at) =
+            place_params(&step.params).map_err(|error| BuildError::PlaceInto {
+                animation: PLACE_INTO,
+                scene: self.scene.clone(),
+                step: index,
+                instance: self.instances[item].spec.id.clone(),
+                error,
+            })?;
+        let container = &self.instances[mount.parent];
+        let mouth = container
+            .asset
+            .info()
+            .anchors
+            .get("mouth")
+            .copied()
+            .ok_or_else(|| BuildError::MissingPart {
+                scene: self.scene.clone(),
+                animation: PLACE_INTO.to_owned(),
+                instance: container.spec.id.clone(),
+                kind: "anchor",
+                name: "mouth".to_owned(),
+            })?;
+        let (start, end) = (step.start, step.end);
+        let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+        let (lifted, over) = (start + 0.3 * (end - start), start + 0.6 * (end - start));
+        let item_info = self.instances[item].asset.info();
         let world = self.frame(item, start, &pose);
         let origin = world.affine.apply(item_info.origin);
         let lowest = world.affine.apply_rect(&item_info.view_box).bottom() - origin.y;
@@ -3044,28 +3169,23 @@ impl<'a> Compositor<'a> {
         let fallen = inverse.apply(Point::new(rest.x, top));
         let rested = inverse.apply(rest);
         let offset = Point::new(fallen.x - rested.x, fallen.y - rested.y);
-        let part = mount.part.clone();
-        self.contain(item, mount, inverse, offset, [over, swap, end]);
-        self.transfers.push(Transfer {
-            step: index,
-            item: item_name.clone(),
-            container,
-            part,
-            start,
-            end,
-        });
+        self.contain(
+            item,
+            mount,
+            (inverse, holder.opacity),
+            Some(offset),
+            [over, swap, end],
+        );
         Ok(())
     }
 
-    /// Swaps free instance `item` at `times[1]` for a copy contained by `mount`, whose units
-    /// `inverse` maps the scene to, resting where `item` lands at `times[2]` and falling there by
-    /// `offset` from `times[0]`.
+    /// Swaps the item for a contained copy at `times[1]`, optionally falling to its final pose.
     fn contain(
         &mut self,
         item: usize,
         mount: Mount,
-        inverse: Affine,
-        offset: Point,
+        (inverse, holder_opacity): (Affine, f64),
+        offset: Option<Point>,
         times: [f64; 3],
     ) {
         let [over, swap, end] = times;
@@ -3073,7 +3193,11 @@ impl<'a> Compositor<'a> {
         let landed = self.frame(item, end, &pose);
         let relative = Frame {
             affine: inverse.then(&landed.affine),
-            opacity: landed.opacity,
+            opacity: if holder_opacity == 0.0 {
+                0.0
+            } else {
+                (landed.opacity / holder_opacity).min(1.0)
+            },
             ..Frame::SCENE
         };
         let (placement, root_pose) = free_pose(&relative, self.instances[item].asset.info());
@@ -3087,20 +3211,20 @@ impl<'a> Compositor<'a> {
             ..self.instances[item].spec.clone()
         };
         let copy = self.copy(item, spec, placement, Some(mount), &root_pose, swap);
-        for (prop, offset) in [(Prop::TranslateX, offset.x), (Prop::TranslateY, offset.y)] {
-            self.channels.push((
-                Slot::Root(copy),
-                Channel::new(prop, vec![Key::new(over, offset), Key::new(end, 0.0)]),
-            ));
+        if let Some(offset) = offset {
+            for (prop, offset) in [(Prop::TranslateX, offset.x), (Prop::TranslateY, offset.y)] {
+                self.channels.push((
+                    Slot::Root(copy),
+                    Channel::new(prop, vec![Key::new(over, offset), Key::new(end, 0.0)]),
+                ));
+            }
         }
-        self.channels
-            .push((Slot::Root(item), swap_channel(swap, false)));
-        self.channels
-            .push((Slot::Root(copy), swap_channel(swap, true)));
+        self.swap(item, swap, false);
+        self.swap(copy, swap, true);
         self.copy_attachments(item, copy, &|part| Some(part.map(str::to_owned)), swap);
     }
 
-    /// Fails when the container of a `place-into` transfer, or what carries it, moves during it.
+    /// Rejects transfers while their required frames move.
     fn check_transfers(&self) -> Result<(), BuildError> {
         for transfer in &self.transfers {
             let mut slots = self.carriers(transfer.container);
@@ -3112,6 +3236,10 @@ impl<'a> Compositor<'a> {
                         .map(|name| Slot::Part(transfer.container, name)),
                 );
             }
+            if transfer.animation == CONTAIN {
+                slots.extend(self.carriers(transfer.source));
+                slots.extend(self.slots_of(&self.subtree(transfer.source)));
+            }
             let during =
                 |(from, to): (f64, f64)| from < transfer.end - 1e-9 && to > transfer.start + 1e-9;
             let moving = self.channels.iter().find(|(slot, channel)| {
@@ -3119,6 +3247,7 @@ impl<'a> Compositor<'a> {
             });
             if let Some((slot, _)) = moving {
                 return Err(BuildError::PlaceInto {
+                    animation: transfer.animation,
                     scene: self.scene.clone(),
                     step: transfer.step,
                     instance: transfer.item.clone(),
@@ -3224,8 +3353,7 @@ impl<'a> Compositor<'a> {
             Slot::Part(target, part.to_owned()),
             swap_channel(time, false),
         ));
-        self.channels
-            .push((Slot::Root(index), swap_channel(time, true)));
+        self.swap(index, time, true);
         self.released.push((target, part.to_owned(), time));
         let ridden = |ridden: Option<&str>| {
             let ridden = ridden.filter(|ridden| carried.iter().any(|name| name == ridden))?;
@@ -3592,6 +3720,9 @@ impl<'a> Compositor<'a> {
         let mut found = Vec::new();
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
         for (index, placed) in self.instances.iter().enumerate() {
+            if self.undrawn(index) {
+                continue;
+            }
             let mut ever_visible = false;
             let samples: Vec<(bool, bool)> = times
                 .iter()
@@ -3662,6 +3793,9 @@ impl<'a> Compositor<'a> {
         };
         let mut instances = BTreeMap::new();
         for (index, placed) in self.instances.iter().enumerate() {
+            if self.undrawn(index) {
+                continue;
+            }
             let (instance, info, placement) = (&placed.spec, placed.asset.info(), placed.placement);
             let parent = self.parent_frame(index, time, &pose);
             let own = pose(&Slot::Root(index), time);

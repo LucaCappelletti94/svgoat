@@ -807,3 +807,538 @@ fn a_part_scaled_through_zero_swaps_for_a_copy_drawn_on_top() {
     assert!(tracks["panel--part-flap--flip"].pose_at(0.0).opacity > 0.99);
     assert!(tracks["panel--part-flap--unflipped"].pose_at(0.0).opacity < 0.01);
 }
+
+#[test]
+fn contain_preserves_a_released_leaf_and_moves_it_in_container_units() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset(
+        "plant",
+        SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+              <path d="M20 60V10" stroke="role:ink"/>
+              <g id="part-leaf"><path d="M20 30Q40 10 35 35Z" fill="role:ink"/></g>
+              <circle id="anchor-pivot-leaf" cx="20" cy="30" r="1"/>
+            </svg>"#,
+        )
+        .unwrap(),
+    );
+    let build = |contained: bool, moved: bool| {
+        let mut builder =
+            SceneBuilder::new("leaf", VIEW, Duration::from_secs(4), &registry, &theme)
+                .instance_spec(InstanceSpec::new("plant", "plant", [210.0, 170.0]).scale(1.5))
+                .instance_spec(InstanceSpec::new("jar", "jar", [200.0, 220.0]).scale(2.0))
+                .step(
+                    "tween",
+                    &["plant"],
+                    0.0,
+                    0.5,
+                    Params::new().with("part", "leaf").with("rotate", 25.0),
+                );
+        if contained {
+            builder = builder.step("contain", &["leaf", "jar"], 1.0, 1.0, Params::new());
+        }
+        builder = builder.step(
+            "release",
+            &["plant"],
+            1.0,
+            1.0,
+            Params::new().with("part", "leaf").with("as", "leaf"),
+        );
+        if moved {
+            builder = builder
+                .step(
+                    "move",
+                    &["leaf"],
+                    1.5,
+                    2.0,
+                    Params::new().with("by", [3.0, 4.0]),
+                )
+                .step(
+                    "move",
+                    &["jar"],
+                    2.5,
+                    3.0,
+                    Params::new().with("by", [30.0, 10.0]),
+                );
+        }
+        builder.build().unwrap().output
+    };
+    let released = build(false, false);
+    let contained = build(true, false);
+    let before = &released.exit_state().instances["leaf"];
+    let after = &contained.exit_state().instances["leaf"];
+    assert!(near(after, before.x, before.y), "{before:?} {after:?}");
+    assert!((after.rotate - before.rotate).abs() < 1e-6);
+    assert!((after.scale_x - before.scale_x).abs() < 1e-6);
+    assert!((after.scale_y - before.scale_y).abs() < 1e-6);
+    assert_eq!(after.inside.as_deref(), Some("jar"));
+    let tracks = &contained.timeline().tracks;
+    assert_eq!(tracks["leaf"].pose_at(1.0 - 1e-6).opacity, 0.0);
+    assert_eq!(tracks["leaf"].pose_at(1.0).opacity, 1.0);
+    assert!(!tracks.contains_key("leaf--held1"));
+    let text = contained.timeline().root.to_string();
+    assert!(position(&text, "jar-back") < position(&text, "leaf"));
+    assert!(position(&text, "leaf") < position(&text, "jar-front"));
+    let moved = build(true, true);
+    let after_move = &moved.exit_state().instances["leaf"];
+    assert!(
+        near(after_move, before.x + 36.0, before.y + 18.0),
+        "{after_move:?}"
+    );
+}
+
+#[test]
+fn contain_visibility_switches_at_the_authored_instant_in_frames_and_css() {
+    let (registry, theme) = (registry(), theme());
+    let contained = SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance("leaf", "pebble", [190.0, 180.0])
+        .step("contain", &["leaf", "jar"], 1.0, 1.0, Params::new())
+        .build()
+        .unwrap()
+        .output;
+    let options = svgoat::RenderCtx::default();
+    let svg = svgoat::compile::animated(contained.timeline(), &options);
+    let drawing = svgoat::xml::Element::parse(svg.as_str()).unwrap();
+    let class = drawing
+        .find("svgoat-leaf")
+        .unwrap()
+        .get("class")
+        .unwrap()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .replacen("svgoat-a", "svgoat-k", 1);
+    let keyframes = svg
+        .as_str()
+        .split(&format!("@keyframes {class}o{{"))
+        .nth(1)
+        .unwrap();
+    let keyframes = &keyframes[..keyframes.find("}}").unwrap()];
+    assert!(
+        keyframes.contains("0%{opacity:0;animation-timing-function:linear}"),
+        "{keyframes}"
+    );
+    assert!(
+        keyframes.contains("24.975%{opacity:0;animation-timing-function:steps(1,end)}"),
+        "{keyframes}"
+    );
+    assert!(
+        keyframes.contains("25%{opacity:1;animation-timing-function:linear"),
+        "{keyframes}"
+    );
+    let offsets: Vec<_> = keyframes
+        .split('}')
+        .filter_map(|frame| frame.split_once("%{").map(|(offset, _)| offset))
+        .collect();
+    assert!(offsets.windows(2).all(|pair| pair[0] != pair[1]));
+    for (time, expected) in [(1.0 - 1e-6, "0"), (1.0, "1")] {
+        let frame = svgoat::compile::frame(contained.timeline(), time, &options);
+        let drawing = svgoat::xml::Element::parse(frame.as_str()).unwrap();
+        assert_eq!(
+            drawing
+                .find("svgoat-leaf")
+                .unwrap()
+                .get("opacity")
+                .unwrap_or("1"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn contain_requires_two_distinct_targets_a_free_item_and_an_inside_anchor() {
+    let (registry, theme) = (registry(), theme());
+    for targets in [&[][..], &["jar"][..], &["pebble", "jar", "tray"][..]] {
+        let error = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance("jar", "jar", [200.0, 200.0])
+            .step("contain", targets, 1.0, 1.0, Params::new())
+            .build()
+            .unwrap_err();
+        assert!(
+            matches!(error, BuildError::TargetCount { animation, got, expected, .. }
+            if animation == "contain" && got == targets.len() && expected == "2")
+        );
+    }
+    for inside in [false, true] {
+        let item = InstanceSpec::new("pebble", "pebble", [0.0, 0.0]);
+        let item = if inside {
+            item.inside("jar")
+        } else {
+            item.attach("jar", "top")
+        };
+        let error = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance("jar", "jar", [200.0, 200.0])
+            .instance_spec(item)
+            .step("contain", &["pebble", "jar"], 1.0, 1.0, Params::new())
+            .build()
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot contain"), "{error}");
+        assert!(
+            error.to_string().contains("attached or already inside"),
+            "{error}"
+        );
+    }
+    let error = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "pebble", [200.0, 200.0])
+        .instance("pebble", "pebble", [100.0, 200.0])
+        .step("contain", &["pebble", "jar"], 1.0, 1.0, Params::new())
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(error, BuildError::MissingPart { animation, kind: "anchor", name, .. }
+        if animation == "contain" && name == "inside")
+    );
+    let error = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .step("contain", &["jar", "jar"], 1.0, 1.0, Params::new())
+        .build()
+        .unwrap_err();
+    assert!(matches!(error, BuildError::AttachmentCycle { .. }));
+}
+
+#[test]
+fn contain_checks_container_and_carrier_motion_only_at_the_transfer_instant() {
+    let (registry, theme) = (registry(), theme());
+    for target in ["jar", "carrier"] {
+        for (start, end, refused) in [(0.5, 1.5, true), (0.0, 0.5, false), (1.5, 2.0, false)] {
+            let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(3), &registry, &theme)
+                .instance("carrier", "jar", [200.0, 200.0])
+                .instance_spec(InstanceSpec::new("jar", "jar", [0.0, 0.0]).attach("carrier", "top"))
+                .instance("pebble", "pebble", [190.0, 150.0])
+                .step("contain", &["pebble", "jar"], 1.0, 2.5, Params::new())
+                .step(
+                    "move",
+                    &[target],
+                    start,
+                    end,
+                    Params::new().with("by", [10.0, 0.0]),
+                )
+                .build();
+            if refused {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("cannot contain") && error.contains("moves during"),
+                    "{error}"
+                );
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn contain_needs_no_mouth_and_preserves_an_authored_move_endpoint() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("tray", "tray", [200.0, 200.0])
+        .instance("pebble", "pebble", [100.0, 180.0])
+        .step(
+            "move",
+            &["pebble"],
+            0.0,
+            1.0,
+            Params::new().with("to", [190.0, 195.0]),
+        )
+        .step("contain", &["pebble", "tray"], 1.0, 1.0, Params::new())
+        .build()
+        .unwrap()
+        .output;
+    let exit = &scene.exit_state().instances["pebble"];
+    assert!(near(exit, 190.0, 195.0), "{exit:?}");
+    assert_eq!(exit.inside.as_deref(), Some("tray"));
+}
+
+#[test]
+fn contain_can_swap_a_release_at_the_scene_start() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).attach("jar", "top"))
+        .step("contain", &["pebble", "jar"], 0.0, 0.0, Params::new())
+        .step("release", &["pebble"], 0.0, 0.0, Params::new())
+        .build()
+        .unwrap()
+        .output;
+    let entry = &scene.entry_state().instances["pebble"];
+    assert!(near(entry, 200.0, 140.0), "{entry:?}");
+    assert_eq!(entry.inside.as_deref(), Some("jar"));
+    assert_eq!(scene.timeline().tracks["pebble"].pose_at(0.0).opacity, 1.0);
+}
+
+#[test]
+fn contain_requires_the_inside_anchor_part_to_stand_still() {
+    let (registry, theme) = (registry(), theme());
+    let error = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("cart", "cart", [200.0, 200.0])
+        .instance("pebble", "pebble", [190.0, 180.0])
+        .step("contain", &["pebble", "cart"], 1.0, 1.0, Params::new())
+        .step(
+            "tween",
+            &["cart"],
+            0.5,
+            1.5,
+            Params::new()
+                .with("part", "bin")
+                .with("translate", [10.0, 0.0]),
+        )
+        .build()
+        .unwrap_err();
+    assert!(matches!(error, BuildError::PlaceInto {
+        animation: "contain", error: PlaceError::Moving(element), ..
+    } if element == "cart--part-bin"));
+}
+
+#[test]
+fn contain_precedes_moves_starting_at_the_same_instant() {
+    let (registry, theme) = (registry(), theme());
+    for contain_first in [true, false] {
+        let mut builder =
+            SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
+                .instance("jar", "jar", [200.0, 200.0])
+                .instance("pebble", "pebble", [190.0, 150.0]);
+        for contain in [contain_first, !contain_first] {
+            builder = if contain {
+                builder.step("contain", &["pebble", "jar"], 1.0, 1.0, Params::new())
+            } else {
+                builder.step(
+                    "move",
+                    &["pebble"],
+                    1.0,
+                    2.0,
+                    Params::new().with("by", [5.0, 0.0]),
+                )
+            };
+        }
+        let scene = builder.build().unwrap().output;
+        assert!(near(&scene.exit_state().instances["pebble"], 195.0, 150.0));
+    }
+}
+
+#[test]
+fn transfers_preserve_opacity_inside_a_faded_container() {
+    let (registry, theme) = (registry(), theme());
+    for animation in ["contain", "place-into"] {
+        for (holder_opacity, item_opacity) in
+            [(0.5, 0.5), (0.5, 0.25), (0.0, 0.0), (0.5, 1.0), (0.0, 1.0)]
+        {
+            let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
+                .instance("jar", "jar", [200.0, 200.0])
+                .instance("pebble", "pebble", [190.0, 150.0])
+                .step(
+                    "fade",
+                    &["jar"],
+                    0.0,
+                    0.5,
+                    Params::new().with("from", 1.0).with("to", holder_opacity),
+                )
+                .step(
+                    "fade",
+                    &["pebble"],
+                    0.0,
+                    0.5,
+                    Params::new().with("from", 1.0).with("to", item_opacity),
+                )
+                .step(animation, &["pebble", "jar"], 1.0, 2.0, Params::new())
+                .build();
+            if item_opacity > holder_opacity {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("container is more transparent than the item"),
+                    "{error}"
+                );
+            } else {
+                let scene = result.unwrap().output;
+                let tracks = &scene.timeline().tracks;
+                let opacity =
+                    tracks["pebble"].pose_at(2.0).opacity * tracks["jar"].pose_at(2.0).opacity;
+                assert!(
+                    (opacity - item_opacity).abs() < 1e-9,
+                    "{animation} {opacity}"
+                );
+                assert!(scene.timeline().tracks["pebble"].pose_at(2.0).opacity <= 1.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn contain_rejects_running_item_and_part_tweens_but_accepts_their_endpoint() {
+    let (registry, theme) = (registry(), theme());
+    for part in ["", "flap"] {
+        for (end, accepted) in [(1.0, true), (2.0, false)] {
+            let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
+                .instance("jar", "jar", [200.0, 200.0])
+                .instance("panel", "panel", [190.0, 150.0])
+                .step(
+                    "tween",
+                    &["panel"],
+                    0.0,
+                    end,
+                    Params::new().with("part", part).with("rotate", 90.0),
+                )
+                .step("contain", &["panel", "jar"], 1.0, 1.0, Params::new())
+                .build();
+            if accepted {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(&error, BuildError::PlaceInto {
+                    animation: "contain", error: PlaceError::Moving(element), ..
+                } if element.starts_with("panel") && (part.is_empty() || element.ends_with("--part-flap"))),
+                    "{error}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn contain_and_release_keep_a_preceding_fade_until_the_hard_swap() {
+    let (registry, theme) = (registry(), theme());
+    for animation in ["contain", "release"] {
+        let item = InstanceSpec::new("pebble", "pebble", [190.0, 150.0]);
+        let item = if animation == "release" {
+            item.attach("jar", "top")
+        } else {
+            item
+        };
+        let targets = if animation == "release" {
+            &["pebble"][..]
+        } else {
+            &["pebble", "jar"][..]
+        };
+        let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
+            .instance("jar", "jar", [200.0, 200.0])
+            .instance_spec(item)
+            .step(
+                "fade",
+                &["pebble"],
+                0.0,
+                1.0,
+                Params::new().with("from", 0.0).with("to", 1.0),
+            )
+            .step(animation, targets, 1.0, 1.0, Params::new())
+            .build()
+            .unwrap()
+            .output;
+        let options = svgoat::RenderCtx::default();
+        let svg = svgoat::compile::animated(scene.timeline(), &options);
+        let drawing = svgoat::xml::Element::parse(svg.as_str()).unwrap();
+        let original = scene
+            .timeline()
+            .tracks
+            .keys()
+            .find(|name| name.starts_with("pebble--held"))
+            .unwrap();
+        let class = drawing
+            .find(&format!("svgoat-{original}"))
+            .unwrap()
+            .get("class")
+            .unwrap()
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .replacen("svgoat-a", "svgoat-k", 1);
+        let frames = svg
+            .as_str()
+            .split(&format!("@keyframes {class}o{{"))
+            .nth(1)
+            .unwrap();
+        let frames = &frames[..frames.find("}}").unwrap()];
+        assert!(
+            frames.contains("24.975%{opacity:0.9999;animation-timing-function:linear}"),
+            "{animation} {frames}"
+        );
+        assert!(frames.contains("25%{opacity:0;"), "{frames}");
+        let time = 0.9833;
+        let sampled = scene.timeline().tracks[original].pose_at(time).opacity;
+        assert!(sampled > 0.99);
+        let keys: Vec<(f64, f64)> = frames
+            .split('}')
+            .filter_map(|frame| {
+                let (percent, rest) = frame.split_once("%{opacity:")?;
+                let opacity = rest.split(';').next()?.parse().ok()?;
+                Some((percent.parse::<f64>().ok()? * 0.04, opacity))
+            })
+            .collect();
+        let pair = keys
+            .windows(2)
+            .find(|pair| pair[0].0 <= time && time < pair[1].0)
+            .unwrap();
+        let fraction = (time - pair[0].0) / (pair[1].0 - pair[0].0);
+        let css_opacity = pair[0].1 + fraction * (pair[1].1 - pair[0].1);
+        assert!(
+            (sampled - css_opacity).abs() < 0.001,
+            "{animation} {sampled} {css_opacity}"
+        );
+    }
+}
+
+#[test]
+fn simultaneous_release_and_contain_omit_only_the_empty_free_interval() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset(
+        "plant",
+        SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+          <path d="M20 60V10" stroke="role:ink"/>
+          <g id="part-leaf"><rect x="20" y="20" width="10" height="10" fill="role:ink"/>
+            <circle id="anchor-tag" cx="25" cy="25" r="1"/></g>
+          <circle id="anchor-pivot-leaf" cx="20" cy="30" r="1"/>
+        </svg>"#,
+        )
+        .unwrap(),
+    );
+    for (delay, omitted) in [(0.0, true), (1.0 / 30.0, false)] {
+        let built = SceneBuilder::new("leaf", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance("plant", "plant", [200.0, 170.0])
+            .instance("jar", "jar", [200.0, 220.0])
+            .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("plant", "tag"))
+            .instance_spec(
+                InstanceSpec::new("hidden", "pebble", [100.0, 100.0]).pose(PartState {
+                    opacity: 0.0,
+                    ..PartState::default()
+                }),
+            )
+            .step(
+                "release",
+                &["plant"],
+                0.5,
+                0.5,
+                Params::new().with("part", "leaf").with("as", "leaf"),
+            )
+            .step(
+                "contain",
+                &["leaf", "jar"],
+                0.5 + delay,
+                0.5 + delay,
+                Params::new(),
+            )
+            .build()
+            .unwrap();
+        let invisible: Vec<_> = built
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == svgoat::DiagnosticCode::NeverVisible)
+            .map(|diagnostic| diagnostic.location.instance.as_deref().unwrap())
+            .collect();
+        assert_eq!(invisible, ["hidden"], "{delay}");
+        let scene = built.output;
+        let tracks = &scene.timeline().tracks;
+        assert_eq!(tracks.contains_key("leaf--held1"), !omitted);
+        assert_eq!(tracks.contains_key("tag--held2"), !omitted);
+        let options = svgoat::RenderCtx::default();
+        let svg = svgoat::compile::animated(scene.timeline(), &options);
+        assert_eq!(svg.as_str().contains("leaf--held"), !omitted);
+        assert_eq!(svg.as_str().contains("tag--held2"), !omitted);
+        if !omitted {
+            assert!(tracks["leaf--held1"].pose_at(0.5 + delay / 2.0).opacity > 0.99);
+        }
+        let exit = scene.exit_state();
+        assert_eq!(exit.instances["leaf"].inside.as_deref(), Some("jar"));
+        assert_eq!(exit.instances["tag"].parent.as_deref(), Some("leaf"));
+    }
+}

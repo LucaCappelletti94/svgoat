@@ -245,9 +245,11 @@ pub enum BuildError {
         /// Instance id.
         instance: String,
     },
-    /// A `place-into` step cannot move its item into the container.
-    #[error("scene `{scene}`: step {step} cannot place `{instance}`, {error}")]
+    /// A step cannot move its item into the container.
+    #[error("scene `{scene}`: step {step} cannot {action} `{instance}`, {error}", action = if *animation == "place-into" { "place" } else { animation })]
     PlaceInto {
+        /// Animation name.
+        animation: &'static str,
         /// Scene id.
         scene: String,
         /// Step index.
@@ -419,7 +421,7 @@ pub enum CompositeError {
     MissingParam(String),
 }
 
-/// Why a `place-into` step cannot move its item.
+/// Why an item cannot enter a container.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlaceError {
     /// The item is attached to or inside another instance.
@@ -431,7 +433,10 @@ pub enum PlaceError {
     /// The container is drawn with no area.
     #[error("the container is drawn with no area")]
     Flat,
-    /// An element of the container or of what carries it moves during the transfer.
+    /// The container cannot preserve the item's opacity.
+    #[error("the container is more transparent than the item")]
+    TransparentContainer,
+    /// An element required to stand still moves during the transfer.
     #[error("`{0}` moves during the transfer")]
     Moving(String),
 }
