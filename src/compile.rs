@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
+use crate::geom::Affine;
 use crate::time::fmt_num;
 use crate::timeline::{Channel, Pose, Prop, Timeline, Track};
 use crate::xml::{Element, Node, Svg};
@@ -53,12 +54,26 @@ impl Default for RenderCtx {
     }
 }
 
+/// `matrix()` of `track.to_parent` with its numbers joined by `separator`, absent when the pose
+/// units are the parent units.
+fn to_parent(track: &Track, separator: &str) -> Option<String> {
+    (track.to_parent != Affine::default()).then(|| {
+        format!(
+            "matrix({})",
+            track.to_parent.matrix().map(fmt_num).join(separator)
+        )
+    })
+}
+
 fn transform_svg(pose: &Pose, track: &Track) -> Option<String> {
+    let to_parent = to_parent(track, " ");
     if pose.is_identity_transform() {
-        return None;
+        return to_parent;
     }
+    let mut out = to_parent.map_or_else(String::new, |matrix| matrix + " ");
     let pivot = track.pivot;
-    let mut out = format!(
+    let _ = write!(
+        out,
         "translate({} {})",
         fmt_num(pose.translate_x + pivot.x),
         fmt_num(pose.translate_y + pivot.y)
@@ -100,7 +115,8 @@ fn transform_css(pose: &Pose, track: &Track) -> String {
         scale
     };
     format!(
-        "translate({}px,{}px) rotate({}deg) skewX({}deg) {scale} translate({}px,{}px)",
+        "{}translate({}px,{}px) rotate({}deg) skewX({}deg) {scale} translate({}px,{}px)",
+        to_parent(track, ",").map_or_else(String::new, |matrix| matrix + " "),
         fmt_num(pose.translate_x + pivot.x),
         fmt_num(pose.translate_y + pivot.y),
         fmt_num(pose.rotate),

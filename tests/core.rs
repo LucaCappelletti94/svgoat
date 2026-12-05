@@ -532,6 +532,7 @@ fn timeline() -> Timeline {
     let track = Track {
         pivot: Point::new(2.0, 3.0),
         axis: 0.0,
+        to_parent: Affine::default(),
         channels: vec![
             Channel::new(
                 Prop::TranslateX,
@@ -970,6 +971,7 @@ fn empty_channels_preserve_neutral_composition() {
     let track = Track {
         pivot: Point::default(),
         axis: 0.0,
+        to_parent: Affine::default(),
         channels: vec![
             Channel::constant(Prop::TranslateX, 7.0),
             Channel::new(Prop::TranslateX, vec![]),
