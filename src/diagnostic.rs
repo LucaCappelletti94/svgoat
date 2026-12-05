@@ -289,6 +289,16 @@ pub enum BuildError {
         /// The colour problem.
         error: PaintError,
     },
+    /// Contents cannot be placed above the back in their anchor coordinates.
+    #[error("scene `{scene}` cannot insert contents into `{instance}` because {reason}")]
+    Containment {
+        /// Scene id.
+        scene: String,
+        /// Container instance.
+        instance: String,
+        /// An animated ancestor draws back ink, or the insertion transform is singular.
+        reason: &'static str,
+    },
     /// An animation rejected its input.
     #[error("scene `{scene}`: `{animation}` in step {step}: {message}")]
     Animation {

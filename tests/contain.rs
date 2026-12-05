@@ -151,12 +151,121 @@ fn nested_front_keeps_contents_and_clips_outside_its_transform() {
         .output;
     let root = &scene.timeline().root;
     let glass = root.find("jar-glass").unwrap();
-    assert!(glass.find("pebble").is_none());
-    assert!(glass.find("pebble--clip").is_none());
+    assert!(glass.find("pebble").is_some());
+    assert!(glass.find("pebble--clip").is_some());
     let text = root.to_string();
     assert!(position(&text, "jar-back") < position(&text, "pebble"));
-    assert!(position(&text, "pebble") < position(&text, "jar-glass"));
+    assert!(position(&text, "pebble") < position(&text, "jar-front"));
     assert!(near(&scene.entry_state().instances["pebble"], 200.0, 196.0));
+}
+
+#[test]
+fn shared_layers_keep_contents_above_back_in_anchor_coordinates() {
+    for (opening, closing, root_transform) in [
+        (r#"<g id="layer">"#, "</g>", ""),
+        (
+            r#"<g id="layer" transform="translate(7 3)"><g transform="translate(5 -2)">"#,
+            "</g></g>",
+            "",
+        ),
+        ("", "", r#" transform="translate(10 0)""#),
+    ] {
+        let jar = JAR
+            .replace("<svg ", &format!("<svg{root_transform} "))
+            .replace(
+                r#"<rect id="back""#,
+                &format!(r#"{opening}<rect id="back""#),
+            )
+            .replace("role:ink/20", "role:paper")
+            .replace("</g>", &format!("</g>{closing}"));
+        let (mut registry, theme) = (registry(), theme());
+        registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+        let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+            .instance("jar", "jar", [200.0, 200.0])
+            .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+            .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("jar", "top"))
+            .build()
+            .unwrap()
+            .output;
+        let root = &scene.timeline().root;
+        let text = root.to_string();
+        assert!(
+            position(&text, "jar-back") < position(&text, "pebble"),
+            "{text}"
+        );
+        assert!(
+            position(&text, "pebble") < position(&text, "jar-front"),
+            "{text}"
+        );
+        let pebble_transform = drawing_transform(root, "pebble").unwrap();
+        let tag_transform = drawing_transform(root, "tag").unwrap();
+        assert_eq!(pebble_transform, tag_transform);
+        let clip_transform = drawing_transform(root, "pebble--clip").unwrap();
+        assert_eq!(clip_transform, tag_transform);
+    }
+}
+
+fn drawing_transform(element: &svgoat::xml::Element, target: &str) -> Option<svgoat::geom::Affine> {
+    let transform = element
+        .get("transform")
+        .and_then(svgoat::geom::Affine::parse)
+        .unwrap_or_default();
+    if element.id() == Some(target) {
+        return Some(transform);
+    }
+    element.elements().find_map(|child| {
+        drawing_transform(child, target).map(|child_transform| transform.then(&child_transform))
+    })
+}
+
+#[test]
+fn animated_back_and_front_cannot_enclose_contents() {
+    let jar = JAR
+        .replace(
+            r#"<rect id="back""#,
+            r#"<g id="part-glass"><rect id="back""#,
+        )
+        .replace("</g>", "</g></g>");
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+        .step(
+            "tween",
+            &["jar"],
+            0.0,
+            1.0,
+            Params::new()
+                .with("part", "glass")
+                .with("translate", [50.0, 0.0]),
+        )
+        .build();
+    assert!(
+        matches!(result, Err(BuildError::Containment { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn root_transformed_open_container_preserves_anchor_coordinates() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset(
+        "tray",
+        SvgAsset::parse(&TRAY.replace("<svg ", r#"<svg transform="translate(10 0)" "#)).unwrap(),
+    );
+    let scene = SceneBuilder::new("open", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("tray", "tray", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("tray", "inside"))
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("tray"))
+        .build()
+        .unwrap()
+        .output;
+    let root = &scene.timeline().root;
+    assert_eq!(
+        drawing_transform(root, "pebble"),
+        drawing_transform(root, "tag")
+    );
 }
 
 #[test]

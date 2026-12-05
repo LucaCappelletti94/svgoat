@@ -875,14 +875,79 @@ fn clip_id(key: &str) -> String {
     format!("{key}--clip")
 }
 
-/// Inserts content before the child containing `front`, or after the drawing's children.
-fn insert_content(drawing: &mut Element, front: &str, content: Element) {
+/// Whether an element draws ink before `front` in document order.
+fn ink_before_front(element: &Element, front: &str) -> bool {
+    if element.id() == Some(front)
+        || matches!(
+            element.name.as_str(),
+            "defs" | "title" | "desc" | "metadata"
+        )
+    {
+        return false;
+    }
+    if !matches!(element.name.as_str(), "g" | "svg") {
+        return true;
+    }
+    for child in element.elements() {
+        if ink_before_front(child, front) {
+            return true;
+        }
+        if child.find(front).is_some() {
+            break;
+        }
+    }
+    false
+}
+
+/// Inserts content below `front` while preserving drawing coordinates.
+fn insert_content(
+    drawing: &mut Element,
+    front: &str,
+    content: Element,
+    tracks: &BTreeMap<String, Track>,
+    inherited: Affine,
+) -> Result<(), &'static str> {
+    let transform = inherited.then(
+        &drawing
+            .get("transform")
+            .and_then(Affine::parse)
+            .unwrap_or_default(),
+    );
     let position = drawing
         .children
         .iter()
-        .position(|child| matches!(child, Node::Element(child) if child.find(front).is_some()))
-        .unwrap_or(drawing.children.len());
-    drawing.children.insert(position, Node::Element(content));
+        .position(|child| matches!(child, Node::Element(child) if child.find(front).is_some()));
+    if let Some(position) = position {
+        let Node::Element(child) = &mut drawing.children[position] else {
+            unreachable!("the front belongs to an element");
+        };
+        let animated = child
+            .id()
+            .and_then(|id| tracks.get(id))
+            .is_some_and(|track| !track.channels.is_empty() || !track.poster.is_empty());
+        if child.id() != Some(front) {
+            if !animated {
+                return insert_content(child, front, content, tracks, transform);
+            }
+            if ink_before_front(child, front) {
+                return Err("an animated ancestor of `front` also draws the container back");
+            }
+        }
+    }
+    let inverse = transform
+        .inverse()
+        .ok_or("the content parent has a singular transform")?;
+    let content = Element::new("g")
+        .with(
+            "transform",
+            format!("matrix({})", inverse.matrix().map(fmt_num).join(" ")),
+        )
+        .child(content);
+    drawing.children.insert(
+        position.unwrap_or(drawing.children.len()),
+        Node::Element(content),
+    );
+    Ok(())
 }
 
 /// `clearance` and `at` of a `place-into` step, [`CLEARANCE`] and the `inside` anchor by default.
@@ -2284,11 +2349,11 @@ impl<'a> Compositor<'a> {
             }
             self.add_state_tracks(index, &mut tracks);
         }
-        let free = self.nest(pieces);
+        self.attach_channels(&mut tracks);
+        let free = self.nest(pieces, &tracks)?;
         root.children.extend(free.into_iter().map(Node::Element));
         root.children
             .extend(scene_overlays.into_iter().map(Node::Element));
-        self.attach_channels(&mut tracks);
         self.add_turnovers(&mut root, &mut tracks);
         if let Some(caption) = caption {
             let mut element = self.caption_element(caption);
@@ -2354,7 +2419,11 @@ impl<'a> Compositor<'a> {
     /// Puts each attached instance's group into its parent, in front of the parent's drawing or
     /// inside the carrying part, and each contained one under the container's `front`, and ranks
     /// instances in drawing order, contents before attachments. Returns the free groups.
-    fn nest(&mut self, mut pieces: Vec<Option<(Element, Vec<Element>, usize)>>) -> Vec<Element> {
+    fn nest(
+        &mut self,
+        mut pieces: Vec<Option<(Element, Vec<Element>, usize)>>,
+        tracks: &BTreeMap<String, Track>,
+    ) -> Result<Vec<Element>, BuildError> {
         let depth = |mut index: usize| {
             let mut depth = 0_usize;
             while let Some(mount) = &self.instances[index].mount {
@@ -2411,7 +2480,18 @@ impl<'a> Compositor<'a> {
                     };
                     drawing
                 };
-                insert_content(drawing, &format!("{parent_key}-front"), element);
+                insert_content(
+                    drawing,
+                    &format!("{parent_key}-front"),
+                    element,
+                    tracks,
+                    Affine::default(),
+                )
+                .map_err(|reason| BuildError::Containment {
+                    scene: self.scene.clone(),
+                    instance: parent_key.clone(),
+                    reason,
+                })?;
             } else {
                 holder.push(element);
             }
@@ -2437,7 +2517,7 @@ impl<'a> Compositor<'a> {
             };
             pending.extend(riding(false).chain(riding(true)));
         }
-        free.into_iter().map(|(_, element)| element).collect()
+        Ok(free.into_iter().map(|(_, element)| element).collect())
     }
 
     /// Contained instance `index`'s group wrapped in one clipped by the `inside` shape of instance
