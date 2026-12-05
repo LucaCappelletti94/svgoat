@@ -1081,12 +1081,9 @@ impl Painter<'_> {
         }
         let mut transform = transform;
         if source.get(units) == Some("objectBoundingBox") {
-            let Some(bounds) = local_transform(element)
+            let bounds = local_transform(element)
                 .inverse()
-                .and_then(|inverse| bounds(element, inverse))
-            else {
-                return Some(Arc::from([]));
-            };
+                .and_then(|inverse| bounds(element, inverse))?;
             transform = transform.then(&Affine::from_matrix([
                 bounds.width,
                 0.0,
@@ -1111,7 +1108,7 @@ impl Painter<'_> {
             let transform = transform.then(&local_transform(source));
             let mut points = Vec::new();
             for child in source.elements() {
-                geometry(child, transform, self.view_box, &mut points);
+                shape_points(child, transform, self.view_box, &mut points);
             }
             add_hull(&mut groups, part, 0.0, None, &[], points);
         }
@@ -1120,10 +1117,10 @@ impl Painter<'_> {
     }
 }
 
-/// Outline points of `element` and the shapes it holds, paint ignored, mapped into asset units by
-/// `transform`, a `use` standing for the whole asset `view_box`.
-fn geometry(element: &Element, transform: Affine, view_box: Rect, points: &mut Vec<Point>) {
-    if skips_geometry(element) || property(element, "display") == Some("none") {
+/// Outline points of shape `element`, paint ignored, mapped into asset units by `transform`, a
+/// `use` standing for the whole asset `view_box`.
+fn shape_points(element: &Element, transform: Affine, view_box: Rect, points: &mut Vec<Point>) {
+    if property(element, "display") == Some("none") {
         return;
     }
     let transform = transform.then(&local_transform(element));
@@ -1139,15 +1136,12 @@ fn geometry(element: &Element, transform: Affine, view_box: Rect, points: &mut V
         false,
     );
     points.extend(outline.points.into_iter().map(|point| mapping.apply(point)));
-    for child in element.elements() {
-        geometry(child, transform, view_box, points);
-    }
 }
 
-/// Convex hull in asset units of the geometry of `shape`, an asset's `inside` shape, paint ignored.
+/// Convex hull in asset units of an asset's `inside` shape, paint ignored.
 pub(crate) fn shape_hull(shape: &Element, view_box: Rect) -> Vec<Point> {
     let mut points = Vec::new();
-    geometry(shape, Affine::default(), view_box, &mut points);
+    shape_points(shape, Affine::default(), view_box, &mut points);
     convex_hull(&mut points);
     points
 }

@@ -543,19 +543,24 @@ fn painted_bounds_sampling_uses_asset_units() {
     ));
 }
 
-/// A disc of radius 60 about the origin of a 40 unit asset, in a group carrying `cut`.
+/// Discs reaching 60 units about the origin of a 200 by 40 unit asset, in a group carrying `cut`.
 fn clipped_disc(cut: &str) -> String {
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -20 40 40">
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-100 -20 200 40">
         <defs>
-            <clipPath id="pane"><rect x="-20" y="-20" width="40" height="40"/></clipPath>
+            <clipPath id="pane"><rect id="square" x="-20" y="-20" width="40" height="40"/></clipPath>
+            <clipPath id="hidden">
+                <rect x="-20" y="-20" width="40" height="40"/>
+                <rect x="-500" y="-500" width="1000" height="1000" display="none"/>
+            </clipPath>
+            <clipPath id="stand-in"><use href="#square"/></clipPath>
             <clipPath id="whole" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
             <clipPath id="empty"/>
             <mask id="veil"><rect x="-20" y="-20" width="40" height="40" fill="role:paper"/></mask>
         </defs>
-        <g {cut}><circle r="60"/></g>
+        <g {cut}><circle r="60"/><circle cx="10" r="50"/></g>
         <circle id="anchor-origin" cx="0" cy="0" r="1"/>
-    </svg>"#
+    </svg>"##
     )
 }
 
@@ -568,6 +573,8 @@ fn painted_bounds_keep_only_paint_inside_clip_paths_and_masks() {
         (r#"style="clip-path:url(#pane)""#, false),
         (r#"mask="url(#veil)""#, false),
         (r#"clip-path="url(#empty)""#, false),
+        (r#"clip-path="url(#hidden)""#, false),
+        (r#"clip-path="url(#stand-in)""#, true),
         (r#"clip-path="url(#whole)""#, true),
         (r#"clip-path="url(#veil)""#, true),
         (r#"mask="url(#pane)""#, true),
