@@ -35,8 +35,6 @@ pub struct PaintedHull {
     pub points: Vec<Point>,
     /// Half the painted stroke width in asset units.
     pub radius: f64,
-    /// Whether rendering compensates the stroke width for static placement scale.
-    pub compensate_stroke: bool,
     /// Vertex from which stroke-only extents are compensated.
     pub stroke_origin: Option<Point>,
 }
@@ -823,7 +821,7 @@ fn skips_geometry(element: &Element) -> bool {
     )
 }
 
-fn transform_scale(transform: Affine) -> f64 {
+pub(crate) fn transform_scale(transform: Affine) -> f64 {
     let [horizontal, vertical, cross_horizontal, cross_vertical, _, _] = transform.matrix();
     let sum =
         horizontal.powi(2) + vertical.powi(2) + cross_horizontal.powi(2) + cross_vertical.powi(2);
@@ -872,7 +870,6 @@ struct Paint {
     fill: bool,
     stroke: bool,
     width: f64,
-    compensate_stroke: bool,
     visible: bool,
     miter: bool,
     square: bool,
@@ -882,14 +879,11 @@ struct Paint {
 impl Paint {
     fn inherited(self, element: &Element) -> Self {
         let property = |name| property(element, name);
-        let width = property("stroke-width").and_then(stroke_width);
+        let width = element.get("stroke-width").and_then(stroke_width);
         Self {
             fill: property("fill").map_or(self.fill, |value| value != "none"),
             stroke: property("stroke").map_or(self.stroke, |value| value != "none"),
             width: width.unwrap_or(self.width),
-            compensate_stroke: width.map_or(self.compensate_stroke, |_| {
-                styled(element, "stroke-width").is_none()
-            }),
             visible: property("visibility").map_or(self.visible, |value| value == "visible"),
             miter: property("stroke-linejoin").map_or(self.miter, |value| value == "miter"),
             square: property("stroke-linecap").map_or(self.square, |value| value == "square"),
@@ -910,7 +904,6 @@ fn painted_hulls(root: &Element, view_box: Rect) -> Vec<PaintedHull> {
             fill: true,
             stroke: false,
             width: 1.0,
-            compensate_stroke: true,
             visible: true,
             miter: true,
             square: false,
@@ -942,7 +935,11 @@ fn collect_painted(
         .and_then(|name| name.strip_prefix("part-"))
         .or(part);
     let paint = paint.inherited(element);
-    if paint.visible && (paint.stroke || (paint.fill && element.name != "line")) {
+    if paint.visible
+        && (paint.stroke
+            || (paint.fill && element.name != "line")
+            || matches!(element.name.as_str(), "use" | "text"))
+    {
         let fallback = element.name == "use";
         let scale = transform_scale(transform);
         let outline = outline(
@@ -965,7 +962,6 @@ fn collect_painted(
             groups,
             part,
             radius,
-            paint.compensate_stroke,
             None,
             outline.points.into_iter().map(|point| mapping.apply(point)),
         );
@@ -976,7 +972,6 @@ fn collect_painted(
                         groups,
                         part,
                         0.0,
-                        paint.compensate_stroke,
                         Some(transform.apply(origin)),
                         points.into_iter().map(|point| transform.apply(point)),
                     );
@@ -993,7 +988,6 @@ fn add_hull(
     groups: &mut Vec<PaintedHull>,
     part: Option<&str>,
     radius: f64,
-    compensate_stroke: bool,
     stroke_origin: Option<Point>,
     points: impl IntoIterator<Item = Point>,
 ) {
@@ -1006,7 +1000,6 @@ fn add_hull(
         .position(|group| {
             group.part.as_deref() == part
                 && group.radius.to_bits() == radius.to_bits()
-                && group.compensate_stroke == compensate_stroke
                 && group.stroke_origin == stroke_origin
         })
         .unwrap_or_else(|| {
@@ -1014,7 +1007,6 @@ fn add_hull(
                 part: part.map(str::to_owned),
                 points: Vec::new(),
                 radius,
-                compensate_stroke,
                 stroke_origin,
             });
             groups.len() - 1
@@ -1080,7 +1072,7 @@ impl StrokePath {
                 let second = outgoing.first;
                 let cross = first.x * second.y - first.y * second.x;
                 let denominator = 1.0 + first.x * second.x + first.y * second.y;
-                let ratio = (2.0 / denominator).sqrt();
+                let ratio = (2.0 / denominator.max(0.0)).sqrt();
                 if ratio > paint.miter_limit {
                     continue;
                 }

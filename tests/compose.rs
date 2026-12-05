@@ -287,6 +287,52 @@ fn painted_warning(drawing: &str, instance: InstanceSpec) -> bool {
 }
 
 #[test]
+fn painted_bounds_include_skewed_strokes() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+        <line x1="5" y1="10" x2="15" y2="10" stroke="role:ink" stroke-width="8"/>
+        <circle id="anchor-origin" cx="10" cy="10" r="1"/>
+        <circle id="anchor-pivot" cx="10" cy="10" r="1"/>
+    </svg>"#;
+    assert!(painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [390.0, 150.0]).pose(svgoat::state::PartState {
+            skew_x: 60.0,
+            ..Default::default()
+        })
+    ));
+}
+
+#[test]
+fn painted_bounds_include_independently_painted_use_and_text() {
+    for shape in [
+        r##"<defs><rect id="dot" width="20" height="20" fill="role:ink"/></defs><use href="#dot"/>"##,
+        r#"<text fill="none"><tspan fill="role:ink">a</tspan></text>"#,
+    ] {
+        let drawing = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none">{shape}</svg>"#
+        );
+        assert!(
+            painted_warning(
+                &drawing,
+                InstanceSpec::new("drawing", "drawing", [1000.0, 1000.0])
+            ),
+            "{shape}"
+        );
+    }
+}
+
+#[test]
+fn painted_bounds_limit_near_reversal_miters() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+        <path d="M0 0 L17 8 L0 0.000000001" fill="none" stroke="role:ink" stroke-width="8"/>
+    </svg>"#;
+    assert!(!painted_warning(
+        drawing,
+        InstanceSpec::new("drawing", "drawing", [200.0, 150.0])
+    ));
+}
+
+#[test]
 fn painted_bounds_ignore_rotated_empty_corners() {
     let scissors = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
         <path d="M90 90 L110 110 M90 110 L110 90" fill="none" stroke="role:ink" stroke-width="2"/>
@@ -337,14 +383,13 @@ fn painted_bounds_include_inherited_stroke_width() {
 
 #[test]
 fn painted_bounds_match_placement_stroke_compensation() {
-    for (group, shape, compensated) in [
-        ("stroke-width=\"8\"", "", true),
-        ("style=\"stroke-width:8\"", "", false),
-        ("style=\"stroke-width:8\"", "stroke-width=\"8\"", true),
+    for (group, shape) in [
+        ("stroke-width=\"8\"", ""),
+        ("style=\"stroke-width:8\"", ""),
+        ("style=\"stroke-width:8px\"", "stroke-width=\"8\""),
         (
             "stroke-width=\"8\"",
-            "stroke-width=\"8\" style=\"stroke-width:8\"",
-            false,
+            "stroke-width=\"2\" style=\"stroke-width:8\"",
         ),
     ] {
         let drawing = format!(
@@ -355,7 +400,7 @@ fn painted_bounds_match_placement_stroke_compensation() {
             <circle id="anchor-origin" cx="10" cy="0" r="1"/>
         </svg>"#
         );
-        for (scale, height, expected) in [(0.25, 2.0, compensated), (4.0, 5.0, !compensated)] {
+        for (scale, height, expected) in [(0.25, 2.0, true), (4.0, 5.0, false)] {
             assert_eq!(
                 painted_warning(
                     &drawing,

@@ -3770,18 +3770,13 @@ impl<'a> Compositor<'a> {
                             .part
                             .as_deref()
                             .map_or(frame, |part| self.part_frame(index, part, time, &pose));
-                        let placement_scale = if hull.compensate_stroke {
-                            static_scale
-                        } else {
-                            1.0
-                        };
-                        let radius = hull.radius * frame.scale_x.abs().max(frame.scale_y.abs())
-                            / placement_scale;
+                        let radius = hull.radius * crate::asset::transform_scale(frame.affine)
+                            / static_scale;
                         hull.points.iter().all(|&point| {
                             let point = hull.stroke_origin.map_or(point, |origin| {
                                 Point::new(
-                                    origin.x + (point.x - origin.x) / placement_scale,
-                                    origin.y + (point.y - origin.y) / placement_scale,
+                                    origin.x + (point.x - origin.x) / static_scale,
+                                    origin.y + (point.y - origin.y) / static_scale,
                                 )
                             });
                             let point = frame.affine.apply(point);
