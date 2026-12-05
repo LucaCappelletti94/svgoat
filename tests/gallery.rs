@@ -281,6 +281,7 @@ fn animated_scene(name: &str) -> ReportScene {
         "subject".into(),
         svgoat::timeline::Track {
             pivot: svgoat::Point::new(0.0, 0.0),
+            axis: 0.0,
             channels: vec![svgoat::timeline::Channel::new(
                 svgoat::timeline::Prop::TranslateX,
                 vec![
