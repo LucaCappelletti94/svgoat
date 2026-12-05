@@ -289,6 +289,7 @@ fn animated_scene(name: &str) -> ReportScene {
                     svgoat::timeline::Key::new(2.0, 10.0),
                 ],
             )],
+            poster: Vec::new(),
         },
     );
     scene
@@ -451,6 +452,7 @@ fn animated_previews_on_one_page_keep_their_own_keyframes() {
                 Prop::TranslateX,
                 vec![Key::new(0.0, 0.0), Key::new(2.0, 40.0)],
             )],
+            poster: Vec::new(),
         },
     );
     let mut gallery = Gallery::new(config());

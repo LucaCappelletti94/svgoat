@@ -2,10 +2,13 @@
 
 use core::time::Duration;
 use std::collections::BTreeMap;
+use svgoat::geom::Affine;
 use svgoat::theme::{Role, ThemeSpec};
+use svgoat::timeline::Prop;
 use svgoat::xml::Element;
 use svgoat::{
-    Binding, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, SvgAsset, Theme, Value, Values,
+    Binding, InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, SvgAsset, Theme,
+    Value, Values,
 };
 
 const NAMES: [&str; 9] = [
@@ -86,13 +89,17 @@ fn indicators_only_show_during_the_step() {
                     svgoat::compile::frame(built.output.timeline(), time, &RenderCtx::default());
                 let root = Element::parse(svg.as_str()).unwrap();
                 for identifier in &identifiers {
-                    let opacity = root
+                    let animated = root
                         .find(&format!("svgoat-{identifier}"))
                         .unwrap()
                         .get("opacity")
                         .unwrap_or("1")
                         .parse::<f64>()
                         .unwrap();
+                    let poster = built.output.timeline().tracks[*identifier]
+                        .poster_opacity(time)
+                        .unwrap_or(0.0);
+                    let opacity = animated.max(poster);
                     let inside = (1.0..=4.0).contains(&time);
                     let boundary =
                         (time - 1.0).abs() < f64::EPSILON || (time - 4.0).abs() < f64::EPSILON;
@@ -352,4 +359,239 @@ fn timer_colors_face_and_hand_slots_and_preserves_definitions() {
             .abs()
             < 1e-8
     );
+}
+
+/// Builds a scene where `cold` chills a box placed at `scale` from `from` to `to` seconds.
+fn flurry(intensity: f64, scale: f64, from: f64, to: f64) -> svgoat::scene::StandardScene {
+    let mut registry = Registry::standard();
+    registry.register_asset("box", SvgAsset::parse(BOX).unwrap());
+    SceneBuilder::new(
+        "flurry",
+        Rect::new(0.0, 0.0, 240.0, 200.0),
+        Duration::from_secs_f64(to + 1.0),
+        &registry,
+        &theme(),
+    )
+    .instance_spec(InstanceSpec::new("subject", "box", [110.0, 130.0]).scale(scale))
+    .step(
+        "cold",
+        &["subject"],
+        from,
+        to,
+        Params::new().with("intensity", intensity),
+    )
+    .build()
+    .unwrap()
+    .output
+}
+
+/// Identifiers of the flakes that fall in the animation.
+fn falling(scene: &impl Scene) -> Vec<&str> {
+    overlays(scene)
+        .into_iter()
+        .filter(|identifier| {
+            scene.timeline().tracks[*identifier]
+                .channels
+                .iter()
+                .any(|channel| channel.prop == Prop::Rotate)
+        })
+        .collect()
+}
+
+/// Identifiers of the fixed flakes the static poster frame shows at `time`.
+fn still(scene: &impl Scene, time: f64) -> Vec<&str> {
+    overlays(scene)
+        .into_iter()
+        .filter(|identifier| {
+            scene.timeline().tracks[*identifier]
+                .poster_opacity(time)
+                .is_some_and(|opacity| opacity > 0.0)
+        })
+        .collect()
+}
+
+#[test]
+fn cold_intensity_sets_how_many_flakes_fall_and_how_many_stay_still() {
+    for (intensity, moving, fixed) in [
+        (0.3, 1, 1),
+        (0.5, 2, 2),
+        (1.0, 3, 3),
+        (1.5, 5, 3),
+        (2.0, 6, 3),
+        (8.0, 6, 3),
+    ] {
+        let scene = flurry(intensity, 1.0, 1.0, 4.0);
+        assert_eq!(falling(&scene).len(), moving, "{intensity}");
+        assert_eq!(still(&scene, 2.5).len(), fixed, "{intensity}");
+        assert_eq!(overlays(&scene).len(), moving + fixed, "{intensity}");
+    }
+}
+
+#[test]
+fn cold_flurry_is_already_falling_at_the_step_start_and_loops_without_a_seam() {
+    let (from, period) = (1.0, 4.8);
+    let scene = flurry(2.0, 1.0, from, 12.0);
+    let geometry = |identifier: &str, time: f64| {
+        let pose = scene.timeline().tracks[identifier].pose_at(time);
+        [
+            pose.translate_x,
+            pose.translate_y,
+            pose.rotate,
+            pose.scale_x,
+            pose.scale_y,
+        ]
+    };
+    let blooming = falling(&scene)
+        .into_iter()
+        .filter(|identifier| geometry(identifier, from)[3] > 0.25)
+        .count();
+    assert_eq!(blooming, 3, "flakes born before the step are mid-fall");
+    for identifier in falling(&scene) {
+        for tick in 0..=500 {
+            let time = from + f64::from(tick) * 0.01;
+            let now = geometry(identifier, time);
+            let later = geometry(identifier, time + period);
+            for (value, repeated) in now.iter().zip(later) {
+                assert!(
+                    (value - repeated).abs() < 1e-9,
+                    "{identifier} at {time}: {now:?} then {later:?}"
+                );
+            }
+            let next = geometry(identifier, time + 0.01);
+            assert!(
+                (next[3] - now[3]).abs() < 0.15,
+                "{identifier} pops at {time}: {} then {}",
+                now[3],
+                next[3]
+            );
+        }
+    }
+}
+
+#[test]
+fn cold_poster_shows_fixed_flakes_that_the_animation_hides() {
+    let scene = flurry(1.0, 1.0, 1.0, 4.0);
+    let timeline = scene.timeline();
+    let fixed = still(&scene, 2.5);
+    let moving = falling(&scene);
+    let opacity = |root: &Element, identifier: &str| {
+        root.find(&format!("svgoat-{identifier}"))
+            .unwrap()
+            .get("opacity")
+            .unwrap_or("1")
+            .parse::<f64>()
+            .unwrap()
+    };
+    let inside = RenderCtx {
+        poster: Some(2.5),
+        ..RenderCtx::default()
+    };
+    let svg = svgoat::compile::animated(timeline, &inside);
+    let animated = Element::parse(svg.as_str()).unwrap();
+    let frame = Element::parse(svgoat::compile::frame(timeline, 2.5, &inside).as_str()).unwrap();
+    for identifier in &fixed {
+        assert!((opacity(&animated, identifier) - 1.0).abs() < f64::EPSILON);
+        assert!(opacity(&frame, identifier).abs() < f64::EPSILON);
+        let class = animated
+            .find(&format!("svgoat-{identifier}"))
+            .unwrap()
+            .get("class")
+            .unwrap()
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .replacen("svgoat-a", "svgoat-k", 1);
+        let keyframes = svg
+            .as_str()
+            .split(&format!("@keyframes {class}o{{"))
+            .nth(1)
+            .unwrap();
+        let keyframes = &keyframes[..keyframes.find("}}").unwrap()];
+        assert!(
+            keyframes
+                .split("opacity:")
+                .skip(1)
+                .all(|value| value.starts_with('0') && !value.starts_with("0.")),
+            "{identifier}: {keyframes}"
+        );
+    }
+    for identifier in &moving {
+        assert!(opacity(&animated, identifier).abs() < f64::EPSILON);
+    }
+    let outside = svgoat::compile::animated(timeline, &RenderCtx::default());
+    let outside = Element::parse(outside.as_str()).unwrap();
+    for identifier in fixed.iter().chain(&moving) {
+        assert!(opacity(&outside, identifier).abs() < f64::EPSILON);
+    }
+}
+
+#[test]
+fn cold_flakes_keep_their_frame_size_on_a_scaled_target() {
+    let size = |scale: f64| {
+        let scene = flurry(1.0, scale, 1.0, 4.0);
+        still(&scene, 2.5)
+            .into_iter()
+            .map(|identifier| {
+                let element = scene.timeline().root.find(identifier).unwrap();
+                svgoat::asset::bounds(element, Affine::default())
+                    .unwrap()
+                    .width
+                    * scale
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = size(1.0);
+    let doubled = size(2.0);
+    assert_eq!(plain.len(), 3);
+    for (one, two) in plain.iter().zip(&doubled) {
+        assert!((one / two - 1.0).abs() < 1e-3, "{plain:?} {doubled:?}");
+    }
+    assert!(
+        (plain[1] / plain[2] - 17.0 / 13.0).abs() < 1e-3,
+        "{plain:?}"
+    );
+}
+
+#[test]
+fn cold_paints_the_slots_of_a_swapped_flake_in_its_role() {
+    let mut registry = Registry::standard();
+    registry.register_asset("box", SvgAsset::parse(BOX).unwrap());
+    registry.register_asset(
+        "dot",
+        SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M1 5H9" stroke="slot:flake"/><circle id="anchor-origin" cx="5" cy="5" r="1"/></svg>"#)
+            .unwrap(),
+    );
+    let built = SceneBuilder::new(
+        "flurry",
+        Rect::new(0.0, 0.0, 240.0, 200.0),
+        Duration::from_secs(5),
+        &registry,
+        &theme(),
+    )
+    .instance("subject", "box", [110.0, 130.0])
+    .step(
+        "cold",
+        &["subject"],
+        1.0,
+        4.0,
+        Params::new().with("asset", "dot").with("role", "paper"),
+    )
+    .build()
+    .unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    let identifiers = overlays(&built.output);
+    assert_eq!(identifiers.len(), 6);
+    for identifier in identifiers {
+        let mut painted = false;
+        built
+            .output
+            .timeline()
+            .root
+            .find(identifier)
+            .unwrap()
+            .walk(&mut |element| {
+                painted |= element.name == "path" && element.get("stroke") == Some("#FFFFFF");
+            });
+        assert!(painted, "{identifier}");
+    }
 }

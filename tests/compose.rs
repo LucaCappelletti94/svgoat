@@ -615,16 +615,13 @@ fn placeholder_displays_and_indicators_take_part_in_joins() {
         .into_iter()
         .map(|(name, kind)| (kind, name))
         .collect();
-    assert_ne!(appearing, []);
-    for (index, (kind, name)) in appearing.iter().enumerate() {
-        assert_eq!(
-            (*kind, name.as_str()),
-            (
-                DifferenceKind::Appears,
-                format!("cold:jar:{}", index + 1).as_str()
-            )
-        );
-    }
+    assert_eq!(
+        appearing,
+        (4..=6)
+            .map(|index| (DifferenceKind::Appears, format!("cold:jar:{index}")))
+            .collect::<Vec<_>>(),
+        "the falling flakes appear while the poster flakes stay out of the animation"
+    );
     assert!(
         differences(&chilled, &chilled)
             .iter()

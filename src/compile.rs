@@ -223,7 +223,8 @@ fn group_frames(
         .filter(in_group)
         .filter(|channel| !channel.is_constant())
         .collect();
-    if varying.is_empty() {
+    let held = group == Group::Opacity && !track.poster.is_empty();
+    if varying.is_empty() && !held {
         return None;
     }
     let mut times: Vec<f64> = vec![0.0, duration];
@@ -392,7 +393,11 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         let Some(track) = element.id().and_then(|id| timeline.tracks.get(id)) else {
             return;
         };
-        pose_attributes(element, &track.pose_at(poster), track);
+        let mut still = track.pose_at(poster);
+        if let Some(opacity) = track.poster_opacity(poster) {
+            still.opacity = opacity;
+        }
+        pose_attributes(element, &still, track);
         if duration <= 0.0 {
             return;
         }

@@ -6,8 +6,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::animation::{
-    Animation, AnimationContext, Overlay, OverlaySource, Placement, StateChange, StepOutput,
-    Target, TargetPath,
+    Animation, AnimationContext, Overlay, OverlaySource, Placement, Showing, StateChange,
+    StepOutput, Target, TargetPath,
 };
 use crate::asset::{Asset, paint_attributes};
 use crate::compile::{self, RenderCtx, Repeat};
@@ -1501,7 +1501,16 @@ impl<'a> Compositor<'a> {
         };
         self.finish_drawing(&mut content, &owner, &overlay.slots)?;
         let wrapper = Element::new("g").with("id", id).child(content);
-        Ok((wrapper, Track::new(overlay.pivot.unwrap_or(overlay.at))))
+        let mut track = Track::new(overlay.pivot.unwrap_or(overlay.at));
+        match overlay.showing {
+            Showing::Both => {}
+            Showing::Animation => track.poster.push(Channel::constant(Prop::Opacity, 0.0)),
+            Showing::Poster => {
+                track.poster.push(Channel::constant(Prop::Opacity, 1.0));
+                track.channels.push(Channel::constant(Prop::Opacity, 0.0));
+            }
+        }
+        Ok((wrapper, track))
     }
 
     /// One opacity track per state group of instance `index`, switching at its state changes.
@@ -1531,16 +1540,25 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Adds every recorded channel to the track of the element it drives.
+    /// Adds every recorded channel to the track of the element it drives, the opacity of an overlay
+    /// shown only in the poster going to the poster.
     fn attach_channels(&self, tracks: &mut BTreeMap<String, Track>) {
         for (slot, channel) in &self.channels {
-            let id = match slot {
-                Slot::Root(index) => root_id(&self.instances[*index].0.id),
-                Slot::Part(index, name) => part_id(&self.instances[*index].0.id, name),
-                Slot::Overlay(overlay) => self.overlay_element_id(*overlay),
+            let (id, poster) = match slot {
+                Slot::Root(index) => (root_id(&self.instances[*index].0.id), false),
+                Slot::Part(index, name) => (part_id(&self.instances[*index].0.id, name), false),
+                Slot::Overlay(overlay) => (
+                    self.overlay_element_id(*overlay),
+                    self.overlays[*overlay].overlay.showing == Showing::Poster
+                        && channel.prop == Prop::Opacity,
+                ),
             };
             if let Some(track) = tracks.get_mut(&id) {
-                track.channels.push(channel.clone());
+                if poster {
+                    track.poster.push(channel.clone());
+                } else {
+                    track.channels.push(channel.clone());
+                }
             }
         }
     }
@@ -1614,6 +1632,7 @@ impl<'a> Compositor<'a> {
                     pivot: part.pivot,
                     axis: part.axis,
                     channels: Vec::new(),
+                    poster: Vec::new(),
                 });
                 tracks.insert(part_id(&instance.id, name), track);
             }
