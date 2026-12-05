@@ -13,6 +13,7 @@ pub mod playlist;
 pub mod registry;
 #[cfg(feature = "render")]
 pub mod render;
+mod sanitise;
 pub mod scene;
 pub mod sequence;
 pub mod state;

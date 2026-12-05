@@ -35,7 +35,13 @@ pub enum XmlError {
     /// The root element is not `<svg>`.
     #[error("root element is `{0}`, expected `svg`")]
     NotSvg(String),
+    /// The document has more nodes than [`NODES_LIMIT`].
+    #[error("document has more than {0} nodes")]
+    TooManyNodes(u32),
 }
+
+/// Most nodes an SVG document may have.
+pub const NODES_LIMIT: u32 = 20_000;
 
 impl Element {
     /// An element with no attributes or children.
@@ -207,10 +213,19 @@ impl Element {
     /// Parses an SVG document, keeping only SVG-namespace elements and plain or `xlink`/`xml` attributes.
     ///
     /// # Errors
-    /// Returns [`XmlError`] on malformed XML or a non-`svg` root.
+    /// Returns [`XmlError`] on malformed XML, a DTD, more than [`NODES_LIMIT`] nodes or a non-`svg` root.
     pub fn parse(text: &str) -> Result<Self, XmlError> {
-        let document = roxmltree::Document::parse(text)
-            .map_err(|error| XmlError::Syntax(error.to_string()))?;
+        let options = roxmltree::ParsingOptions {
+            nodes_limit: NODES_LIMIT,
+            ..roxmltree::ParsingOptions::default()
+        };
+        let document =
+            roxmltree::Document::parse_with_options(text, options).map_err(
+                |error| match error {
+                    roxmltree::Error::NodesLimitReached => XmlError::TooManyNodes(NODES_LIMIT),
+                    other => XmlError::Syntax(other.to_string()),
+                },
+            )?;
         let root = document.root_element();
         if root.tag_name().name() != "svg" {
             return Err(XmlError::NotSvg(root.tag_name().name().to_owned()));

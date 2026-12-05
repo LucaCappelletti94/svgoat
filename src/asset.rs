@@ -101,6 +101,56 @@ pub enum AssetError {
     /// The default state names no state group.
     #[error("default state `{0}` has no state group")]
     UnknownDefaultState(String),
+    /// Active content, or references leaving the asset.
+    #[error("asset content is not allowed:{}", Offence::list(.0))]
+    Unsafe(Vec<Offence>),
+}
+
+/// Content an asset may not carry, at a path such as `svg/g[2]/use`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offence {
+    /// Element names from the root, with a 1-based position among same-named siblings when there are several.
+    pub path: String,
+    /// What is not allowed there.
+    pub kind: OffenceKind,
+}
+
+impl Offence {
+    /// One indented line per offence.
+    fn list(offences: &[Self]) -> String {
+        use std::fmt::Write as _;
+        offences.iter().fold(String::new(), |mut text, offence| {
+            let _ = write!(text, "\n  {}: {}", offence.path, offence.kind);
+            text
+        })
+    }
+}
+
+/// Why content is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OffenceKind {
+    /// An element outside the allow-list.
+    #[error("element `{0}` is not allowed")]
+    Element(String),
+    /// An attribute outside the allow-list for its element.
+    #[error("attribute `{0}` is not allowed")]
+    Attribute(String),
+    /// A reference that is not `#id` or `url(#id)` naming an element of the asset.
+    #[error("`{attribute}` must be `#id` of an element in the asset, found `{value}`")]
+    Reference {
+        /// The attribute holding it.
+        attribute: String,
+        /// The value as written.
+        value: String,
+    },
+    /// A style declaration outside the presentation properties, or with a value that could leave the asset.
+    #[error("style declaration `{property}:{value}` is not allowed")]
+    Style {
+        /// The property as written.
+        property: String,
+        /// The value as written.
+        value: String,
+    },
 }
 
 /// An asset parsed from SVG text.
@@ -108,6 +158,9 @@ pub enum AssetError {
 /// Conventions: `id="part-NAME"` groups are parts, `id="state-NAME"` groups are states,
 /// elements with `id="anchor-NAME"` mark points and are removed, `data-default-state` on the root
 /// picks the default state, and colours use `role:NAME`, `role:NAME/PCT` or `slot:NAME` tokens.
+/// Loading refuses content outside an element and attribute allow-list (scripts, event handlers,
+/// `<style>`, `<foreignObject>`, links, raster images, SMIL animation) and references that do not
+/// name an element of the same asset, so a drawing from an untrusted author is safe to inline.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SvgAsset {
     info: AssetInfo,
@@ -133,9 +186,10 @@ impl SvgAsset {
     /// Parses an asset.
     ///
     /// # Errors
-    /// [`AssetError`] for malformed SVG, a missing `viewBox`, duplicate names, or unusable anchors.
+    /// [`AssetError`] for malformed SVG, content outside the allow-list, a missing `viewBox`, duplicate names, or unusable anchors.
     pub fn parse(text: &str) -> Result<Self, AssetError> {
         let mut root = Element::parse(text)?;
+        crate::sanitise::check(&mut root)?;
         let view_box = root
             .get("viewBox")
             .and_then(|text| {

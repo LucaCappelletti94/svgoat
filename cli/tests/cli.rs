@@ -271,6 +271,24 @@ fn invalid_assets_and_unwritable_outputs_fail_with_paths() {
 }
 
 #[test]
+fn assets_with_active_content_fail_listing_each_offence() {
+    let project = ProjectDirectory::new();
+    fs::write(
+        project.0.join("assets/flask.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g><script>alert(1)</script></g><rect width="10" height="10" onload="alert(2)"/></svg>"#,
+    )
+    .unwrap();
+    let output = project.run("check", &[]);
+    assert_failure(&output, "assets/flask.svg");
+    let reported = diagnostics(&output);
+    assert!(
+        reported.contains("svg/g/script: element `script` is not allowed")
+            && reported.contains("svg/rect: attribute `onload` is not allowed"),
+        "{reported}"
+    );
+}
+
+#[test]
 fn frames_writes_numbered_pngs_at_requested_resolution() {
     let project = ProjectDirectory::new();
     let output = project.run(
