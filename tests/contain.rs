@@ -182,6 +182,49 @@ fn camera_targets_precede_later_containment_copies() {
 }
 
 #[test]
+fn contents_warn_only_for_paint_the_container_window_shows() {
+    let frame = |inside: f64| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-30 -30 60 60">
+            <g id="part-sash">
+                <rect id="inside" x="{corner}" y="{corner}" width="{inside}" height="{inside}" fill="none"/>
+                <g id="front"><rect x="-20" y="-20" width="40" height="40" fill="none" stroke="role:ink"/></g>
+                <circle id="anchor-inside" cx="0" cy="0" r="1"/>
+            </g>
+            <circle id="anchor-origin" cx="0" cy="0" r="1"/>
+        </svg>"#,
+            corner = -inside / 2.0
+        )
+    };
+    let disc = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -20 40 40">
+        <circle r="60" fill="role:ink"/><circle id="anchor-origin" cx="0" cy="0" r="1"/>
+    </svg>"#;
+    let warns = |inside: f64, at: [f64; 2], sash: f64| {
+        let mut registry = registry();
+        registry.register_asset("frame", SvgAsset::parse(&frame(inside)).unwrap());
+        registry.register_asset("disc", SvgAsset::parse(disc).unwrap());
+        let sash = PartState {
+            translate_x: sash,
+            ..Default::default()
+        };
+        SceneBuilder::new("window", VIEW, Duration::from_secs(1), &registry, &theme())
+            .instance_spec(InstanceSpec::new("frame", "frame", at).part("sash", sash))
+            .instance_spec(InstanceSpec::new("disc", "disc", [0.0, 0.0]).inside("frame"))
+            .build()
+            .unwrap()
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+            .map(|diagnostic| diagnostic.location.instance.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(warns(40.0, [370.0, 150.0], 0.0), Vec::<String>::new());
+    assert_eq!(warns(200.0, [370.0, 150.0], 0.0), ["disc"]);
+    assert_eq!(warns(40.0, [200.0, 150.0], 150.0), Vec::<String>::new());
+    assert_eq!(warns(40.0, [200.0, 150.0], 190.0), ["frame", "disc"]);
+}
+
+#[test]
 fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
     let (registry, theme) = (registry(), theme());
     let built = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)

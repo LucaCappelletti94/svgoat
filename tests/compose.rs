@@ -543,6 +543,70 @@ fn painted_bounds_sampling_uses_asset_units() {
     ));
 }
 
+/// A disc of radius 60 about the origin of a 40 unit asset, in a group carrying `cut`.
+fn clipped_disc(cut: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -20 40 40">
+        <defs>
+            <clipPath id="pane"><rect x="-20" y="-20" width="40" height="40"/></clipPath>
+            <clipPath id="whole" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+            <clipPath id="empty"/>
+            <mask id="veil"><rect x="-20" y="-20" width="40" height="40" fill="role:paper"/></mask>
+        </defs>
+        <g {cut}><circle r="60"/></g>
+        <circle id="anchor-origin" cx="0" cy="0" r="1"/>
+    </svg>"#
+    )
+}
+
+#[test]
+fn painted_bounds_keep_only_paint_inside_clip_paths_and_masks() {
+    let near_edge = || InstanceSpec::new("drawing", "drawing", [370.0, 150.0]);
+    for (cut, warns) in [
+        ("", true),
+        (r#"clip-path="url(#pane)""#, false),
+        (r#"style="clip-path:url(#pane)""#, false),
+        (r#"mask="url(#veil)""#, false),
+        (r#"clip-path="url(#empty)""#, false),
+        (r#"clip-path="url(#whole)""#, true),
+        (r#"clip-path="url(#veil)""#, true),
+        (r#"mask="url(#pane)""#, true),
+    ] {
+        assert_eq!(
+            painted_warning(&clipped_disc(cut), near_edge()),
+            warns,
+            "{cut}"
+        );
+    }
+}
+
+#[test]
+fn painted_bounds_pose_each_clip_with_the_part_it_is_drawn_in() {
+    let drawing = |outer: &str, inner: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -20 40 40">
+            <clipPath id="pane"><rect x="-20" y="-20" width="40" height="40"/></clipPath>
+            <g {outer}><g id="part-arm" {inner}><circle r="60"/></g></g>
+            <circle id="anchor-origin" cx="0" cy="0" r="1"/>
+        </svg>"#
+        )
+    };
+    let moved = |by: f64| {
+        InstanceSpec::new("drawing", "drawing", [200.0, 150.0]).part(
+            "arm",
+            svgoat::state::PartState {
+                translate_x: by,
+                ..Default::default()
+            },
+        )
+    };
+    let clip = r#"clip-path="url(#pane)""#;
+    assert!(painted_warning(&drawing("", ""), moved(150.0)));
+    assert!(!painted_warning(&drawing("", clip), moved(150.0)));
+    assert!(painted_warning(&drawing("", clip), moved(190.0)));
+    assert!(!painted_warning(&drawing(clip, ""), moved(190.0)));
+}
+
 #[test]
 fn painted_bounds_ignore_unrendered_geometry() {
     for shape in [

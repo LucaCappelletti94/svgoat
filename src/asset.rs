@@ -1,10 +1,12 @@
 //! Drawables with named parts, states, anchors and colour slots.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::geom::{Affine, Point, Rect};
+use crate::geom::{Affine, Point, Rect, convex_hull};
 use crate::time::fmt_num;
 use crate::xml::{Element, Node, XmlError};
 
@@ -40,6 +42,8 @@ pub struct PaintedHull {
     pub radius: f64,
     /// Vertex from which stroke-only extents are compensated.
     pub stroke_origin: Option<Point>,
+    /// Regions a `clip-path` or `mask` confines the paint to, each the convex union of its hulls.
+    pub clips: Vec<Arc<[PaintedHull]>>,
 }
 
 /// What an asset offers to scenes and animations.
@@ -887,6 +891,16 @@ struct Paint {
 }
 
 impl Paint {
+    const INITIAL: Self = Self {
+        fill: true,
+        stroke: false,
+        width: 1.0,
+        visible: true,
+        miter: true,
+        square: false,
+        miter_limit: 4.0,
+    };
+
     fn inherited(self, element: &Element) -> Self {
         let property = |name| property(element, name);
         let width = element.get("stroke-width").and_then(stroke_width);
@@ -905,93 +919,237 @@ impl Paint {
 }
 
 fn painted_hulls(root: &Element, view_box: Rect) -> Vec<PaintedHull> {
-    let mut groups = Vec::new();
-    collect_painted(
-        root,
-        Affine::default(),
-        None,
-        Paint {
-            fill: true,
-            stroke: false,
-            width: 1.0,
-            visible: true,
-            miter: true,
-            square: false,
-            miter_limit: 4.0,
-        },
+    let mut references = BTreeMap::new();
+    clip_sources(root, Paint::INITIAL, &mut references);
+    let painter = Painter {
         view_box,
+        references,
+    };
+    let mut groups = Vec::new();
+    painter.collect(
+        root,
+        Around {
+            transform: Affine::default(),
+            part: None,
+            paint: Paint::INITIAL,
+            clips: &[],
+        },
         &mut groups,
     );
-    for group in &mut groups {
-        convex_hull(&mut group.points);
-    }
+    hull_each(&mut groups);
     groups
 }
 
-fn collect_painted(
-    element: &Element,
-    transform: Affine,
-    part: Option<&str>,
+/// Every `clipPath` and `mask` below `element` by id, with the paint its content inherits.
+fn clip_sources<'e>(
+    element: &'e Element,
     paint: Paint,
-    view_box: Rect,
-    groups: &mut Vec<PaintedHull>,
+    found: &mut BTreeMap<&'e str, (&'e Element, Paint)>,
 ) {
+    let paint = paint.inherited(element);
+    if matches!(element.name.as_str(), "clipPath" | "mask")
+        && let Some(id) = element.id()
+    {
+        found.insert(id, (element, paint));
+    }
+    for child in element.elements() {
+        clip_sources(child, paint, found);
+    }
+}
+
+fn hull_each(groups: &mut [PaintedHull]) {
+    for group in groups {
+        convex_hull(&mut group.points);
+    }
+}
+
+/// What an element takes from the groups around it while painted outlines are collected.
+#[derive(Clone, Copy)]
+struct Around<'a> {
+    /// Map from the element's parent units to asset units.
+    transform: Affine,
+    part: Option<&'a str>,
+    paint: Paint,
+    clips: &'a [Arc<[PaintedHull]>],
+}
+
+/// Collects painted outlines of an asset whose `clip-path` and `mask` references it resolves.
+struct Painter<'e> {
+    view_box: Rect,
+    references: BTreeMap<&'e str, (&'e Element, Paint)>,
+}
+
+impl Painter<'_> {
+    fn collect(&self, element: &Element, around: Around<'_>, groups: &mut Vec<PaintedHull>) {
+        if skips_geometry(element) || property(element, "display") == Some("none") {
+            return;
+        }
+        let transform = around.transform.then(&local_transform(element));
+        let part = element
+            .id()
+            .and_then(|name| name.strip_prefix("part-"))
+            .or(around.part);
+        let paint = around.paint.inherited(element);
+        let own: Vec<Arc<[PaintedHull]>> = ["clip-path", "mask"]
+            .into_iter()
+            .filter_map(|name| self.clip(element, name, transform, part))
+            .collect();
+        let clips: Cow<'_, [Arc<[PaintedHull]>]> = if own.is_empty() {
+            Cow::Borrowed(around.clips)
+        } else {
+            Cow::Owned(around.clips.iter().cloned().chain(own).collect())
+        };
+        if paint.visible
+            && (paint.stroke
+                || (paint.fill && element.name != "line")
+                || matches!(element.name.as_str(), "use" | "text"))
+        {
+            let fallback = element.name == "use";
+            let scale = transform_scale(transform);
+            let outline = outline(
+                element,
+                Some(self.view_box),
+                0.025 / scale,
+                paint.stroke && !fallback && (paint.miter || paint.square),
+            );
+            let radius = if paint.stroke && !fallback {
+                paint.width.max(0.0) * scale / 2.0
+            } else {
+                0.0
+            };
+            let mapping = if fallback {
+                Affine::default()
+            } else {
+                transform
+            };
+            add_hull(
+                groups,
+                part,
+                radius,
+                None,
+                &clips,
+                outline.points.into_iter().map(|point| mapping.apply(point)),
+            );
+            if paint.stroke && !fallback {
+                for path in outline.strokes {
+                    for (origin, points) in path.extents(paint) {
+                        add_hull(
+                            groups,
+                            part,
+                            0.0,
+                            Some(transform.apply(origin)),
+                            &clips,
+                            points.into_iter().map(|point| transform.apply(point)),
+                        );
+                    }
+                }
+            }
+        }
+        let around = Around {
+            transform,
+            part,
+            paint,
+            clips: &clips,
+        };
+        for child in element.elements() {
+            self.collect(child, around, groups);
+        }
+    }
+
+    /// Hulls bounding what the `clip-path` or `mask` named by property `name` of `element` lets
+    /// show, absent when it names no element of that kind. `transform` maps the element's units
+    /// to asset units.
+    fn clip(
+        &self,
+        element: &Element,
+        name: &str,
+        transform: Affine,
+        part: Option<&str>,
+    ) -> Option<Arc<[PaintedHull]>> {
+        let id = property(element, name)?
+            .strip_prefix("url(#")?
+            .split_once(')')?
+            .0;
+        let &(source, paint) = self.references.get(id)?;
+        let (kind, units) = if name == "mask" {
+            ("mask", "maskContentUnits")
+        } else {
+            ("clipPath", "clipPathUnits")
+        };
+        if source.name != kind {
+            return None;
+        }
+        let mut transform = transform;
+        if source.get(units) == Some("objectBoundingBox") {
+            let Some(bounds) = local_transform(element)
+                .inverse()
+                .and_then(|inverse| bounds(element, inverse))
+            else {
+                return Some(Arc::from([]));
+            };
+            transform = transform.then(&Affine::from_matrix([
+                bounds.width,
+                0.0,
+                0.0,
+                bounds.height,
+                bounds.x,
+                bounds.y,
+            ]));
+        }
+        let mut groups = Vec::new();
+        if kind == "mask" {
+            let around = Around {
+                transform,
+                part,
+                paint,
+                clips: &[],
+            };
+            for child in source.elements() {
+                self.collect(child, around, &mut groups);
+            }
+        } else {
+            let transform = transform.then(&local_transform(source));
+            let mut points = Vec::new();
+            for child in source.elements() {
+                geometry(child, transform, self.view_box, &mut points);
+            }
+            add_hull(&mut groups, part, 0.0, None, &[], points);
+        }
+        hull_each(&mut groups);
+        Some(groups.into())
+    }
+}
+
+/// Outline points of `element` and the shapes it holds, paint ignored, mapped into asset units by
+/// `transform`, a `use` standing for the whole asset `view_box`.
+fn geometry(element: &Element, transform: Affine, view_box: Rect, points: &mut Vec<Point>) {
     if skips_geometry(element) || property(element, "display") == Some("none") {
         return;
     }
     let transform = transform.then(&local_transform(element));
-    let part = element
-        .id()
-        .and_then(|name| name.strip_prefix("part-"))
-        .or(part);
-    let paint = paint.inherited(element);
-    if paint.visible
-        && (paint.stroke
-            || (paint.fill && element.name != "line")
-            || matches!(element.name.as_str(), "use" | "text"))
-    {
-        let fallback = element.name == "use";
-        let scale = transform_scale(transform);
-        let outline = outline(
-            element,
-            Some(view_box),
-            0.025 / scale,
-            paint.stroke && !fallback && (paint.miter || paint.square),
-        );
-        let radius = if paint.stroke && !fallback {
-            paint.width.max(0.0) * scale / 2.0
-        } else {
-            0.0
-        };
-        let mapping = if fallback {
-            Affine::default()
-        } else {
-            transform
-        };
-        add_hull(
-            groups,
-            part,
-            radius,
-            None,
-            outline.points.into_iter().map(|point| mapping.apply(point)),
-        );
-        if paint.stroke && !fallback {
-            for path in outline.strokes {
-                for (origin, points) in path.extents(paint) {
-                    add_hull(
-                        groups,
-                        part,
-                        0.0,
-                        Some(transform.apply(origin)),
-                        points.into_iter().map(|point| transform.apply(point)),
-                    );
-                }
-            }
-        }
-    }
+    let mapping = if element.name == "use" {
+        Affine::default()
+    } else {
+        transform
+    };
+    let outline = outline(
+        element,
+        Some(view_box),
+        0.025 / transform_scale(transform),
+        false,
+    );
+    points.extend(outline.points.into_iter().map(|point| mapping.apply(point)));
     for child in element.elements() {
-        collect_painted(child, transform, part, paint, view_box, groups);
+        geometry(child, transform, view_box, points);
     }
+}
+
+/// Convex hull in asset units of the geometry of `shape`, an asset's `inside` shape, paint ignored.
+pub(crate) fn shape_hull(shape: &Element, view_box: Rect) -> Vec<Point> {
+    let mut points = Vec::new();
+    geometry(shape, Affine::default(), view_box, &mut points);
+    convex_hull(&mut points);
+    points
 }
 
 fn add_hull(
@@ -999,6 +1157,7 @@ fn add_hull(
     part: Option<&str>,
     radius: f64,
     stroke_origin: Option<Point>,
+    clips: &[Arc<[PaintedHull]>],
     points: impl IntoIterator<Item = Point>,
 ) {
     let mut points = points.into_iter().peekable();
@@ -1011,6 +1170,12 @@ fn add_hull(
             group.part.as_deref() == part
                 && group.radius.to_bits() == radius.to_bits()
                 && group.stroke_origin == stroke_origin
+                && group.clips.len() == clips.len()
+                && group
+                    .clips
+                    .iter()
+                    .zip(clips)
+                    .all(|(held, wanted)| Arc::ptr_eq(held, wanted))
         })
         .unwrap_or_else(|| {
             groups.push(PaintedHull {
@@ -1018,6 +1183,7 @@ fn add_hull(
                 points: Vec::new(),
                 radius,
                 stroke_origin,
+                clips: clips.to_vec(),
             });
             groups.len() - 1
         });
@@ -1362,40 +1528,6 @@ fn sample_cubic(
                 + fraction.powi(3) * end.y,
         ));
     }
-}
-
-fn convex_hull(points: &mut Vec<Point>) {
-    points.sort_unstable_by(|first, second| {
-        first
-            .x
-            .total_cmp(&second.x)
-            .then(first.y.total_cmp(&second.y))
-    });
-    points.dedup();
-    if points.len() <= 2 {
-        return;
-    }
-    let mut hull: Vec<Point> = Vec::with_capacity(points.len() + 1);
-    let mut minimum = 2;
-    for (index, point) in points.iter().chain(points.iter().rev().skip(1)).enumerate() {
-        if index == points.len() {
-            minimum = hull.len() + 1;
-        }
-        while hull.len() >= minimum {
-            let first = hull[hull.len() - 2];
-            let second = hull[hull.len() - 1];
-            if (second.x - first.x) * (point.y - first.y)
-                - (second.y - first.y) * (point.x - first.x)
-                > 0.0
-            {
-                break;
-            }
-            hull.pop();
-        }
-        hull.push(*point);
-    }
-    hull.pop();
-    *points = hull;
 }
 
 #[cfg(test)]
