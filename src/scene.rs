@@ -51,8 +51,28 @@ pub trait Scene: Send + Sync {
     }
     /// Animated SVG whose names start with the options' prefix and this scene's id.
     fn render(&self, options: &RenderCtx) -> Svg {
+        let identifier = self.id();
+        let valid = valid_id(identifier);
+        let identifier_length = if valid {
+            identifier.len()
+        } else {
+            1 + identifier.len() * 2
+        };
+        let mut prefix = String::with_capacity(options.prefix.len() + identifier_length + 2);
+        prefix.push_str(&options.prefix);
+        if valid {
+            prefix.push_str(identifier);
+        } else {
+            prefix.push('_');
+            for byte in identifier.bytes() {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                prefix.push(char::from(HEX[usize::from(byte >> 4)]));
+                prefix.push(char::from(HEX[usize::from(byte & 15)]));
+            }
+        }
+        prefix.push_str("--");
         let options = RenderCtx {
-            prefix: format!("{}{}--", options.prefix, self.id()),
+            prefix,
             ..options.clone()
         };
         compile::animated(self.timeline(), &options)

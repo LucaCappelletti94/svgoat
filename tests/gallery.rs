@@ -275,6 +275,66 @@ fn scene(name: &str) -> ReportScene {
     }
 }
 
+fn animated_scene(name: &str) -> ReportScene {
+    let mut scene = scene(name);
+    scene.timeline.tracks.insert(
+        "subject".into(),
+        svgoat::timeline::Track {
+            pivot: svgoat::Point::new(0.0, 0.0),
+            channels: vec![svgoat::timeline::Channel::new(
+                svgoat::timeline::Prop::TranslateX,
+                vec![
+                    svgoat::timeline::Key::new(0.0, 0.0),
+                    svgoat::timeline::Key::new(2.0, 10.0),
+                ],
+            )],
+        },
+    );
+    scene
+}
+
+#[test]
+fn custom_scene_invalid_id_has_matching_css_identifiers() {
+    let rendered = animated_scene("intro.v2")
+        .render(&svgoat::RenderCtx::default())
+        .to_string();
+    let prefix = "svgoat-_696e74726f2e7632--";
+    let class = format!("{prefix}a0");
+    let keyframes = format!("{prefix}k0t");
+    for identifier in [&class, &keyframes] {
+        assert!(identifier.starts_with('s'));
+        assert!(identifier.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+        }));
+    }
+    assert!(rendered.contains(&format!("class=\"{prefix}a {class}\"")));
+    assert!(rendered.contains(&format!(".{class}{{animation-name:{keyframes}")));
+    assert!(rendered.contains(&format!("@keyframes {keyframes}")));
+}
+
+#[test]
+fn custom_scene_invalid_ids_have_distinct_prefixes() {
+    let dotted = animated_scene("intro.v2")
+        .render(&svgoat::RenderCtx::default())
+        .to_string();
+    let slashed = animated_scene("intro/v2")
+        .render(&svgoat::RenderCtx::default())
+        .to_string();
+    assert!(dotted.contains("class=\"svgoat-_696e74726f2e7632--a svgoat-_696e74726f2e7632--a0\""));
+    assert!(slashed.contains("class=\"svgoat-_696e74726f2f7632--a svgoat-_696e74726f2f7632--a0\""));
+    assert_ne!(dotted, slashed);
+}
+
+#[test]
+fn custom_scene_valid_id_keeps_render_prefix() {
+    let rendered = animated_scene("intro-v2")
+        .render(&svgoat::RenderCtx::default())
+        .to_string();
+    assert!(rendered.contains("class=\"svgoat-intro-v2--a svgoat-intro-v2--a0\""));
+    assert!(rendered.contains(".svgoat-intro-v2--a0{animation-name:svgoat-intro-v2--k0t"));
+    assert!(rendered.contains("@keyframes svgoat-intro-v2--k0t"));
+}
+
 #[test]
 fn scene_cards_report_both_boundaries_overlays_and_escaped_diagnostics() {
     let scene = scene("mix<&\"'>");

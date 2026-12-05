@@ -91,12 +91,12 @@ pub enum Paint {
     Value(Resolved),
 }
 
-/// A resolved paint: the colour itself, and the CSS value that follows the page's role variables.
+/// The theme's colour for a paint, with the CSS value that follows the page's role variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     /// The theme's colour, or a pattern reference.
     pub literal: String,
-    /// `var(--svgoat-ROLE, #HEX)`, or a `color-mix` of two for a tint; `None` for a pattern.
+    /// `var(--svgoat-ROLE, #HEX)`, a `color-mix` of two for a tint, or `None` for a pattern.
     pub themed: Option<String>,
 }
 
