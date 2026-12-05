@@ -187,6 +187,7 @@ const PROPERTIES: &[&str] = &[
     "marker-end",
     "display",
     "visibility",
+    "overflow",
     "paint-order",
     "vector-effect",
     "shape-rendering",
@@ -196,6 +197,9 @@ const PROPERTIES: &[&str] = &[
     "font-size",
     "font-weight",
     "font-style",
+    "font-variant",
+    "font-stretch",
+    "line-height",
     "text-anchor",
     "dominant-baseline",
     "letter-spacing",
@@ -240,8 +244,27 @@ pub(crate) fn check(root: &mut Element) -> Result<(), AssetError> {
     }
 }
 
-/// Removes inert elements anywhere below `element`.
+/// Removes inert elements and editor declarations throughout the asset.
 fn drop_inert(element: &mut Element) {
+    for (name, value) in &mut element.attrs {
+        if name == "style"
+            && value
+                .split(';')
+                .any(|declaration| declaration.trim_start().starts_with("-inkscape-"))
+        {
+            let mut retained = String::with_capacity(value.len());
+            for declaration in value
+                .split(';')
+                .filter(|declaration| !declaration.trim_start().starts_with("-inkscape-"))
+            {
+                if !retained.is_empty() {
+                    retained.push(';');
+                }
+                retained.push_str(declaration);
+            }
+            *value = retained;
+        }
+    }
     element.children.retain(|child| match child {
         Node::Element(child) => !INERT.contains(&child.name.as_str()),
         Node::Text(_) => true,
@@ -359,23 +382,65 @@ fn reference(name: &str, value: &str) -> OffenceKind {
     }
 }
 
-/// Whether every `url(` in `value`, in any letter case, is exactly `url(#id)` naming an element of the asset, with no CSS escape that could hide one.
+/// Whether functions in `value` are allowed and URL targets belong to the asset.
 fn value_stays_inside(value: &str, ids: &BTreeSet<String>) -> bool {
-    if value.contains('\\') {
+    if value.contains('\\') || value.contains("/*") {
         return false;
     }
-    let lowered = value.to_ascii_lowercase();
-    lowered.match_indices("url(").all(|(start, _)| {
-        value[start..]
-            .strip_prefix("url(#")
-            .and_then(|rest| rest.split_once(')'))
-            .is_some_and(|(target, _)| ids.contains(target))
-    })
+    let mut characters = value.char_indices().peekable();
+    while let Some((start, character)) = characters.next() {
+        if matches!(character, '\'' | '"') {
+            for (_, quoted) in characters.by_ref() {
+                if matches!(quoted, '\n' | '\r' | '\u{c}') {
+                    return false;
+                }
+                if quoted == character {
+                    break;
+                }
+            }
+        } else if character.is_alphanumeric() || matches!(character, '-' | '_') {
+            let mut end = start + character.len_utf8();
+            while let Some(&(position, next)) = characters.peek() {
+                if !next.is_alphanumeric() && !matches!(next, '-' | '_') {
+                    break;
+                }
+                end = position + next.len_utf8();
+                characters.next();
+            }
+            if characters.peek().is_some_and(|&(_, next)| next == '(') {
+                let function = &value[start..end];
+                if function.eq_ignore_ascii_case("url") {
+                    if !value[end..]
+                        .strip_prefix("(#")
+                        .and_then(|rest| rest.split_once(')'))
+                        .is_some_and(|(target, _)| ids.contains(target))
+                    {
+                        return false;
+                    }
+                } else if ![
+                    "rgb",
+                    "rgba",
+                    "hsl",
+                    "hsla",
+                    "matrix",
+                    "translate",
+                    "scale",
+                    "rotate",
+                    "skewx",
+                    "skewy",
+                ]
+                .iter()
+                .any(|allowed| function.eq_ignore_ascii_case(allowed))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
-/// [`value_stays_inside`], also refusing at-rules and `expression(`.
+/// [`value_stays_inside`], also refusing at-rules.
 fn style_value_stays_inside(value: &str, ids: &BTreeSet<String>) -> bool {
-    !value.contains('@')
-        && !value.to_ascii_lowercase().contains("expression(")
-        && value_stays_inside(value, ids)
+    !value.contains('@') && value_stays_inside(value, ids)
 }

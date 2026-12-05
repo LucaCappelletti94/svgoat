@@ -163,6 +163,74 @@ fn style_declarations_are_limited_to_presentation_properties() {
 }
 
 #[test]
+fn unapproved_css_functions_are_refused_in_attributes_and_styles() {
+    for value in [
+        "image-set('https://example.com/beacon.png' 1x)",
+        "-webkit-image-set('https://example.com/beacon.png' 1x)",
+        "-moz-element(#dot)",
+        "IMAGE-SET('https://example.com/beacon.png' 1x)",
+        "rgb(image-set('https://example.com/beacon.png' 1x))",
+        "/*'*/image-set('https://example.com/beacon.png' 1x)",
+    ] {
+        assert_eq!(
+            offences(&asset(&format!(
+                r#"<rect width="1" height="1" mask="{value}"/>"#
+            ))),
+            [offence(
+                "svg/rect",
+                OffenceKind::Reference {
+                    attribute: "mask".to_owned(),
+                    value: value.to_owned(),
+                }
+            )],
+        );
+        assert_eq!(
+            offences(&asset(&format!(
+                r#"<rect width="1" height="1" style="mask:{value}"/>"#
+            ))),
+            [offence(
+                "svg/rect",
+                OffenceKind::Style {
+                    property: "mask".to_owned(),
+                    value: value.to_owned(),
+                }
+            )],
+        );
+    }
+}
+
+#[test]
+fn inkscape_text_and_marker_properties_load() {
+    let text = asset(
+        r#"<text style="font-size:10.5833px;line-height:1.25;font-family:sans-serif;font-variant:normal;font-stretch:normal">x</text><marker id="tip" style="overflow:visible"><path d="M0 0 L4 2 L0 4z"/></marker>"#,
+    );
+    let rendered = SvgAsset::parse(&text).unwrap().render().to_string();
+    assert!(rendered.contains("line-height:1.25"), "{rendered}");
+    assert!(rendered.contains("overflow:visible"), "{rendered}");
+}
+
+#[test]
+fn inkscape_style_declarations_are_dropped() {
+    let text = asset(
+        r#"<text style="font-size:10px;-inkscape-font-specification:'Sans';fill:red">x</text>"#,
+    );
+    let rendered = SvgAsset::parse(&text).unwrap().render().to_string();
+    assert!(!rendered.contains("-inkscape-"), "{rendered}");
+    assert!(rendered.contains("font-size:10px;fill:red"), "{rendered}");
+}
+
+#[test]
+fn local_urls_colors_transforms_and_quoted_font_names_load() {
+    let text = asset(
+        r#"<g transform="translate(2 3) rotate(10) scale(2) skewX(5) skewY(4) matrix(1 0 0 1 0 0)"><rect width="1" height="1" fill="RGB(10 20 30)" stroke="rgba(10,20,30,0.5)" style="fill:hsl(10 20% 30%);stroke:hsla(10,20%,30%,0.5);filter:URL(#shade)"/><text font-family="'Sans (Regular)'">x</text></g>"#,
+    );
+    let rendered = SvgAsset::parse(&text).unwrap().render().to_string();
+    assert!(rendered.contains("RGB(10 20 30)"), "{rendered}");
+    assert!(rendered.contains("URL(#shade)"), "{rendered}");
+    assert!(rendered.contains("Sans (Regular)"), "{rendered}");
+}
+
+#[test]
 fn every_offence_is_listed_in_document_order_with_sibling_positions() {
     let text = asset(
         r#"<g><rect width="1" height="1"/><rect width="1" height="1" onclick="x()"/></g><g><script>alert(1)</script><use href="https://example.com/a.svg#b"/></g>"#,
