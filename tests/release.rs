@@ -680,3 +680,50 @@ fn release_body_reports_cut_errors_without_poisoning_other_assets() {
     ));
     release_body(&registry, "healthy").unwrap();
 }
+
+const ARM: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <g id="part-arm">
+    <path d="M0 20H20" stroke="role:ink"/>
+    <g id="part-hand">
+      <text x="20" y="20">grip</text>
+      <g id="part-finger"><path d="M30 20h6" stroke="role:ink"/></g>
+    </g>
+  </g>
+  <circle id="anchor-pivot-arm" cx="0" cy="20" r="1"/>
+  <circle id="anchor-pivot-hand" cx="20" cy="20" r="1"/>
+  <circle id="anchor-pivot-finger" cx="30" cy="20" r="1"/>
+  <circle id="anchor-axis-finger" cx="30" cy="30" r="1"/>
+</svg>"#;
+
+/// An asset that declares the parts of `info` but draws nothing.
+struct Undrawn(svgoat::AssetInfo);
+
+impl svgoat::Asset for Undrawn {
+    fn info(&self) -> &svgoat::AssetInfo {
+        &self.0
+    }
+
+    fn render(&self) -> svgoat::xml::Element {
+        svgoat::xml::Element::new("g")
+    }
+}
+
+#[test]
+fn a_cut_part_keeps_its_nested_parts_text_and_axes() {
+    let mut registry = Registry::empty();
+    registry.register_asset("arm", SvgAsset::parse(ARM).unwrap());
+    let arm = registry.asset("arm/arm").unwrap();
+    let finger = arm.info().part("finger").unwrap();
+    assert_eq!(finger.within.as_deref(), Some("hand"));
+    assert!((finger.axis - 90.0).abs() < 1e-9, "{}", finger.axis);
+    assert!(arm.render().to_string().contains("grip"));
+    assert!(registry.asset("hand/arm").is_none());
+}
+
+#[test]
+fn a_cut_of_an_absent_or_undrawn_part_is_none() {
+    let asset = SvgAsset::parse(ARM).unwrap();
+    assert!(svgoat::asset::cut(&asset, "leg").unwrap().is_none());
+    let undrawn = Undrawn(svgoat::Asset::info(&asset).clone());
+    assert!(svgoat::asset::cut(&undrawn, "arm").unwrap().is_none());
+}
