@@ -329,7 +329,8 @@ fn contained(svg: &str) {
     }
 }
 
-/// Panics unless every `url(`, in any letter case, is `url(#id)` naming an element of the document.
+/// Panics unless every `url(`, in any letter case, is a lowercase `url(#id)` naming an element of
+/// the document.
 fn urls_resolve(value: &str, ids: &HashSet<&str>, svg: &str) {
     for (start, _) in value.to_ascii_lowercase().match_indices("url(") {
         let target = value[start..]

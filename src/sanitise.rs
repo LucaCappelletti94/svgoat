@@ -383,7 +383,8 @@ fn reference(name: &str, value: &str) -> OffenceKind {
 }
 
 /// Whether functions in `value` are allowed, no `expression(` appears even quoted, and every
-/// `url(`, quoted or not, names an element of the asset.
+/// `url(`, quoted or not and in any letter case, is a lowercase `url(#id)` naming an element of
+/// the asset.
 fn value_stays_inside(value: &str, ids: &BTreeSet<String>) -> bool {
     if value.contains('\\') || value.contains("/*") {
         return false;
@@ -393,8 +394,8 @@ fn value_stays_inside(value: &str, ids: &BTreeSet<String>) -> bool {
         return false;
     }
     let local = |start: usize| {
-        value[start + "url".len()..]
-            .strip_prefix("(#")
+        value[start..]
+            .strip_prefix("url(#")
             .and_then(|rest| rest.split_once(')'))
             .is_some_and(|(target, _)| ids.contains(target))
     };
