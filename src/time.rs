@@ -44,9 +44,61 @@ pub enum Easing {
     CubicBezier(f32, f32, f32, f32),
     /// CSS `steps(n, end)`.
     Steps(u32),
+    /// Overshooting curve, CSS `cubic-bezier` with control points outside `0..=1`.
+    Back(Ease),
+    /// Damped spring that passes its target and settles back, sampled into keyframes.
+    Spring(Spring),
     /// A curve with no CSS equivalent.
     #[serde(skip)]
     Custom(Arc<dyn EasingFn>),
+}
+
+/// An underdamped spring of unit mass, written `[stiffness, damping]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "(f64, f64)", into = "(f64, f64)")]
+pub struct Spring {
+    stiffness: f64,
+    damping: f64,
+}
+
+impl Spring {
+    /// A spring that overshoots, `None` for a non-positive stiffness or a damping that stops it
+    /// from passing its target.
+    #[must_use]
+    pub fn new(stiffness: f64, damping: f64) -> Option<Self> {
+        let ratio = damping / (2.0 * stiffness.sqrt());
+        (stiffness > 0.0 && stiffness.is_finite() && ratio > 0.0 && ratio < 1.0)
+            .then_some(Self { stiffness, damping })
+    }
+
+    /// Displacement towards the target, stretched so the swing has decayed to a thousandth at
+    /// `progress` 1, where it lands exactly.
+    fn progress(self, progress: f64) -> f64 {
+        if progress >= 1.0 {
+            return 1.0;
+        }
+        let natural = self.stiffness.sqrt();
+        let decay = self.damping / 2.0;
+        let damped = (natural * natural - decay * decay).sqrt();
+        let time = progress * 1000_f64.ln() / decay;
+        1.0 - (-decay * time).exp()
+            * ((damped * time).cos() + decay / damped * (damped * time).sin())
+    }
+}
+
+impl TryFrom<(f64, f64)> for Spring {
+    type Error = String;
+
+    fn try_from((stiffness, damping): (f64, f64)) -> Result<Self, Self::Error> {
+        Self::new(stiffness, damping)
+            .ok_or_else(|| format!("spring({stiffness}, {damping}) does not overshoot its target"))
+    }
+}
+
+impl From<Spring> for (f64, f64) {
+    fn from(spring: Spring) -> Self {
+        (spring.stiffness, spring.damping)
+    }
 }
 
 impl fmt::Debug for Easing {
@@ -59,6 +111,8 @@ impl fmt::Debug for Easing {
                 write!(formatter, "CubicBezier({x1}, {y1}, {x2}, {y2})")
             }
             Self::Steps(count) => write!(formatter, "Steps({count})"),
+            Self::Back(ease) => write!(formatter, "Back({ease:?})"),
+            Self::Spring(spring) => write!(formatter, "{spring:?}"),
             Self::Custom(_) => formatter.write_str("Custom(..)"),
         }
     }
@@ -68,11 +122,14 @@ impl PartialEq for Easing {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Linear, Self::Linear) => true,
-            (Self::Quadratic(a), Self::Quadratic(b)) | (Self::Cubic(a), Self::Cubic(b)) => a == b,
+            (Self::Quadratic(a), Self::Quadratic(b))
+            | (Self::Cubic(a), Self::Cubic(b))
+            | (Self::Back(a), Self::Back(b)) => a == b,
             (Self::CubicBezier(x1, y1, x2, y2), Self::CubicBezier(u1, v1, u2, v2)) => {
                 (x1, y1, x2, y2) == (u1, v1, u2, v2)
             }
             (Self::Steps(a), Self::Steps(b)) => a == b,
+            (Self::Spring(a), Self::Spring(b)) => a == b,
             (Self::Custom(a), Self::Custom(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
@@ -83,7 +140,8 @@ impl Easing {
     /// Default curve for moves.
     pub const SMOOTH: Self = Self::Quadratic(Ease::InOut);
 
-    /// Control points of the Bézier this curve is emitted as, `None` for steps and custom curves.
+    /// Control points of the Bézier this curve is emitted as, `None` for steps, springs and custom
+    /// curves.
     fn bezier(&self) -> Option<[f64; 4]> {
         Some(match self {
             Self::Linear => [0.0, 0.0, 1.0, 1.0],
@@ -99,7 +157,10 @@ impl Easing {
                 f64::from(*x2),
                 f64::from(*y2),
             ],
-            Self::Steps(_) | Self::Custom(_) => return None,
+            Self::Back(Ease::In) => [0.6, -0.28, 0.735, 0.045],
+            Self::Back(Ease::Out) => [0.175, 0.885, 0.32, 1.275],
+            Self::Back(Ease::InOut) => [0.68, -0.55, 0.265, 1.55],
+            Self::Steps(_) | Self::Spring(_) | Self::Custom(_) => return None,
         })
     }
 
@@ -117,6 +178,7 @@ impl Easing {
                     (progress * count).floor() / count
                 }
             }
+            Self::Spring(spring) => spring.progress(progress),
             Self::Custom(curve) => curve.ease(progress),
             other => {
                 let [x1, y1, x2, y2] = other.bezier().unwrap_or([0.0, 0.0, 1.0, 1.0]);

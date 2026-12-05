@@ -17,7 +17,9 @@ pub fn register(registry: &mut Registry) {
         .register_animation("slosh", Slosh)
         .register_animation("fade", Fade)
         .register_animation("cross-fade", CrossFade)
-        .register_animation("set-state", SetState);
+        .register_animation("set-state", SetState)
+        .register_animation("tween", Tween)
+        .register_animation("draw-on", DrawOn);
 }
 
 /// Name of the liquid part `move` sloshes and `slosh` targets by default.
@@ -306,6 +308,126 @@ impl Animation for SetState {
         for index in 0..context.targets().len() {
             context.set_state(index, start, state, length)?;
         }
+        Ok(())
+    }
+}
+
+/// Requirement of one subject, holding the part named by the `part` parameter when there is one.
+fn subject_with_part(params: &Params) -> Requirements {
+    let subject = TargetReq::new("subject");
+    Requirements::exactly(vec![match params.get("part") {
+        Some(ParamValue::Text(part)) if !part.is_empty() => subject.part(part.clone()),
+        _ => subject,
+    }])
+}
+
+/// Turns, scales and moves an instance or one of its parts, relative to its pose before the step.
+pub struct Tween;
+
+impl Animation for Tween {
+    fn requirements(&self, params: &Params) -> Requirements {
+        subject_with_part(params)
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "part",
+                ParamKind::Text,
+                Some("".into()),
+                "Part to move about its `anchor-pivot-NAME`, the whole instance when empty.",
+            ),
+            ParamSpec::new(
+                "rotate",
+                ParamKind::Number,
+                Some(ParamValue::Number(0.0)),
+                "Turn in degrees.",
+            ),
+            ParamSpec::new(
+                "scale",
+                ParamKind::Point,
+                Some(ParamValue::Pair([1.0, 1.0])),
+                "Scale factors along and across a part's `anchor-axis-NAME`, with negative factors flipping.",
+            ),
+            ParamSpec::new(
+                "translate",
+                ParamKind::Point,
+                Some(ParamValue::Pair([0.0, 0.0])),
+                "Offset.",
+            ),
+            ParamSpec::new(
+                "easing",
+                ParamKind::Easing,
+                Some("quad-in-out".into()),
+                "Progress curve.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let easing = context.easing("easing", Easing::SMOOTH)?;
+        let path = match context.text("part", "") {
+            "" => TargetPath::Root(0),
+            part => TargetPath::Part(0, part.to_owned()),
+        };
+        let rotate = context.number("rotate", 0.0);
+        let scale = context.point("scale").unwrap_or(Point::new(1.0, 1.0));
+        let translate = context.point("translate").unwrap_or_default();
+        let (start, end) = (context.start(), context.end());
+        for (prop, value) in [
+            (Prop::Rotate, rotate),
+            (Prop::ScaleX, scale.x),
+            (Prop::ScaleY, scale.y),
+            (Prop::TranslateX, translate.x),
+            (Prop::TranslateY, translate.y),
+        ] {
+            if (value - prop.neutral()).abs() > f64::EPSILON {
+                context.animate(
+                    path.clone(),
+                    prop,
+                    vec![
+                        Key::new(start, prop.neutral()).eased(easing.clone()),
+                        Key::new(end, value),
+                    ],
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Draws a part's strokes from their start, hidden before the step.
+pub struct DrawOn;
+
+impl Animation for DrawOn {
+    fn requirements(&self, params: &Params) -> Requirements {
+        subject_with_part(params)
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new("part", ParamKind::Text, None, "Part whose strokes appear."),
+            ParamSpec::new(
+                "easing",
+                ParamKind::Easing,
+                Some("linear".into()),
+                "Drawing pace.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let part = match context.text("part", "") {
+            "" => return Err(AnimError("needs `part`".to_owned())),
+            part => part.to_owned(),
+        };
+        let easing = context.easing("easing", Easing::Linear)?;
+        let (start, end) = (context.start(), context.end());
+        context.animate(
+            TargetPath::Part(0, part),
+            Prop::Draw,
+            vec![Key::new(start, 0.0).eased(easing), Key::new(end, 1.0)],
+        );
         Ok(())
     }
 }

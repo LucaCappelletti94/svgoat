@@ -18,14 +18,16 @@ pub enum Prop {
     TranslateY,
     /// Rotation in degrees about the track pivot.
     Rotate,
-    /// Horizontal scale about the track pivot.
+    /// Horizontal scale about the track pivot, along the track axis.
     ScaleX,
-    /// Vertical scale about the track pivot.
+    /// Vertical scale about the track pivot, across the track axis.
     ScaleY,
     /// Horizontal skew in degrees about the track pivot.
     SkewX,
     /// Opacity factor.
     Opacity,
+    /// Drawn fraction of every stroke, from its start, from 0 to 1.
+    Draw,
 }
 
 impl Prop {
@@ -33,20 +35,14 @@ impl Prop {
     #[must_use]
     pub fn neutral(self) -> f64 {
         match self {
-            Self::ScaleX | Self::ScaleY | Self::Opacity => 1.0,
+            Self::ScaleX | Self::ScaleY | Self::Opacity | Self::Draw => 1.0,
             _ => 0.0,
         }
     }
 
-    /// Whether this property is part of the CSS `transform`.
-    #[must_use]
-    pub fn is_transform(self) -> bool {
-        self != Self::Opacity
-    }
-
     fn combine(self, accumulated: f64, value: f64) -> f64 {
         match self {
-            Self::ScaleX | Self::ScaleY | Self::Opacity => accumulated * value,
+            Self::ScaleX | Self::ScaleY | Self::Opacity | Self::Draw => accumulated * value,
             _ => accumulated + value,
         }
     }
@@ -187,6 +183,8 @@ pub struct Pose {
     pub skew_x: f64,
     /// Opacity factor.
     pub opacity: f64,
+    /// Drawn fraction of every stroke.
+    pub draw: f64,
 }
 
 impl Default for Pose {
@@ -199,6 +197,7 @@ impl Default for Pose {
             scale_y: 1.0,
             skew_x: 0.0,
             opacity: 1.0,
+            draw: 1.0,
         }
     }
 }
@@ -213,6 +212,7 @@ impl Pose {
             Prop::ScaleY => &mut self.scale_y,
             Prop::SkewX => &mut self.skew_x,
             Prop::Opacity => &mut self.opacity,
+            Prop::Draw => &mut self.draw,
         }
     }
 
@@ -248,6 +248,8 @@ impl Pose {
 pub struct Track {
     /// Centre for rotation, scale and skew.
     pub pivot: Point,
+    /// Angle in degrees of the axis `ScaleX` stretches along, in the element's rotated frame.
+    pub axis: f64,
     /// Driving channels.
     pub channels: Vec<Channel>,
 }
@@ -258,6 +260,7 @@ impl Track {
     pub fn new(pivot: Point) -> Self {
         Self {
             pivot,
+            axis: 0.0,
             channels: Vec::new(),
         }
     }

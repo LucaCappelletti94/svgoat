@@ -523,6 +523,7 @@ fn timing_names_preserve_browser_curves_and_step_boundaries() {
 fn timeline() -> Timeline {
     let track = Track {
         pivot: Point::new(2.0, 3.0),
+        axis: 0.0,
         channels: vec![
             Channel::new(
                 Prop::TranslateX,
@@ -959,6 +960,7 @@ fn patterned_fills_include_only_referenced_definitions() {
 fn empty_channels_preserve_neutral_composition() {
     let track = Track {
         pivot: Point::default(),
+        axis: 0.0,
         channels: vec![
             Channel::constant(Prop::TranslateX, 7.0),
             Channel::new(Prop::TranslateX, vec![]),
