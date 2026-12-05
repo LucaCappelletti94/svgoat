@@ -200,6 +200,24 @@ fn unapproved_css_functions_are_refused_in_attributes_and_styles() {
 }
 
 #[test]
+fn quoted_external_urls_are_refused() {
+    for value in ["'url(YY#p)'", "'x' 'URL(https://example.com/a.png)'"] {
+        assert_eq!(
+            offences(&asset(&format!(
+                r#"<rect width="1" height="1" style="font-family:{value}"/>"#
+            ))),
+            [offence(
+                "svg/rect",
+                OffenceKind::Style {
+                    property: "font-family".to_owned(),
+                    value: value.to_owned(),
+                }
+            )],
+        );
+    }
+}
+
+#[test]
 fn inkscape_text_and_marker_properties_load() {
     let text = asset(
         r#"<text style="font-size:10.5833px;line-height:1.25;font-family:sans-serif;font-variant:normal;font-stretch:normal">x</text><marker id="tip" style="overflow:visible"><path d="M0 0 L4 2 L0 4z"/></marker>"#,

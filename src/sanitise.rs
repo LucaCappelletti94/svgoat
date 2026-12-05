@@ -382,9 +382,23 @@ fn reference(name: &str, value: &str) -> OffenceKind {
     }
 }
 
-/// Whether functions in `value` are allowed and URL targets belong to the asset.
+/// Whether functions in `value` are allowed and every `url(`, quoted or not, names an element of
+/// the asset.
 fn value_stays_inside(value: &str, ids: &BTreeSet<String>) -> bool {
     if value.contains('\\') || value.contains("/*") {
+        return false;
+    }
+    let local = |start: usize| {
+        value[start + "url".len()..]
+            .strip_prefix("(#")
+            .and_then(|rest| rest.split_once(')'))
+            .is_some_and(|(target, _)| ids.contains(target))
+    };
+    if !value
+        .to_ascii_lowercase()
+        .match_indices("url(")
+        .all(|(start, _)| local(start))
+    {
         return false;
     }
     let mut characters = value.char_indices().peekable();
@@ -409,15 +423,8 @@ fn value_stays_inside(value: &str, ids: &BTreeSet<String>) -> bool {
             }
             if characters.peek().is_some_and(|&(_, next)| next == '(') {
                 let function = &value[start..end];
-                if function.eq_ignore_ascii_case("url") {
-                    if !value[end..]
-                        .strip_prefix("(#")
-                        .and_then(|rest| rest.split_once(')'))
-                        .is_some_and(|(target, _)| ids.contains(target))
-                    {
-                        return false;
-                    }
-                } else if ![
+                if ![
+                    "url",
                     "rgb",
                     "rgba",
                     "hsl",
