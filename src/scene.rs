@@ -1,5 +1,6 @@
 //! The [`Scene`] trait and the standard compositor behind [`SceneBuilder`].
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -7,18 +8,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::animation::{
     Animation, AnimationContext, Overlay, OverlaySource, Placement, Showing, StateChange,
-    StepOutput, Target, TargetPath,
+    StepOutput, Target, TargetPath, parse_easing,
 };
 use crate::asset::{Asset, AssetInfo, paint_attributes};
+use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite;
 use crate::diagnostic::{
-    BuildError, Built, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError, Severity,
+    BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError,
+    Severity,
 };
 use crate::geom::{Affine, Point, Rect, ViewBox};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
-use crate::state::{InstanceState, OverlayState, PartState, SceneState};
+use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
 use crate::theme::{INK, Paint, PaintError, Theme};
 use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
@@ -38,6 +41,14 @@ pub trait Scene: Send + Sync {
     fn exit_state(&self) -> &SceneState;
     /// The composed content, for sequencing and frame rendering.
     fn timeline(&self) -> &Timeline;
+    /// Camera track identifier in [`Scene::timeline`] at entry.
+    fn entry_camera_track(&self) -> Cow<'_, str> {
+        Cow::Borrowed(CAMERA_ID)
+    }
+    /// Camera track identifier in [`Scene::timeline`] at exit.
+    fn exit_camera_track(&self) -> Cow<'_, str> {
+        self.entry_camera_track()
+    }
     /// Step id and description, placeholders already filled in.
     fn caption(&self) -> Option<&Caption> {
         None
@@ -393,6 +404,9 @@ pub struct SceneSpec {
     /// defining the marks it names.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub marks: BTreeMap<String, [f64; 2]>,
+    /// Entry framing, else that of the continued scene's last frame, else the whole view box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CameraSpec>,
     /// Placeholder displays.
     #[serde(default)]
     pub placeholders: Vec<PlaceholderSpec>,
@@ -438,6 +452,7 @@ impl<'a> SceneBuilder<'a> {
                 instances: Vec::new(),
                 steps: Vec::new(),
                 marks: BTreeMap::new(),
+                camera: None,
                 placeholders: Vec::new(),
                 element_limit: None,
                 seam: None,
@@ -531,6 +546,17 @@ impl<'a> SceneBuilder<'a> {
         self
     }
 
+    /// Opens on `target`'s `anchor-focus`, or else its box centre, at `zoom`, 1 showing the whole
+    /// view box.
+    #[must_use]
+    pub fn camera(mut self, target: impl Into<String>, zoom: f64) -> Self {
+        self.spec.camera = Some(CameraSpec {
+            target: target.into(),
+            zoom,
+        });
+        self
+    }
+
     /// Adds a placeholder display.
     #[must_use]
     pub fn placeholder(mut self, placeholder: PlaceholderSpec) -> Self {
@@ -561,7 +587,11 @@ impl<'a> SceneBuilder<'a> {
     /// it does not end with.
     pub fn build(self) -> Result<Built<StandardScene>, BuildError> {
         let spec = self.resolved()?;
-        Compositor::new(&spec, self.registry, self.theme, self.values)?.run(spec.clone())
+        let inherited = self
+            .previous
+            .filter(|_| spec.continues.is_some())
+            .and_then(|previous| previous.exit.camera);
+        Compositor::new(&spec, self.registry, self.theme, self.values)?.run(spec.clone(), inherited)
     }
 
     /// The spec with the instances of the continued scene filled in.
@@ -856,6 +886,12 @@ struct Compositor<'a> {
     released: Vec<(usize, String, f64)>,
     /// `place-into` transfers, the container of each standing still throughout.
     transfers: Vec<Transfer>,
+    /// Framings over the scene.
+    shots: Shots,
+    /// `camera` steps, played once every other step has moved its targets.
+    camera_steps: Vec<(usize, usize, StepSpec)>,
+    /// End of the last `camera` step played.
+    camera_end: f64,
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -879,6 +915,9 @@ const RELEASE: &str = "release";
 
 /// Step that moves a free instance into a container.
 const PLACE_INTO: &str = "place-into";
+
+/// Step that moves the camera.
+const CAMERA: &str = "camera";
 
 /// Default height, in scene units, the lowest point of a placed item clears the mouth by.
 const CLEARANCE: f64 = 8.0;
@@ -981,6 +1020,25 @@ fn place_params(params: &Params) -> Result<(f64, Point), PlaceError> {
 /// Opacity switching from 1 to 0 at `time`, or from 0 to 1 when `appears`.
 fn swap_channel(time: f64, appears: bool) -> Channel {
     toggle_channel(!appears, &[time])
+}
+
+/// Divides every `stroke-width` of `drawing` by `scale`, giving the root the divided default, so
+/// its strokes keep their width in scene units.
+fn divide_strokes(drawing: &mut Element, scale: f64) {
+    if drawing.get("stroke-width").is_none() {
+        drawing.set("stroke-width", "1");
+    }
+    if (scale - 1.0).abs() < 1e-12 {
+        return;
+    }
+    drawing.walk_mut(&mut |element| {
+        if let Some(width) = element
+            .get("stroke-width")
+            .and_then(|width| width.parse::<f64>().ok())
+        {
+            element.set("stroke-width", fmt_num(width / scale));
+        }
+    });
 }
 
 /// Opacity 1 while shown and 0 while hidden, shown from the start when `shown`, switching in one
@@ -1280,6 +1338,27 @@ fn state_channel(state: &str, initial: &str, changes: &[&StateChange]) -> Channe
 }
 
 impl<'a> Compositor<'a> {
+    /// Mount of `instance` on the instance it is attached to or contained in, if any.
+    fn parent_mount(
+        spec: &SceneSpec,
+        registry: &Registry,
+        scene: &str,
+        instance: &InstanceSpec,
+    ) -> Result<Option<Mount>, BuildError> {
+        let (to, anchor, contained) = match (&instance.attach, &instance.inside) {
+            (Some(_), Some(_)) => {
+                return Err(BuildError::TwoParents {
+                    scene: scene.to_owned(),
+                    instance: instance.id.clone(),
+                });
+            }
+            (Some(attach), None) => (attach.to.as_str(), attach.anchor.as_str(), false),
+            (None, Some(container)) => (container.as_str(), "inside", true),
+            (None, None) => return Ok(None),
+        };
+        Self::mount(spec, registry, to, anchor, contained).map(Some)
+    }
+
     fn new(
         spec: &'a SceneSpec,
         registry: &'a Registry,
@@ -1323,28 +1402,13 @@ impl<'a> Compositor<'a> {
                 scale: instance.scale,
                 origin: asset.info().origin,
             };
-            let parent = match (&instance.attach, &instance.inside) {
-                (Some(_), Some(_)) => {
-                    return Err(BuildError::TwoParents {
-                        scene,
-                        instance: instance.id.clone(),
-                    });
-                }
-                (Some(attach), None) => Some((attach.to.as_str(), attach.anchor.as_str(), false)),
-                (None, Some(container)) => Some((container.as_str(), "inside", true)),
-                (None, None) => None,
-            };
-            let mount = match parent {
-                Some((to, anchor, contained)) => {
-                    let mount = Self::mount(spec, registry, to, anchor, contained)?;
-                    placement.at = Point::new(
-                        mount.anchor.x + placement.at.x,
-                        mount.anchor.y + placement.at.y,
-                    );
-                    Some(mount)
-                }
-                None => None,
-            };
+            let mount = Self::parent_mount(spec, registry, &scene, instance)?;
+            if let Some(mount) = &mount {
+                placement.at = Point::new(
+                    mount.anchor.x + placement.at.x,
+                    mount.anchor.y + placement.at.y,
+                );
+            }
             channels.extend(
                 instance
                     .pose
@@ -1384,6 +1448,9 @@ impl<'a> Compositor<'a> {
             layers: Vec::new(),
             released: Vec::new(),
             transfers: Vec::new(),
+            shots: Shots::new(camera::whole(spec.view_box)),
+            camera_steps: Vec::new(),
+            camera_end: 0.0,
         })
     }
 
@@ -1578,7 +1645,8 @@ impl<'a> Compositor<'a> {
         track.pose_at(time)
     }
 
-    fn run(mut self, spec: SceneSpec) -> Result<Built<StandardScene>, BuildError> {
+    /// `spec`'s steps with composites expanded, each with the index of the step it came from.
+    fn expanded_steps(&self, spec: &SceneSpec) -> Result<Vec<(usize, StepSpec)>, BuildError> {
         let mut acts: BTreeMap<_, _> = self
             .instances
             .iter()
@@ -1591,14 +1659,23 @@ impl<'a> Compositor<'a> {
                 acts.entry(name.as_str()).or_insert(None);
             }
         }
-        let steps = composite::expand(
+        composite::expand(
             &self.scene,
             self.duration,
             &spec.steps,
             self.registry,
             &spec.marks,
             &acts,
-        )?;
+        )
+    }
+
+    fn run(
+        mut self,
+        spec: SceneSpec,
+        inherited: Option<CameraState>,
+    ) -> Result<Built<StandardScene>, BuildError> {
+        let entry_instances = self.instances.len();
+        let steps = self.expanded_steps(&spec)?;
         let mut order: Vec<usize> = (0..steps.len()).collect();
         order.sort_by(|&first, &second| {
             let (first, second) = (&steps[first].1, &steps[second].1);
@@ -1612,9 +1689,22 @@ impl<'a> Compositor<'a> {
             self.apply_step(position, *index, step)?;
         }
         self.check_transfers()?;
+        self.frame_entry(spec.camera.as_ref(), inherited, entry_instances)?;
+        for (index, target, step) in std::mem::take(&mut self.camera_steps) {
+            self.camera_step(index, target, &step)?;
+        }
         self.add_placeholders(&spec.placeholders)?;
         let (root, tracks) = self.compose(spec.caption.as_ref())?;
-        let mut defs = Vec::new();
+        let view = self.view_box;
+        let mut defs = vec![
+            Element::new("clipPath").with("id", CLIP_ID).child(
+                Element::new("rect")
+                    .with("x", fmt_num(view.x))
+                    .with("y", fmt_num(view.y))
+                    .with("width", fmt_num(view.width))
+                    .with("height", fmt_num(view.height)),
+            ),
+        ];
         let mut text = String::new();
         root.write(&mut text);
         for pattern in self.theme.pattern_defs() {
@@ -1645,8 +1735,8 @@ impl<'a> Compositor<'a> {
                 location,
             );
         }
-        let entry = self.state_at(&timeline, 0.0);
-        let exit = self.state_at(&timeline, self.duration);
+        let entry = self.state_at(&timeline, 0.0, self.shots.opening());
+        let exit = self.state_at(&timeline, self.duration, self.shots.closing());
         let continued = self.continued(&timeline, &exit);
         let assets_used = self.assets_used.iter().cloned().collect();
         let values = self.values;
@@ -1797,6 +1887,19 @@ impl<'a> Compositor<'a> {
         }
         if step.animation == PLACE_INTO {
             return self.place_into(index, step);
+        }
+        if step.animation == CAMERA {
+            let [name] = step.targets.as_slice() else {
+                return Err(BuildError::TargetCount {
+                    scene,
+                    animation: CAMERA.to_owned(),
+                    got: step.targets.len(),
+                    expected: "1".to_owned(),
+                });
+            };
+            let target = self.find_instance(index, name)?;
+            self.camera_steps.push((index, target, step.clone()));
+            return Ok(());
         }
         let animation = self.registry.animation(&step.animation).ok_or_else(|| {
             BuildError::UnknownAnimation {
@@ -2350,12 +2453,16 @@ impl<'a> Compositor<'a> {
                 .collect();
             let mut drawing = self.drawing(index, &animated_parts);
             self.finish_drawing(&mut drawing, &id, &slots)?;
+            divide_strokes(&mut drawing, self.total_scale(index));
             let affine = placement.affine().matrix();
             let mut placed = Element::new("g").with(
                 "transform",
                 format!("matrix({})", affine.map(fmt_num).join(" ")),
             );
-            let (behind, front) = instance_overlays.remove(&index).unwrap_or_default();
+            let (mut behind, mut front) = instance_overlays.remove(&index).unwrap_or_default();
+            for overlay in behind.iter_mut().chain(&mut front) {
+                divide_strokes(overlay, self.total_scale(index));
+            }
             placed
                 .children
                 .extend(behind.into_iter().map(Node::Element));
@@ -2387,6 +2494,13 @@ impl<'a> Compositor<'a> {
         root.children
             .extend(scene_overlays.into_iter().map(Node::Element));
         self.add_turnovers(&mut root, &mut tracks);
+        let mut framed = Element::new("g")
+            .with("id", CAMERA_ID)
+            .with("stroke-width", "1");
+        framed.children = std::mem::take(&mut root.children);
+        root.push(framed);
+        root.set("clip-path", format!("url(#{CLIP_ID})"));
+        tracks.insert(CAMERA_ID.to_owned(), self.shots.track(self.view_box));
         if let Some(caption) = caption {
             let mut element = self.caption_element(caption);
             self.finish_drawing(&mut element, "caption", &BTreeMap::new())?;
@@ -3313,6 +3427,144 @@ impl<'a> Compositor<'a> {
         )
     }
 
+    /// Product of the placement scales of instance `index` and of what carries it.
+    fn total_scale(&self, index: usize) -> f64 {
+        let mut scale = 1.0;
+        let mut current = Some(index);
+        while let Some(at) = current {
+            let placed = &self.instances[at];
+            scale *= placed.placement.scale.abs();
+            current = placed.mount.as_ref().map(|mount| mount.parent);
+        }
+        scale
+    }
+
+    /// Scene point of instance `index`'s `anchor-focus`, or else its box centre, at `time`.
+    fn focus(&self, index: usize, time: f64) -> Point {
+        let info = self.instances[index].asset.info();
+        let point = info
+            .anchors
+            .get("focus")
+            .copied()
+            .unwrap_or_else(|| info.view_box.center());
+        let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+        self.frame(index, time, &pose).affine.apply(point)
+    }
+
+    /// Starts the camera on the framing `spec` names, else on `inherited`, else on the whole view.
+    fn frame_entry(
+        &mut self,
+        spec: Option<&CameraSpec>,
+        inherited: Option<CameraState>,
+        entry_instances: usize,
+    ) -> Result<(), BuildError> {
+        let fail = |error| BuildError::Camera {
+            scene: self.scene.clone(),
+            step: None,
+            error,
+        };
+        let start = match spec {
+            Some(spec) => {
+                let target = self.instances[..entry_instances]
+                    .iter()
+                    .rposition(|placed| placed.spec.id == spec.target)
+                    .ok_or_else(|| fail(CameraError::UnknownTarget(spec.target.clone())))?;
+                if !(spec.zoom.is_finite() && spec.zoom > 0.0) {
+                    return Err(fail(CameraError::Zoom(spec.zoom)));
+                }
+                let focus = self.focus(target, 0.0);
+                CameraState {
+                    x: focus.x,
+                    y: focus.y,
+                    zoom: spec.zoom,
+                }
+            }
+            None => inherited.unwrap_or_else(|| camera::whole(self.view_box)),
+        };
+        self.shots = Shots::new(start);
+        Ok(())
+    }
+
+    /// Moves the camera to frame the step's target at `zoom` along the `via` points, or keeps it
+    /// on the target with the offset it starts with when `follow`.
+    fn camera_step(
+        &mut self,
+        index: usize,
+        target: usize,
+        step: &StepSpec,
+    ) -> Result<(), BuildError> {
+        let scene = self.scene.clone();
+        let fail = |error| BuildError::Camera {
+            scene: scene.clone(),
+            step: Some(index),
+            error,
+        };
+        let param = |name: &str| fail(CameraError::Param(name.to_owned()));
+        if step.start < self.camera_end - 1e-9 {
+            return Err(fail(CameraError::Overlap));
+        }
+        let from = self.shots.closing();
+        let zoom = match step.params.get("zoom") {
+            None => from.zoom,
+            Some(ParamValue::Number(zoom)) if zoom.is_finite() && *zoom > 0.0 => *zoom,
+            Some(ParamValue::Number(zoom)) => return Err(fail(CameraError::Zoom(*zoom))),
+            Some(_) => return Err(param("zoom")),
+        };
+        let follow = match step.params.get("follow") {
+            None => false,
+            Some(ParamValue::Bool(follow)) => *follow,
+            Some(_) => return Err(param("follow")),
+        };
+        let via = match step.params.get("via") {
+            None => Vec::new(),
+            Some(ParamValue::List(points)) => points
+                .iter()
+                .map(|point| match point {
+                    ParamValue::Pair([x, y]) => Ok(Point::new(*x, *y)),
+                    _ => Err(param("via")),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err(param("via")),
+        };
+        if follow && !via.is_empty() {
+            return Err(fail(CameraError::FollowVia));
+        }
+        let easing = match step.params.get("easing") {
+            None => Easing::SMOOTH,
+            Some(ParamValue::Text(text)) => parse_easing(text).ok_or_else(|| param("easing"))?,
+            Some(_) => return Err(param("easing")),
+        };
+        let zoomed = |progress: f64| from.zoom + (zoom - from.zoom) * progress;
+        let mut shots = std::mem::replace(&mut self.shots, Shots::new(from));
+        if follow {
+            let start = self.focus(target, step.start);
+            let offset = (from.x - start.x, from.y - start.y);
+            shots.record(step.start, step.end, &easing, &mut |time, progress| {
+                let focus = self.focus(target, time);
+                CameraState {
+                    x: focus.x + offset.0,
+                    y: focus.y + offset.1,
+                    zoom: zoomed(progress),
+                }
+            });
+        } else {
+            let mut points = vec![Point::new(from.x, from.y)];
+            points.extend(via);
+            points.push(self.focus(target, step.end));
+            shots.record(step.start, step.end, &easing, &mut |_, progress| {
+                let centre = camera::along(&points, progress);
+                CameraState {
+                    x: centre.x,
+                    y: centre.y,
+                    zoom: zoomed(progress),
+                }
+            });
+        }
+        self.shots = shots;
+        self.camera_end = step.end;
+        Ok(())
+    }
+
     fn check_bounds(&mut self) {
         let times = self.sample_times();
         let mut found = Vec::new();
@@ -3354,7 +3606,7 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    fn state_at(&self, timeline: &Timeline, time: f64) -> SceneState {
+    fn state_at(&self, timeline: &Timeline, time: f64, camera: CameraState) -> SceneState {
         let pose = |slot: &Slot, time: f64| {
             let id = self.slot_element(slot);
             timeline
@@ -3446,6 +3698,7 @@ impl<'a> Compositor<'a> {
         SceneState {
             instances,
             overlays,
+            camera: camera::framed(camera, self.view_box),
         }
     }
 

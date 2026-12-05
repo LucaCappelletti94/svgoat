@@ -261,5 +261,13 @@ fn a_role_turns_the_ink_written_in_a_style_attribute() {
         badge.contains("stroke:var(--svgoat-paper, #FFFFFF)"),
         "{badge}"
     );
-    assert!(badge.contains("stroke-width:1"), "{badge}");
+    assert_eq!(
+        scene
+            .timeline()
+            .root
+            .find("flower-badge")
+            .unwrap()
+            .get("stroke-width"),
+        Some("1")
+    );
 }

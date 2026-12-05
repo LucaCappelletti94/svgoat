@@ -41,7 +41,7 @@ impl Player {
     }
 
     /// Lists differences between the outgoing exit and incoming entry, none when the incoming scene
-    /// follows the outgoing one through a cut.
+    /// follows the outgoing one through a cut, and the camera left out when through a camera move.
     ///
     /// # Errors
     /// Returns an error for an invalid scene index.
@@ -53,12 +53,16 @@ impl Player {
         let incoming = scenes
             .get(next)
             .ok_or_else(|| JsValue::from_str("Invalid incoming scene."))?;
-        if incoming.cut && next == previous + 1 {
+        let following = next == previous + 1;
+        if incoming.cut && following {
             return Ok(String::new());
         }
-        Ok(outgoing
-            .exit
-            .diff(&incoming.entry, 0.5)
+        let differences = if incoming.camera.is_some() && following {
+            outgoing.exit.content_diff(&incoming.entry, 0.5)
+        } else {
+            outgoing.exit.diff(&incoming.entry, 0.5)
+        };
+        Ok(differences
             .iter()
             .map(|difference| {
                 format!(

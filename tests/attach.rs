@@ -205,3 +205,32 @@ fn a_continued_scene_keeps_the_attachment() {
         .build()
         .unwrap();
 }
+
+#[test]
+fn unit_scale_attachment_keeps_its_default_stroke_width() {
+    fn rect_width(element: &svgoat::xml::Element, inherited: f64) -> Option<f64> {
+        let width = element
+            .get("stroke-width")
+            .map_or(inherited, |width| width.parse().unwrap());
+        if element.name == "rect" {
+            return Some(width);
+        }
+        element
+            .elements()
+            .find_map(|child| rect_width(child, width))
+    }
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset(
+        "tag",
+        SvgAsset::parse(&TAG.replace(r#"fill="role:ink""#, r#"fill="none" stroke="role:ink""#))
+            .unwrap(),
+    );
+    let scene = SceneBuilder::new("width", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(stand())
+        .instance_spec(tag("tip", [0.0, 0.0]).scale(0.5))
+        .build()
+        .unwrap()
+        .output;
+    let tag = scene.timeline().root.find("tag").unwrap();
+    assert_eq!(rect_width(tag, 0.5), Some(1.0));
+}

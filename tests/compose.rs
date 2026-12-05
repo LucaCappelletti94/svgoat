@@ -836,7 +836,7 @@ fn role_paints_follow_page_variables_over_theme_fallbacks() {
         .into_string();
     for expected in [
         r##"fill="#56B4E9""##,
-        "fill:var(--svgoat-fluid, #56B4E9);stroke:color-mix(in srgb-linear, var(--svgoat-ink, #1A1A1A) 35%, var(--svgoat-paper, #FFFFFF));stroke-width:2;fill-opacity:0.5",
+        "fill:var(--svgoat-fluid, #56B4E9);stroke:color-mix(in srgb-linear, var(--svgoat-ink, #1A1A1A) 35%, var(--svgoat-paper, #FFFFFF));fill-opacity:0.5",
         "fill:#FFFFFF;fill:var(--svgoat-paper, #FFFFFF)",
     ] {
         assert!(svg.contains(expected), "{expected} missing from {svg}");
@@ -944,7 +944,7 @@ fn asset_style_paints_override_presentation_paints() {
     let document = roxmltree::Document::parse(&svg).unwrap();
     let rectangle = document
         .descendants()
-        .find(|node| node.has_tag_name("rect"))
+        .find(|node| node.has_tag_name("rect") && node.attribute("fill").is_some())
         .unwrap();
     assert_eq!(
         rectangle.attribute("style"),

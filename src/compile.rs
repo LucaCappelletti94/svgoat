@@ -10,6 +10,9 @@ use crate::xml::{Element, Node, Svg};
 /// Class of caption groups, which [`RenderCtx::captions`] can drop.
 pub const CAPTION_CLASS: &str = "svgoat-caption";
 
+/// CSS custom property carrying a [`Prop::Stroke`] factor to the strokes drawn inside.
+const STROKE_VAR: &str = "--svgoat-stroke";
+
 /// How many times an animated SVG plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repeat {
@@ -115,8 +118,51 @@ fn draws(track: &Track) -> bool {
         .any(|channel| channel.prop == Prop::Draw)
 }
 
-/// Applies a static pose to an element's attributes.
-fn pose_attributes(element: &mut Element, pose: &Pose, track: &Track) {
+/// Whether a track scales the strokes drawn inside it.
+fn scales_strokes(track: &Track) -> bool {
+    track
+        .channels
+        .iter()
+        .any(|channel| channel.prop == Prop::Stroke)
+}
+
+/// Adds `declaration` to an element's inline style.
+fn add_style(element: &mut Element, declaration: &str) {
+    let style = match element.get("style") {
+        Some(existing) => format!("{existing};{declaration}"),
+        None => declaration.to_owned(),
+    };
+    element.set("style", style);
+}
+
+/// Multiplies every `stroke-width` from `element` down by `factor`, and, when the factor is
+/// `animated`, lets [`STROKE_VAR`] drive each width with the static one as its value.
+fn scale_strokes(element: &mut Element, factor: f64, animated: bool) {
+    if animated {
+        add_style(element, &format!("{STROKE_VAR}:{}", fmt_num(factor)));
+    }
+    element.walk_mut(&mut |inner| {
+        let Some(width) = inner
+            .get("stroke-width")
+            .and_then(|width| width.parse::<f64>().ok())
+        else {
+            return;
+        };
+        inner.set("stroke-width", fmt_num(width * factor));
+        if animated {
+            add_style(
+                inner,
+                &format!(
+                    "stroke-width:calc(var({STROKE_VAR}) * {}px)",
+                    fmt_num(width)
+                ),
+            );
+        }
+    });
+}
+
+/// Applies a static pose to an element's attributes, `animated` when CSS keyframes drive it.
+fn pose_attributes(element: &mut Element, pose: &Pose, track: &Track, animated: bool) {
     match transform_svg(pose, track) {
         Some(transform) => element.set("transform", transform),
         None => {
@@ -137,6 +183,14 @@ fn pose_attributes(element: &mut Element, pose: &Pose, track: &Track) {
         } else {
             element.remove("stroke-dashoffset");
         }
+    }
+    if scales_strokes(track) {
+        let varying = animated
+            && track
+                .channels
+                .iter()
+                .any(|channel| channel.prop == Prop::Stroke && !channel.is_constant());
+        scale_strokes(element, pose.stroke, varying);
     }
 }
 
@@ -160,15 +214,17 @@ enum Group {
     Transform,
     Opacity,
     Draw,
+    Stroke,
 }
 
 impl Group {
-    const ALL: [Self; 3] = [Self::Transform, Self::Opacity, Self::Draw];
+    const ALL: [Self; 4] = [Self::Transform, Self::Opacity, Self::Draw, Self::Stroke];
 
     fn of(prop: Prop) -> Self {
         match prop {
             Prop::Opacity => Self::Opacity,
             Prop::Draw => Self::Draw,
+            Prop::Stroke => Self::Stroke,
             _ => Self::Transform,
         }
     }
@@ -178,6 +234,7 @@ impl Group {
             Self::Transform => 't',
             Self::Opacity => 'o',
             Self::Draw => 'd',
+            Self::Stroke => 's',
         }
     }
 
@@ -189,6 +246,7 @@ impl Group {
                 "stroke-dashoffset:{}",
                 fmt_num(1.0 - pose.draw.clamp(0.0, 1.0))
             ),
+            Self::Stroke => format!("{STROKE_VAR}:{}", fmt_num(pose.stroke)),
         }
     }
 }
@@ -388,6 +446,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         fmt_num(duration)
     );
     let mut counter = 0_usize;
+    let mut stroke_property = false;
     let mut content = content(timeline, options);
     content.walk_mut(&mut |element| {
         let Some(track) = element.id().and_then(|id| timeline.tracks.get(id)) else {
@@ -397,13 +456,20 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         if let Some(opacity) = track.poster_opacity(poster) {
             still.opacity = opacity;
         }
-        pose_attributes(element, &still, track);
+        pose_attributes(element, &still, track, duration > 0.0);
         if duration <= 0.0 {
             return;
         }
         let mut names = Vec::new();
         for group in Group::ALL {
             if let Some(frames) = group_frames(track, group, duration, options.sample_rate) {
+                if group == Group::Stroke && !stroke_property {
+                    let _ = write!(
+                        css,
+                        "@property {STROKE_VAR}{{syntax:'<number>';inherits:true;initial-value:1}}"
+                    );
+                    stroke_property = true;
+                }
                 let name = format!("{prefix}k{counter}{}", group.suffix());
                 keyframes_css(&name, &frames, duration, group, track, &mut css);
                 names.push(name);
@@ -451,7 +517,7 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
     let mut content = content(timeline, options);
     content.walk_mut(&mut |element| {
         if let Some(track) = element.id().and_then(|id| timeline.tracks.get(id)) {
-            pose_attributes(element, &track.pose_at(time), track);
+            pose_attributes(element, &track.pose_at(time), track, false);
         }
     });
     let mut root = root_element(timeline, options);

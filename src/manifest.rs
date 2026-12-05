@@ -80,6 +80,8 @@ pub struct PlaylistEntry {
     pub fades: Vec<Option<f64>>,
     /// Whether each join after each scene but the last is a declared cut.
     pub cuts: Vec<bool>,
+    /// Camera move lengths in seconds after each scene but the last, `null` where none.
+    pub cameras: Vec<Option<f64>>,
 }
 
 /// The whole inventory, serialisable to `manifest.json`.
@@ -164,6 +166,14 @@ impl Manifest {
                 .joins()
                 .iter()
                 .map(|join| *join == Join::Cut)
+                .collect(),
+            cameras: sequence
+                .joins()
+                .iter()
+                .map(|join| match join {
+                    Join::Camera(duration) => Some(duration.as_secs_f64()),
+                    _ => None,
+                })
                 .collect(),
         });
         self

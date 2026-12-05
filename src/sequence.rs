@@ -1,8 +1,10 @@
 //! Chains scenes, checking each exit state against the next entry state.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::camera;
 use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location, Severity};
 use crate::geom::{Point, ViewBox};
 use crate::scene::{Scene, valid_id};
@@ -53,6 +55,8 @@ pub enum Join {
     Cut,
     /// The states differ and a fade bridges them.
     Fade(Fade),
+    /// The states meet but for the framing, and the camera moves between them for this long.
+    Camera(Duration),
 }
 
 impl Join {
@@ -61,17 +65,24 @@ impl Join {
     pub fn fade(&self) -> Option<&Fade> {
         match self {
             Self::Fade(fade) => Some(fade),
-            Self::Matched | Self::Cut => None,
+            Self::Matched | Self::Cut | Self::Camera(_) => None,
         }
     }
+}
+
+/// How the scene of the same index is entered.
+#[derive(Clone, Copy)]
+enum Entrance {
+    Compared,
+    Cut,
+    Camera(Duration),
 }
 
 /// Builds a [`Sequence`]; the caller decides the order.
 pub struct SequenceBuilder {
     id: String,
     scenes: Vec<Arc<dyn Scene>>,
-    /// Whether the join into the scene of the same index is a cut.
-    cuts: Vec<bool>,
+    entrances: Vec<Entrance>,
     policy: MismatchPolicy,
     deny_warnings: bool,
     tolerance: f64,
@@ -84,7 +95,7 @@ impl SequenceBuilder {
         Self {
             id: id.into(),
             scenes: Vec::new(),
-            cuts: Vec::new(),
+            entrances: Vec::new(),
             policy: MismatchPolicy::default(),
             deny_warnings: false,
             tolerance: 0.5,
@@ -95,7 +106,7 @@ impl SequenceBuilder {
     #[must_use]
     pub fn scene(mut self, scene: Arc<dyn Scene>) -> Self {
         self.scenes.push(scene);
-        self.cuts.push(false);
+        self.entrances.push(Entrance::Compared);
         self
     }
 
@@ -103,7 +114,16 @@ impl SequenceBuilder {
     #[must_use]
     pub fn cut(mut self, scene: Arc<dyn Scene>) -> Self {
         self.scenes.push(scene);
-        self.cuts.push(true);
+        self.entrances.push(Entrance::Cut);
+        self
+    }
+
+    /// Appends a scene entered by a camera move of `duration` from the framing the previous scene
+    /// ends on, its states compared with the camera left out.
+    #[must_use]
+    pub fn camera(mut self, scene: Arc<dyn Scene>, duration: Duration) -> Self {
+        self.scenes.push(scene);
+        self.entrances.push(Entrance::Camera(duration));
         self
     }
 
@@ -153,15 +173,25 @@ impl SequenceBuilder {
         }
         let mut diagnostics = Vec::new();
         let mut joins = Vec::with_capacity(self.scenes.len().saturating_sub(1));
-        for (pair, &cut) in self.scenes.windows(2).zip(&self.cuts[1..]) {
-            if cut {
-                joins.push(Join::Cut);
-                continue;
-            }
+        for (pair, &entrance) in self.scenes.windows(2).zip(&self.entrances[1..]) {
             let (from, to) = (&pair[0], &pair[1]);
-            let differences = from.exit_state().diff(to.entry_state(), self.tolerance);
+            let (differences, join) = match entrance {
+                Entrance::Cut => {
+                    joins.push(Join::Cut);
+                    continue;
+                }
+                Entrance::Compared => (
+                    from.exit_state().diff(to.entry_state(), self.tolerance),
+                    Join::Matched,
+                ),
+                Entrance::Camera(duration) => (
+                    from.exit_state()
+                        .content_diff(to.entry_state(), self.tolerance),
+                    Join::Camera(duration),
+                ),
+            };
             if differences.is_empty() {
-                joins.push(Join::Matched);
+                joins.push(join);
                 continue;
             }
             match &self.policy {
@@ -260,8 +290,10 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
     for (index, scene) in scenes.iter().enumerate() {
         offsets.push(clock);
         clock += scene.duration().as_secs_f64();
-        if let Some(fade) = joins.get(index).and_then(Join::fade) {
-            clock += fade.duration.as_secs_f64();
+        match joins.get(index) {
+            Some(Join::Fade(fade)) => clock += fade.duration.as_secs_f64(),
+            Some(Join::Camera(duration)) => clock += duration.as_secs_f64(),
+            _ => {}
         }
     }
     let total = clock;
@@ -274,6 +306,25 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
         let mut timeline = scene.timeline().clone();
         timeline.prefix_ids(&format!("s{index}-"));
         timeline.shift(start);
+        let mut shown_until = end;
+        if let Some(Join::Camera(duration)) = joins.get(index)
+            && let Some(track) = timeline
+                .tracks
+                .get_mut(&format!("s{index}-{}", scene.exit_camera_track()))
+        {
+            let framing = |scene: &dyn Scene, state: &SceneState| {
+                state
+                    .camera
+                    .unwrap_or_else(|| camera::whole(scene.view_box()))
+            };
+            let next = scenes[index + 1].as_ref();
+            let moved = (
+                framing(scene.as_ref(), scene.exit_state()),
+                framing(next, next.entry_state()),
+            );
+            camera::extend(track, view_box, moved, end, duration.as_secs_f64());
+            shown_until += duration.as_secs_f64();
+        }
         for def in timeline.defs {
             if !defs.iter().any(|existing| existing.id() == def.id()) {
                 defs.push(def);
@@ -307,7 +358,7 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
                     keys.push(Key::new(end, 1.0).eased(fade.easing.clone()));
                     keys.push(Key::new(end + fade.duration.as_secs_f64(), 0.0));
                 }
-                None => keys.push(Key::new(end, 0.0)),
+                None => keys.push(Key::new(shown_until, 0.0)),
             }
         }
         let id = format!("s{index}");
@@ -353,6 +404,18 @@ impl Scene for Sequence {
 
     fn timeline(&self) -> &Timeline {
         &self.timeline
+    }
+
+    fn entry_camera_track(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("s0-{}", self.scenes[0].entry_camera_track()))
+    }
+
+    fn exit_camera_track(&self) -> Cow<'_, str> {
+        let index = self.scenes.len() - 1;
+        Cow::Owned(format!(
+            "s{index}-{}",
+            self.scenes[index].exit_camera_track()
+        ))
     }
 
     fn assets_used(&self) -> Vec<&str> {

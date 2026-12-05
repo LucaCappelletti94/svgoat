@@ -28,6 +28,8 @@ pub enum Prop {
     Opacity,
     /// Drawn fraction of every stroke, from its start, from 0 to 1.
     Draw,
+    /// Factor on every stroke width drawn inside, so a zoom leaves line weights alone.
+    Stroke,
 }
 
 impl Prop {
@@ -35,14 +37,16 @@ impl Prop {
     #[must_use]
     pub fn neutral(self) -> f64 {
         match self {
-            Self::ScaleX | Self::ScaleY | Self::Opacity | Self::Draw => 1.0,
+            Self::ScaleX | Self::ScaleY | Self::Opacity | Self::Draw | Self::Stroke => 1.0,
             _ => 0.0,
         }
     }
 
     fn combine(self, accumulated: f64, value: f64) -> f64 {
         match self {
-            Self::ScaleX | Self::ScaleY | Self::Opacity | Self::Draw => accumulated * value,
+            Self::ScaleX | Self::ScaleY | Self::Opacity | Self::Draw | Self::Stroke => {
+                accumulated * value
+            }
             _ => accumulated + value,
         }
     }
@@ -185,6 +189,8 @@ pub struct Pose {
     pub opacity: f64,
     /// Drawn fraction of every stroke.
     pub draw: f64,
+    /// Factor on the stroke widths drawn inside.
+    pub stroke: f64,
 }
 
 impl Default for Pose {
@@ -198,6 +204,7 @@ impl Default for Pose {
             skew_x: 0.0,
             opacity: 1.0,
             draw: 1.0,
+            stroke: 1.0,
         }
     }
 }
@@ -213,6 +220,7 @@ impl Pose {
             Prop::SkewX => &mut self.skew_x,
             Prop::Opacity => &mut self.opacity,
             Prop::Draw => &mut self.draw,
+            Prop::Stroke => &mut self.stroke,
         }
     }
 

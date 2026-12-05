@@ -478,7 +478,7 @@ fn styles_resolve_slots_and_diagnostics_identify_unbound_content() {
             .output
             .render(&RenderCtx::default())
             .as_str()
-            .contains("style=\"fill:#D3D3D3;fill:color-mix(in srgb-linear, var(--svgoat-ink, #000000) 35%, var(--svgoat-paper, #FFFFFF));stroke:none;stroke-width:2\"")
+            .contains("style=\"fill:#D3D3D3;fill:color-mix(in srgb-linear, var(--svgoat-ink, #000000) 35%, var(--svgoat-paper, #FFFFFF));stroke:none\"")
     );
     registry.register_asset("bad", asset("<rect style=\"fill:role:absent\"/>"));
     assert_eq!(
