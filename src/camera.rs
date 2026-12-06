@@ -244,16 +244,13 @@ pub(crate) fn hold(
     let mut clip = scene.timeline().clone();
     let view = clip.view_box;
     clip.duration = duration;
-    let mut camera_track = None;
+    let mut shots = Some(shots);
     for (id, track) in &mut clip.tracks {
-        if id == camera {
-            camera_track = Some((framing(track, view, time), track));
+        if let Some(shots) = shots.take_if(|_| id == camera) {
+            *track = shots(framing(track, view, time)).track(view);
         } else {
             freeze(track, time);
         }
-    }
-    if let Some((from, track)) = camera_track {
-        *track = shots(from).track(view);
     }
     clip
 }
