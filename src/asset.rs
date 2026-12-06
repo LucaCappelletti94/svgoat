@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::geom::{Affine, Point, Rect, convex_hull};
+use crate::geom::{Affine, Ellipse, Point, Rect, convex_hull};
 use crate::time::fmt_num;
 use crate::xml::{Element, Node, XmlError};
 
@@ -38,8 +38,8 @@ pub struct PaintedHull {
     pub part: Option<String>,
     /// Convex hull vertices in asset units.
     pub points: Vec<Point>,
-    /// Half the painted stroke width in asset units.
-    pub radius: f64,
+    /// Ellipse in asset units the stroke paints about each vertex, a point when unstroked.
+    pub stroke: Ellipse,
     /// Vertex from which stroke-only extents are compensated.
     pub stroke_origin: Option<Point>,
     /// Regions a `clip-path` or `mask` confines the paint to, each the convex union of its hulls.
@@ -57,7 +57,7 @@ pub struct AssetInfo {
     pub pivot: Point,
     /// Animatable parts.
     pub parts: Vec<Part>,
-    /// Painted outlines grouped by innermost part and stroke radius in asset units.
+    /// Painted outlines grouped by innermost part and stroke ellipse in asset units.
     #[serde(skip)]
     pub painted_hulls: Vec<PaintedHull>,
     /// Mutually exclusive `state-*` groups.
@@ -1012,10 +1012,10 @@ impl Painter<'_> {
                 0.025 / scale,
                 paint.stroke && !fallback && (paint.miter || paint.square),
             );
-            let radius = if paint.stroke && !fallback {
-                paint.width.max(0.0) * scale / 2.0
+            let stroke = if paint.stroke && !fallback {
+                Ellipse::circle(paint.width.max(0.0) / 2.0).mapped(transform)
             } else {
-                0.0
+                Ellipse::POINT
             };
             let mapping = if fallback {
                 Affine::default()
@@ -1025,7 +1025,7 @@ impl Painter<'_> {
             add_hull(
                 groups,
                 part,
-                radius,
+                stroke,
                 None,
                 &clips,
                 outline.points.into_iter().map(|point| mapping.apply(point)),
@@ -1036,7 +1036,7 @@ impl Painter<'_> {
                         add_hull(
                             groups,
                             part,
-                            0.0,
+                            Ellipse::POINT,
                             Some(transform.apply(origin)),
                             &clips,
                             points.into_iter().map(|point| transform.apply(point)),
@@ -1110,7 +1110,7 @@ impl Painter<'_> {
             for child in source.elements() {
                 shape_points(child, transform, self.view_box, &mut points);
             }
-            add_hull(&mut groups, part, 0.0, None, &[], points);
+            add_hull(&mut groups, part, Ellipse::POINT, None, &[], points);
         }
         hull_each(&mut groups);
         Some(groups.into())
@@ -1149,7 +1149,7 @@ pub(crate) fn shape_hull(shape: &Element, view_box: Rect) -> Vec<Point> {
 fn add_hull(
     groups: &mut Vec<PaintedHull>,
     part: Option<&str>,
-    radius: f64,
+    stroke: Ellipse,
     stroke_origin: Option<Point>,
     clips: &[Arc<[PaintedHull]>],
     points: impl IntoIterator<Item = Point>,
@@ -1162,7 +1162,7 @@ fn add_hull(
         .iter()
         .position(|group| {
             group.part.as_deref() == part
-                && group.radius.to_bits() == radius.to_bits()
+                && group.stroke == stroke
                 && group.stroke_origin == stroke_origin
                 && group.clips.len() == clips.len()
                 && group
@@ -1175,7 +1175,7 @@ fn add_hull(
             groups.push(PaintedHull {
                 part: part.map(str::to_owned),
                 points: Vec::new(),
-                radius,
+                stroke,
                 stroke_origin,
                 clips: clips.to_vec(),
             });

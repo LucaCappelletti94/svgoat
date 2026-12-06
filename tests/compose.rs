@@ -426,6 +426,83 @@ fn painted_bounds_compensate_default_stroke_width() {
 }
 
 #[test]
+fn painted_bounds_squeeze_strokes_with_the_pose() {
+    let drawing = |cut: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-3 -3 130 132">
+            <clipPath id="all"><rect x="-50" y="-50" width="300" height="300"/></clipPath>
+            <rect width="124" height="126" fill="role:ink" stroke="role:ink" stroke-width="5" {cut}/>
+            <circle id="anchor-origin" cx="0" cy="0" r="1"/>
+            <circle id="anchor-pivot" cx="0" cy="0" r="1"/>
+        </svg>"#
+        )
+    };
+    let squeezed = |x: f64, scale_x: f64| {
+        InstanceSpec::new("drawing", "drawing", [x, 50.0]).pose(svgoat::state::PartState {
+            scale_x,
+            scale_y: 1.0,
+            ..Default::default()
+        })
+    };
+    for cut in ["", r#"clip-path="url(#all)""#] {
+        for (x, scale_x, warns) in [
+            (374.0, 0.2, false),
+            (375.5, 0.2, true),
+            (26.0, -0.2, false),
+            (24.5, -0.2, true),
+        ] {
+            assert_eq!(
+                painted_warning(&drawing(cut), squeezed(x, scale_x)),
+                warns,
+                "{cut} at {x} squeezed to {scale_x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn painted_bounds_squeeze_strokes_turned_by_asset_transforms_and_poses() {
+    let drawing = |shape: &str, cut: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-3 -3 130 132">
+            <clipPath id="all"><rect x="-50" y="-50" width="300" height="300"/></clipPath>
+            <g fill="none" stroke="role:ink" {cut}>{shape}</g>
+            <circle id="anchor-origin" cx="0" cy="0" r="1"/>
+            <circle id="anchor-pivot" cx="0" cy="0" r="1"/>
+        </svg>"#
+        )
+    };
+    let wide = r#"<rect width="620" height="126" transform="scale(0.2 1)" stroke-width="5"/>"#;
+    let turned = r#"<g transform="rotate(90)"><line x1="-1" x2="1" transform="scale(1 0.1)" stroke-width="40"/></g>"#;
+    let bar = r#"<line x1="-1" x2="1" stroke-width="40"/>"#;
+    let at = |x: f64| InstanceSpec::new("drawing", "drawing", [x, 150.0]);
+    let posed = |x: f64| {
+        at(x).pose(svgoat::state::PartState {
+            rotate: 90.0,
+            scale_x: 1.0,
+            scale_y: 0.1,
+            ..Default::default()
+        })
+    };
+    for cut in ["", r#"clip-path="url(#all)""#] {
+        for (shape, instance, warns, case) in [
+            (wide, at(275.5), false, "wide inside"),
+            (wide, at(276.5), true, "wide outside"),
+            (turned, at(398.0), false, "turned inside"),
+            (turned, at(399.0), true, "turned outside"),
+            (bar, posed(398.0), false, "posed inside"),
+            (bar, posed(399.0), true, "posed outside"),
+        ] {
+            assert_eq!(
+                painted_warning(&drawing(shape, cut), instance),
+                warns,
+                "{case} {cut}"
+            );
+        }
+    }
+}
+
+#[test]
 fn painted_hulls_stay_out_of_serialized_asset_info() {
     let asset = SvgAsset::parse(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g id="part-body"><rect width="10" height="10"/></g></svg>"#,

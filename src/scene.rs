@@ -18,7 +18,7 @@ use crate::diagnostic::{
     BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError,
     Severity,
 };
-use crate::geom::{Affine, Point, Rect, ViewBox, clip_convex, convex_hull};
+use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
@@ -962,15 +962,19 @@ fn clip_id(key: &str) -> String {
     format!("{key}--clip")
 }
 
-/// Corners of the octagon about `centre` circumscribing the circle of `radius`, its sides flat to
-/// both axes so it reaches no further than the circle along either.
-fn octagon(centre: Point, radius: f64) -> impl Iterator<Item = Point> {
-    let reach = radius / std::f64::consts::FRAC_PI_8.cos();
-    (0..8_u8).map(move |corner| {
-        let angle = std::f64::consts::FRAC_PI_8 * f64::from(2 * corner + 1);
+/// Offsets of the corners of the octagon circumscribing `ellipse`, its sides tangent to it with
+/// normals at every eighth of a turn so it reaches no further than the ellipse along either axis.
+fn octagon(ellipse: Ellipse) -> [Point; 8] {
+    let normal = |side: u8| {
+        let (sin, cos) = (std::f64::consts::FRAC_PI_4 * f64::from(side)).sin_cos();
+        let direction = Point::new(cos, sin);
+        (direction, ellipse.reach(direction))
+    };
+    [0_u8, 1, 2, 3, 4, 5, 6, 7].map(|side| {
+        let ((first, first_reach), (second, second_reach)) = (normal(side), normal(side + 1));
         Point::new(
-            centre.x + reach * angle.cos(),
-            centre.y + reach * angle.sin(),
+            (first_reach * second.y - second_reach * first.y) / std::f64::consts::FRAC_1_SQRT_2,
+            (second_reach * first.x - first_reach * second.x) / std::f64::consts::FRAC_1_SQRT_2,
         )
     })
 }
@@ -3811,7 +3815,7 @@ impl<'a> Compositor<'a> {
     }
 
     /// Scene points of `hull` of instance `index` at `time`, in `frame` unless a part carries it,
-    /// with the scene radius its stroke paints about each.
+    /// with the scene ellipse its stroke paints about each.
     fn hull_points<'h>(
         &self,
         index: usize,
@@ -3820,12 +3824,15 @@ impl<'a> Compositor<'a> {
         time: f64,
         pose: &dyn Fn(&Slot, f64) -> Pose,
         static_scale: f64,
-    ) -> (impl Iterator<Item = Point> + 'h, f64) {
+    ) -> (impl Iterator<Item = Point> + 'h, Ellipse) {
         let frame = hull
             .part
             .as_deref()
             .map_or(frame, |part| self.part_frame(index, part, time, pose));
-        let radius = hull.radius * crate::asset::transform_scale(frame.affine) / static_scale;
+        let unscaled = static_scale.recip();
+        let stroke = hull
+            .stroke
+            .mapped(frame.affine.then(&Affine::scale(unscaled, unscaled)));
         let points = hull.points.iter().map(move |&point| {
             let point = hull.stroke_origin.map_or(point, |origin| {
                 Point::new(
@@ -3835,7 +3842,7 @@ impl<'a> Compositor<'a> {
             });
             frame.affine.apply(point)
         });
-        (points, radius)
+        (points, stroke)
     }
 
     /// Convex scene region `hull` of instance `index` paints at `time`, cut by its clips and masks.
@@ -3848,13 +3855,20 @@ impl<'a> Compositor<'a> {
         pose: &dyn Fn(&Slot, f64) -> Pose,
         static_scale: f64,
     ) -> Vec<Point> {
-        let (points, radius) = self.hull_points(index, hull, frame, time, pose, static_scale);
-        let mut region: Vec<Point> = if radius > 0.0 {
-            let mut widened: Vec<Point> = points.flat_map(|point| octagon(point, radius)).collect();
+        let (points, stroke) = self.hull_points(index, hull, frame, time, pose, static_scale);
+        let mut region: Vec<Point> = if hull.stroke == Ellipse::POINT {
+            points.collect()
+        } else {
+            let corners = octagon(stroke);
+            let mut widened: Vec<Point> = points
+                .flat_map(|point| {
+                    corners
+                        .iter()
+                        .map(move |corner| Point::new(point.x + corner.x, point.y + corner.y))
+                })
+                .collect();
             convex_hull(&mut widened);
             widened
-        } else {
-            points.collect()
         };
         for clip in &hull.clips {
             let mut window: Vec<Point> = clip
@@ -3873,13 +3887,13 @@ impl<'a> Compositor<'a> {
         let times = self.sample_times();
         let mut found = Vec::new();
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
-        let within = |point: Point, radius: f64| {
+        let within = |point: Point, (half_width, half_height): (f64, f64)| {
             self.view_box.contains_rect(
                 &Rect::new(
-                    point.x - radius,
-                    point.y - radius,
-                    2.0 * radius,
-                    2.0 * radius,
+                    point.x - half_width,
+                    point.y - half_height,
+                    2.0 * half_width,
+                    2.0 * half_height,
                 ),
                 0.5,
             )
@@ -3909,9 +3923,10 @@ impl<'a> Compositor<'a> {
                         .collect();
                     let inside = placed.asset.info().painted_hulls.iter().all(|hull| {
                         if hull.clips.is_empty() && windows.is_empty() {
-                            let (mut points, radius) =
+                            let (mut points, stroke) =
                                 self.hull_points(index, hull, frame, time, &pose, static_scale);
-                            return points.all(|point| within(point, radius));
+                            let reach = stroke.half_extents();
+                            return points.all(|point| within(point, reach));
                         }
                         windows
                             .iter()
@@ -3920,7 +3935,7 @@ impl<'a> Compositor<'a> {
                                 |region, window| clip_convex(&region, window),
                             )
                             .into_iter()
-                            .all(|point| within(point, 0.0))
+                            .all(|point| within(point, (0.0, 0.0)))
                     });
                     (inside, shown)
                 })
