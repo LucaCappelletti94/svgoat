@@ -8,12 +8,17 @@ use crate::sequence::CameraMove;
 use crate::state::CameraState;
 use crate::time::Easing;
 use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
+use crate::xml::Element;
 
 /// Id of the group the camera moves, which no instance, part or overlay can take.
 pub const CAMERA_ID: &str = "camera--frame";
 
 /// Id of the clip path cutting the content at the frame.
 pub(crate) const CLIP_ID: &str = "camera--clip";
+
+/// Id of the group that carries a scene fading in through a dissolve, which no instance, part or
+/// overlay can take.
+pub const FOLLOW_ID: &str = "camera--follow";
 
 /// Camera samples per second of a move.
 const RATE: f64 = 30.0;
@@ -163,16 +168,23 @@ pub(crate) fn moving(
     shots
 }
 
-/// Appends to camera `track` the move from `from` to `to` that `camera` makes from `start`.
-pub(crate) fn extend(
-    track: &mut Track,
-    view: ViewBox,
-    moved: (CameraState, CameraState),
-    timing: (f64, &CameraMove),
-) {
-    let shots = moving(moved, timing);
+/// Appends `shots` to camera `track` in `view`, whose keys end when they start.
+pub(crate) fn append(track: &mut Track, view: ViewBox, shots: &Shots) {
     for channel in &mut track.channels {
         channel.keys.extend(
+            shots
+                .samples
+                .iter()
+                .map(|(time, camera)| Key::new(*time, value(channel.prop, *camera, view))),
+        );
+    }
+}
+
+/// Prepends `shots` to camera `track` in `view`, whose keys start when they end.
+fn prepend(track: &mut Track, view: ViewBox, shots: &Shots) {
+    for channel in &mut track.channels {
+        channel.keys.splice(
+            0..0,
             shots
                 .samples
                 .iter()
@@ -190,28 +202,39 @@ pub(crate) fn lead(
     (start, camera): (f64, &CameraMove),
 ) {
     let to = framing(track, view, start + camera.duration.as_secs_f64());
-    let shots = moving((from, to), (start, camera));
-    for channel in &mut track.channels {
-        channel.keys.splice(
-            0..0,
-            shots
-                .samples
-                .iter()
-                .map(|(time, camera)| Key::new(*time, value(channel.prop, *camera, view))),
-        );
-    }
+    prepend(track, view, &moving((from, to), (start, camera)));
 }
 
-/// Appends to camera `track` the move from the framing it shows at `start` onto `to` that `camera`
-/// makes from `start`.
-pub(crate) fn onto(
-    track: &mut Track,
-    view: ViewBox,
-    to: CameraState,
-    (start, camera): (f64, &CameraMove),
-) {
-    let from = framing(track, view, start);
-    extend(track, view, (from, to), (start, camera));
+/// Makes `timeline` of the next scene stand wherever `closing`, the move over the scene before onto
+/// `to`, shows the place `to` shows when it ends. A group around its root, its id carrying
+/// `prefix`, moves and scales the picture it shows when `closing` ends there, cut at its frame.
+pub(crate) fn follow(timeline: &mut Timeline, prefix: &str, closing: &Shots, to: CameraState) {
+    let view = timeline.view_box;
+    let centre = view.center();
+    let carried = Shots {
+        samples: closing
+            .samples
+            .iter()
+            .map(|(time, framing)| {
+                (
+                    *time,
+                    CameraState {
+                        x: centre.x + to.zoom * (framing.x - to.x),
+                        y: centre.y + to.zoom * (framing.y - to.y),
+                        zoom: framing.zoom / to.zoom,
+                    },
+                )
+            })
+            .collect(),
+    };
+    let mut track = carried.track(view);
+    track
+        .channels
+        .retain(|channel| channel.prop != Prop::Stroke);
+    let id = format!("{prefix}{FOLLOW_ID}");
+    let root = std::mem::replace(&mut timeline.root, Element::new("g").with("id", id.clone()));
+    timeline.root.push(root);
+    timeline.tracks.insert(id, track);
 }
 
 /// The framing `progress` of the way from `from` to `to`.

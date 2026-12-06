@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::camera;
+use crate::compile::CAPTION_CLASS;
 use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location, Severity};
-use crate::geom::{Point, ViewBox};
+use crate::geom::{Point, Rect, ViewBox};
 use crate::scene::{Scene, valid_id};
 use crate::state::{CameraState, SceneState, StateDifference};
 use crate::time::Easing;
@@ -61,6 +62,57 @@ pub struct FadeOut {
     pub fade: Fade,
 }
 
+/// A fade timed from the start of the camera move of a [`Reframe`] onto [`Reframe::to`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveFade {
+    /// Time into the move the fade starts at.
+    pub start: Duration,
+    /// Time into the move the fade ends at.
+    pub end: Duration,
+    /// Opacity curve.
+    pub easing: Easing,
+}
+
+impl MoveFade {
+    /// Start and end in seconds when the move starts at `start`.
+    fn span(&self, start: f64) -> (f64, f64) {
+        (
+            start + self.start.as_secs_f64(),
+            start + self.end.as_secs_f64(),
+        )
+    }
+}
+
+/// Instances of the outgoing scene faded out while the camera of a [`Reframe`] moves onto
+/// [`Reframe::to`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveFadeOut {
+    /// Instance ids the outgoing scene ends with.
+    pub instances: Vec<String>,
+    /// Span and opacity curve.
+    pub fade: MoveFade,
+}
+
+/// Fades that run while the camera of a [`Reframe`] moves over the outgoing scene onto
+/// [`Reframe::to`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dissolve {
+    /// The next scene fading in at its first frame over the outgoing one, drawn through the framing
+    /// that follows the move, so that it stands where the outgoing scene shows the same place
+    /// through [`Reframe::to`] at the switch, and cut at its own frame.
+    pub fade_in: Option<MoveFade>,
+    /// Instances of the outgoing scene faded out.
+    pub fade_out: Vec<MoveFadeOut>,
+}
+
+impl Dissolve {
+    /// Whether it states no fade.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.fade_in.is_none() && self.fade_out.is_empty()
+    }
+}
+
 /// A switch in one frame between two scenes drawn through stated framings, onto which the camera
 /// moves over the held last frame of the outgoing scene and from which it moves over the held first
 /// frame of the next scene, their states left uncompared.
@@ -76,17 +128,23 @@ pub struct Reframe {
     pub camera: CameraMove,
     /// Instances faded out before the outgoing scene moves and switches.
     pub fade_out: Option<FadeOut>,
+    /// Fades while the camera moves onto [`Self::to`].
+    pub dissolve: Dissolve,
 }
 
 impl Reframe {
-    /// Checks that the reframe states a framing, that each can be drawn, and that `from` ends with
-    /// every instance faded out.
+    /// Checks that the reframe states a framing, that each can be drawn, that a dissolve has a
+    /// [`Self::to`] and spans inside its move, and that each fade-out names an instance `from`
+    /// ends with that no other fade-out names.
     fn check(&self, from: &dyn Scene, to: &dyn Scene) -> Result<(), BuildError> {
+        let pair = || (from.id().to_owned(), to.id().to_owned());
+        if self.to.is_none() && !self.dissolve.is_empty() {
+            let (from, to) = pair();
+            return Err(BuildError::DissolveWithoutTo { from, to });
+        }
         if self.to.is_none() && self.from.is_none() {
-            return Err(BuildError::ReframeWithoutFraming {
-                from: from.id().to_owned(),
-                to: to.id().to_owned(),
-            });
+            let (from, to) = pair();
+            return Err(BuildError::ReframeWithoutFraming { from, to });
         }
         if let Some(framing) = self.to.into_iter().chain(self.from).find(|framing| {
             !(framing.x.is_finite()
@@ -94,26 +152,109 @@ impl Reframe {
                 && framing.zoom.is_finite()
                 && framing.zoom > 0.0)
         }) {
-            return Err(BuildError::ReframeFraming {
-                from: from.id().to_owned(),
-                to: to.id().to_owned(),
-                framing,
+            let (from, to) = pair();
+            return Err(BuildError::ReframeFraming { from, to, framing });
+        }
+        let camera = self.camera.duration;
+        if let Some(fade) = self
+            .dissolve
+            .fade_in
+            .iter()
+            .chain(self.dissolve.fade_out.iter().map(|fade_out| &fade_out.fade))
+            .find(|fade| fade.start >= fade.end || fade.end > camera)
+        {
+            let (from, to) = pair();
+            return Err(BuildError::DissolveSpan {
+                from,
+                to,
+                start: fade.start.as_secs_f64(),
+                end: fade.end.as_secs_f64(),
+                camera: camera.as_secs_f64(),
             });
         }
         let exit = &from.exit_state().instances;
-        match self
-            .fade_out
+        let mut named = Vec::new();
+        for instance in self.faded() {
+            if !exit.contains_key(instance) {
+                let (from, to) = pair();
+                return Err(BuildError::UnknownFadeOut {
+                    from,
+                    to,
+                    instance: instance.to_owned(),
+                });
+            }
+            if named.contains(&instance) {
+                let (from, to) = pair();
+                return Err(BuildError::RepeatedFadeOut {
+                    from,
+                    to,
+                    instance: instance.to_owned(),
+                });
+            }
+            named.push(instance);
+        }
+        Ok(())
+    }
+
+    /// Ids of the instances faded out ahead of the move and during it.
+    fn faded(&self) -> impl Iterator<Item = &str> {
+        self.fade_out
             .iter()
             .flat_map(|fade_out| &fade_out.instances)
-            .find(|instance| !exit.contains_key(*instance))
-        {
-            Some(instance) => Err(BuildError::UnknownFadeOut {
-                from: from.id().to_owned(),
-                to: to.id().to_owned(),
-                instance: instance.clone(),
-            }),
-            None => Ok(()),
-        }
+            .chain(
+                self.dissolve
+                    .fade_out
+                    .iter()
+                    .flat_map(|fade_out| &fade_out.instances),
+            )
+            .map(String::as_str)
+    }
+
+    /// A warning for each instance of `from` that the next scene fading in over it leaves painting
+    /// inside the frame of [`Self::to`] when the move ends, unfaded itself and riding or sitting in
+    /// no faded instance.
+    fn left_on_screen(&self, from: &dyn Scene, to: &dyn Scene) -> Vec<Diagnostic> {
+        let (Some(framing), Some(_)) = (self.to, &self.dissolve.fade_in) else {
+            return Vec::new();
+        };
+        let view = from.view_box();
+        let (width, height) = (view.width / framing.zoom, view.height / framing.zoom);
+        let frame = Rect::new(
+            framing.x - width / 2.0,
+            framing.y - height / 2.0,
+            width,
+            height,
+        );
+        let instances = &from.exit_state().instances;
+        let faded = |id: &str| {
+            let first = instances.get_key_value(id).map(|(key, _)| key.as_str());
+            std::iter::successors(first, |current| {
+                let instance = instances.get(*current)?;
+                instance.parent.as_deref().or(instance.inside.as_deref())
+            })
+            .any(|current| self.faded().any(|faded| faded == current))
+        };
+        instances
+            .iter()
+            .filter(|(id, instance)| {
+                let painted = instance.bounds.width.max(instance.bounds.height) * framing.zoom;
+                painted >= 0.5 && instance.bounds.intersects(&frame) && !faded(id)
+            })
+            .map(|(id, _)| Diagnostic {
+                code: DiagnosticCode::StillOnScreen,
+                severity: Severity::Warning,
+                message: format!(
+                    "`{}` → `{}`: `{id}` is still on screen when the camera move ends, so it vanishes at the switch",
+                    from.id(),
+                    to.id()
+                ),
+                location: Location {
+                    scene: Some(format!("{}→{}", from.id(), to.id())),
+                    instance: Some(id.clone()),
+                    ..Location::default()
+                },
+            })
+            .collect()
     }
 
     /// Seconds the fade-out takes before the camera moves over the outgoing scene.
@@ -149,22 +290,69 @@ impl Reframe {
         self.switch() + self.opening()
     }
 
+    /// Framings the camera takes over `outgoing`, which ends at `end`, until the switch.
+    fn closing_shots(&self, outgoing: &dyn Scene, end: f64) -> camera::Shots {
+        let framing = outgoing
+            .exit_state()
+            .camera
+            .unwrap_or_else(|| camera::whole(outgoing.view_box()));
+        match self.to {
+            Some(to) => camera::moving((framing, to), (end + self.fading(), &self.camera)),
+            None => camera::Shots::new(framing),
+        }
+    }
+
+    /// Opacity keys of the next scene fading in during the move, when the outgoing scene ends at
+    /// `end`.
+    fn fade_in_keys(&self, end: f64) -> Option<[Key; 2]> {
+        let fade_in = self.dissolve.fade_in.as_ref()?;
+        self.to?;
+        let (start, finish) = fade_in.span(end + self.fading());
+        Some([
+            Key::new(start, 0.0).eased(fade_in.easing.clone()),
+            step_key(finish, 1.0),
+        ])
+    }
+
     /// The last frame of `outgoing` held until [`Self::switch`] while the named instances fade out
-    /// and the camera then moves onto [`Self::to`].
+    /// and the camera then moves onto [`Self::to`], with the first frame of `incoming` fading in
+    /// over it through the framing that follows that move and cut at its own frame, its caption
+    /// held until the switch.
     #[must_use]
-    pub fn outgoing(&self, outgoing: &dyn Scene) -> Timeline {
+    pub fn outgoing(&self, outgoing: &dyn Scene, incoming: &dyn Scene) -> Timeline {
         let end = outgoing.duration().as_secs_f64();
+        let closing = self.closing_shots(outgoing, 0.0);
+        let switch = self.switch();
+        let entering = match (self.fade_in_keys(0.0), self.to) {
+            (Some(keys), Some(to)) => {
+                let mut entering = camera::hold(
+                    incoming,
+                    (0.0, switch),
+                    &incoming.entry_camera_track(),
+                    |framing| camera::Shots::new(self.from.unwrap_or(framing)),
+                );
+                camera::follow(&mut entering, "", &closing, to);
+                hold_captions(&mut entering, "", switch);
+                Some((keys, entering))
+            }
+            _ => None,
+        };
         let mut clip = camera::hold(
             outgoing,
-            (end, self.switch()),
+            (end, switch),
             &outgoing.exit_camera_track(),
-            |framing| match self.to {
-                Some(to) => camera::moving((framing, to), (self.fading(), &self.camera)),
-                None => camera::Shots::new(framing),
-            },
+            |_| closing,
         );
         self.fade_instances(outgoing, &mut clip.tracks, "", 0.0);
-        clip
+        let Some((keys, mut entering)) = entering else {
+            return clip;
+        };
+        let mut stack = Stack::new();
+        clip.prefix_ids("s0-");
+        stack.push(0, clip, vec![step_key(0.0, 1.0)]);
+        entering.prefix_ids("s1-");
+        stack.push(1, entering, keys.into());
+        stack.finish(outgoing.view_box(), switch)
     }
 
     /// The first frame of `incoming` held while the camera moves from [`Self::from`] onto its
@@ -186,51 +374,83 @@ impl Reframe {
             .map(|from| camera::clip(incoming, from, &self.camera));
         match entered {
             Some(entered) if self.switch() <= 0.0 => entered,
-            Some(entered) => switched(self.outgoing(outgoing), entered),
-            None => self.outgoing(outgoing),
+            Some(entered) => switched(self.outgoing(outgoing, incoming), entered),
+            None => self.outgoing(outgoing, incoming),
         }
     }
 
-    /// Fades out the named instances of `outgoing` among `tracks`, whose ids carry `prefix`, from
-    /// `start`.
+    /// Fades out the named instances of `outgoing` among `tracks`, whose ids carry `prefix`, ahead
+    /// of the move from `end` and during it.
     fn fade_instances(
         &self,
         outgoing: &dyn Scene,
         tracks: &mut BTreeMap<String, Track>,
         prefix: &str,
-        start: f64,
+        end: f64,
     ) {
-        let Some(fade_out) = &self.fade_out else {
-            return;
-        };
-        let end = start + fade_out.fade.duration.as_secs_f64();
-        let keys = |held: f64| {
-            [
-                Key::new(start, held).eased(fade_out.fade.easing.clone()),
-                Key::new(end, 0.0),
-            ]
-        };
-        let ids: Vec<String> = fade_out
-            .instances
+        let moving = end + self.fading();
+        let ahead = self
+            .fade_out
             .iter()
-            .map(|instance| format!("{prefix}{}", outgoing.exit_instance_track(instance)))
-            .collect();
-        for (_, track) in tracks.iter_mut().filter(|(id, _)| ids.contains(id)) {
-            match track
-                .channels
-                .iter_mut()
-                .find(|channel| channel.prop == Prop::Opacity)
-            {
-                Some(channel) => {
-                    let held = channel.value_at(start);
-                    channel.keys.extend(keys(held));
+            .map(|fade_out| (&fade_out.instances, (end, moving), &fade_out.fade.easing));
+        let during = self.dissolve.fade_out.iter().map(|fade_out| {
+            (
+                &fade_out.instances,
+                fade_out.fade.span(moving),
+                &fade_out.fade.easing,
+            )
+        });
+        for (instances, (start, finish), easing) in ahead.chain(during) {
+            let keys = |held: f64| {
+                [
+                    Key::new(start, held).eased(easing.clone()),
+                    Key::new(finish, 0.0),
+                ]
+            };
+            for instance in instances {
+                let id = format!("{prefix}{}", outgoing.exit_instance_track(instance));
+                if let Some(track) = tracks.get_mut(&id) {
+                    match track
+                        .channels
+                        .iter_mut()
+                        .find(|channel| channel.prop == Prop::Opacity)
+                    {
+                        Some(channel) => {
+                            let held = channel.value_at(start);
+                            channel.keys.extend(keys(held));
+                        }
+                        None => track
+                            .channels
+                            .push(Channel::new(Prop::Opacity, keys(1.0).into())),
+                    }
                 }
-                None => track
-                    .channels
-                    .push(Channel::new(Prop::Opacity, keys(1.0).into())),
             }
         }
     }
+}
+
+/// Hides every caption of `timeline` until `time`, each in a group whose id carries `prefix`.
+fn hold_captions(timeline: &mut Timeline, prefix: &str, time: f64) {
+    fn wrap(element: &mut Element, prefix: &str, time: f64, tracks: &mut BTreeMap<String, Track>) {
+        for inner in element.elements_mut() {
+            if inner.get("class") != Some(CAPTION_CLASS) {
+                wrap(inner, prefix, time, tracks);
+                continue;
+            }
+            let id = format!("{prefix}caption--held-{}", tracks.len());
+            let mut track = Track::new(Point::default());
+            track.channels.push(Channel::new(
+                Prop::Opacity,
+                vec![step_key(0.0, 0.0), step_key(time, 1.0)],
+            ));
+            tracks.insert(id.clone(), track);
+            let caption = std::mem::replace(inner, Element::new("g").with("id", id));
+            inner.push(caption);
+        }
+    }
+    let mut held = BTreeMap::new();
+    wrap(&mut timeline.root, prefix, time, &mut held);
+    timeline.tracks.extend(held);
 }
 
 /// `first` then `second`, switched in one frame when `first` ends.
@@ -273,7 +493,7 @@ pub enum Join {
     /// The states meet but for the framing, and the camera moves between them.
     Camera(CameraMove),
     /// A switch through stated framings of either scene, compared on the pixels alone.
-    Reframe(Reframe),
+    Reframe(Box<Reframe>),
 }
 
 impl Join {
@@ -302,7 +522,7 @@ enum Entrance {
     Compared,
     Cut,
     Camera(CameraMove),
-    Reframe(Reframe),
+    Reframe(Box<Reframe>),
 }
 
 /// Builds a [`Sequence`]; the caller decides the order.
@@ -358,7 +578,7 @@ impl SequenceBuilder {
     #[must_use]
     pub fn reframe(mut self, scene: Arc<dyn Scene>, reframe: Reframe) -> Self {
         self.scenes.push(scene);
-        self.entrances.push(Entrance::Reframe(reframe));
+        self.entrances.push(Entrance::Reframe(Box::new(reframe)));
         self
     }
 
@@ -423,6 +643,7 @@ impl SequenceBuilder {
                 }
                 Entrance::Reframe(reframe) => {
                     reframe.check(from.as_ref(), to.as_ref())?;
+                    diagnostics.extend(reframe.left_on_screen(from.as_ref(), to.as_ref()));
                     joins.push(Join::Reframe(reframe));
                     continue;
                 }
@@ -536,7 +757,8 @@ fn step_key(time: f64, value: f64) -> Key {
 }
 
 /// Moves the camera and fades out instances of scene `index`, whose `timeline` plays from `start`
-/// to `end`, through the joins on either side, and returns when the scene is first and last shown.
+/// to `end`, through the joins on either side, fades it in over the scene before through a
+/// dissolve, and returns when the scene is first and last shown.
 fn hand_over(
     scenes: &[Arc<dyn Scene>],
     joins: &[Join],
@@ -563,22 +785,17 @@ fn hand_over(
             framing(scene, scene.exit_state()),
             framing(next, next.entry_state()),
         );
-        camera::extend(track, view_box, moved, (end, camera));
+        camera::append(track, view_box, &camera::moving(moved, (end, camera)));
         shown_until += camera.duration.as_secs_f64();
     }
     if let Some(Join::Reframe(reframe)) = joins.get(index) {
         reframe.fade_instances(scene, &mut timeline.tracks, &prefix, end);
-        if let Some(to) = reframe.to
+        if reframe.to.is_some()
             && let Some(track) = timeline
                 .tracks
                 .get_mut(&format!("{prefix}{}", scene.exit_camera_track()))
         {
-            camera::onto(
-                track,
-                view_box,
-                to,
-                (end + reframe.fading(), &reframe.camera),
-            );
+            camera::append(track, view_box, &reframe.closing_shots(scene, end));
         }
         shown_until += reframe.switch();
     }
@@ -586,13 +803,20 @@ fn hand_over(
         .checked_sub(1)
         .and_then(|previous| joins[previous].reframe());
     let shown_from = start - entered.map_or(0.0, Reframe::opening);
-    if let Some(reframe) = entered
-        && let Some(from) = reframe.from
-        && let Some(track) = timeline
-            .tracks
-            .get_mut(&format!("{prefix}{}", scene.entry_camera_track()))
+    let Some(reframe) = entered else {
+        return (shown_from, shown_until);
+    };
+    let entry = format!("{prefix}{}", scene.entry_camera_track());
+    if let Some(from) = reframe.from
+        && let Some(track) = timeline.tracks.get_mut(&entry)
     {
         camera::lead(track, view_box, from, (shown_from, &reframe.camera));
+    }
+    if let (Some(to), Some(_)) = (reframe.to, &reframe.dissolve.fade_in) {
+        let previous = scenes[index - 1].as_ref();
+        let closing = reframe.closing_shots(previous, start - reframe.duration());
+        camera::follow(timeline, &prefix, &closing, to);
+        hold_captions(timeline, &prefix, shown_from);
     }
     (shown_from, shown_until)
 }
@@ -620,22 +844,27 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
         timeline.shift(start);
         let (shown_from, shown_until) =
             hand_over(scenes, joins, index, &mut timeline, (start, end), view_box);
-        let fade_in = index
-            .checked_sub(1)
-            .and_then(|previous| joins[previous].fade());
+        let entered = index.checked_sub(1).map(|previous| &joins[previous]);
         let fade_out = joins.get(index).and_then(Join::fade);
         let mut keys = Vec::new();
-        match fade_in {
-            _ if index == 0 => keys.push(step_key(0.0, 1.0)),
-            Some(fade) => {
+        match entered {
+            None => keys.push(step_key(0.0, 1.0)),
+            Some(Join::Fade(fade)) => {
                 keys.push(
                     Key::new(start - fade.duration.as_secs_f64(), 0.0).eased(fade.easing.clone()),
                 );
                 keys.push(Key::new(start, 1.0));
             }
-            None => {
-                keys.push(step_key(0.0, 0.0));
-                keys.push(step_key(shown_from, 1.0));
+            Some(join) => {
+                if let Some(dissolving) = join
+                    .reframe()
+                    .and_then(|reframe| reframe.fade_in_keys(start - reframe.duration()))
+                {
+                    keys.extend(dissolving);
+                } else {
+                    keys.push(step_key(0.0, 0.0));
+                    keys.push(step_key(shown_from, 1.0));
+                }
             }
         }
         if index + 1 < scenes.len() {
