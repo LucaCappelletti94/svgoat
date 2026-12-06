@@ -230,6 +230,66 @@ impl Affine {
     }
 }
 
+/// Ellipse centred on the origin, held as `M Mᵀ` for any linear map `M` taking the unit disk onto
+/// it, so one shape compares equal however it was mapped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ellipse {
+    horizontal: f64,
+    cross: f64,
+    vertical: f64,
+}
+
+impl Ellipse {
+    pub(crate) const POINT: Self = Self::circle(0.0);
+
+    /// The circle of `radius`.
+    #[must_use]
+    pub const fn circle(radius: f64) -> Self {
+        let square = radius * radius;
+        Self {
+            horizontal: square,
+            cross: 0.0,
+            vertical: square,
+        }
+    }
+
+    /// This ellipse mapped by the linear part of `transform`.
+    #[must_use]
+    pub fn mapped(self, transform: Affine) -> Self {
+        let [horizontal, vertical, cross_horizontal, cross_vertical, _, _] = transform.matrix();
+        Self {
+            horizontal: horizontal * horizontal * self.horizontal
+                + 2.0 * horizontal * cross_horizontal * self.cross
+                + cross_horizontal * cross_horizontal * self.vertical,
+            cross: horizontal * vertical * self.horizontal
+                + (horizontal * cross_vertical + vertical * cross_horizontal) * self.cross
+                + cross_horizontal * cross_vertical * self.vertical,
+            vertical: vertical * vertical * self.horizontal
+                + 2.0 * vertical * cross_vertical * self.cross
+                + cross_vertical * cross_vertical * self.vertical,
+        }
+    }
+
+    /// Distance from the centre to the tangent whose outward normal is the unit `direction`.
+    #[must_use]
+    pub fn reach(self, direction: Point) -> f64 {
+        (direction.x * direction.x * self.horizontal
+            + 2.0 * direction.x * direction.y * self.cross
+            + direction.y * direction.y * self.vertical)
+            .max(0.0)
+            .sqrt()
+    }
+
+    /// Half the width and half the height of the box bounding this ellipse.
+    #[must_use]
+    pub fn half_extents(self) -> (f64, f64) {
+        (
+            self.horizontal.max(0.0).sqrt(),
+            self.vertical.max(0.0).sqrt(),
+        )
+    }
+}
+
 /// Replaces `points` with the vertices of their convex hull in turning order.
 pub(crate) fn convex_hull(points: &mut Vec<Point>) {
     points.sort_unstable_by(|first, second| {
