@@ -361,10 +361,13 @@ fn check_attribute(
             reference(name, value)
         }
     } else if ATTRIBUTES.contains(&name) || PROPERTIES.contains(&name) {
-        if value_stays_inside(value, ids) {
+        if name == "d" && element.name == "path" && arc_too_large(value) {
+            OffenceKind::OversizedArc
+        } else if value_stays_inside(value, ids) {
             return;
+        } else {
+            reference(name, value)
         }
-        reference(name, value)
     } else {
         OffenceKind::Attribute(name.to_owned())
     };
@@ -380,6 +383,79 @@ fn reference(name: &str, value: &str) -> OffenceKind {
         attribute: name.to_owned(),
         value: value.to_owned(),
     }
+}
+
+const ARC_PIECES: f64 = 65_536.0;
+
+/// Must match the tolerance `svgtypes::SimplifyingPathParser` flattens arcs with.
+const ARC_TOLERANCE: f64 = 0.1;
+
+/// Whether an arc of the path data `data` flattens into more than [`ARC_PIECES`] cubic curves
+/// in `svgtypes::SimplifyingPathParser`, counted as `kurbo::Arc::append_iter` counts them.
+/// The walk reproduces the parser's current point, arcs included.
+fn arc_too_large(data: &str) -> bool {
+    use svgtypes::PathSegment as Segment;
+    let mut current = kurbo::Point::ZERO;
+    let mut start = current;
+    let end = |current: kurbo::Point, abs: bool, x: f64, y: f64| {
+        if abs {
+            kurbo::Point::new(x, y)
+        } else {
+            kurbo::Point::new(x + current.x, y + current.y)
+        }
+    };
+    for segment in svgtypes::PathParser::from(data).flatten() {
+        current = match segment {
+            Segment::MoveTo { abs, x, y } => {
+                start = end(current, abs, x, y);
+                start
+            }
+            Segment::LineTo { abs, x, y }
+            | Segment::CurveTo { abs, x, y, .. }
+            | Segment::SmoothCurveTo { abs, x, y, .. }
+            | Segment::Quadratic { abs, x, y, .. }
+            | Segment::SmoothQuadratic { abs, x, y } => end(current, abs, x, y),
+            Segment::HorizontalLineTo { abs, x } => {
+                kurbo::Point::new(if abs { x } else { x + current.x }, current.y)
+            }
+            Segment::VerticalLineTo { abs, y } => {
+                kurbo::Point::new(current.x, if abs { y } else { y + current.y })
+            }
+            Segment::ClosePath { .. } => start,
+            Segment::EllipticalArc {
+                abs,
+                rx,
+                ry,
+                x_axis_rotation,
+                large_arc,
+                sweep,
+                x,
+                y,
+            } => {
+                let to = end(current, abs, x, y);
+                let Some(arc) = kurbo::Arc::from_svg_arc(&kurbo::SvgArc {
+                    from: current,
+                    to,
+                    radii: kurbo::Vec2::new(rx, ry),
+                    x_rotation: x_axis_rotation.to_radians(),
+                    large_arc,
+                    sweep,
+                }) else {
+                    current = to;
+                    continue;
+                };
+                let per_turn = (1.1163 * arc.radii.x.max(arc.radii.y) / ARC_TOLERANCE)
+                    .powf(1.0 / 6.0)
+                    .max(3.999_999);
+                if per_turn * arc.sweep_angle.abs() / std::f64::consts::TAU > ARC_PIECES {
+                    return true;
+                }
+                arc.to_cubic_beziers(ARC_TOLERANCE, |_, _, point| current = point);
+                current
+            }
+        };
+    }
+    false
 }
 
 /// Whether functions in `value` are allowed, no `expression(` appears even quoted, and every

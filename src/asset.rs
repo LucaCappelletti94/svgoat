@@ -161,7 +161,7 @@ pub enum AssetError {
     /// A part inside groups whose transforms flatten it, so no pose of it can be drawn.
     #[error("part `{0}` sits in groups whose transforms flatten it")]
     FlattenedPart(String),
-    /// Active content, or references leaving the asset.
+    /// Active content, references leaving the asset, or arcs too large to flatten.
     #[error("asset content is not allowed:{}", Offence::list(.0))]
     Unsafe(Vec<Offence>),
 }
@@ -211,6 +211,9 @@ pub enum OffenceKind {
         /// The value as written.
         value: String,
     },
+    /// A path arc so large that flattening it into curves would exhaust memory.
+    #[error("an arc in `d` is too large to flatten")]
+    OversizedArc,
 }
 
 /// An asset parsed from SVG text.
@@ -222,6 +225,7 @@ pub enum OffenceKind {
 /// Loading refuses content outside an element and attribute allow-list (scripts, event handlers,
 /// `<style>`, `<foreignObject>`, links, raster images, SMIL animation) and references that do not
 /// name an element of the same asset, so a drawing from an untrusted author is safe to inline.
+/// It also refuses path arcs too large to flatten into curves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SvgAsset {
     info: AssetInfo,
