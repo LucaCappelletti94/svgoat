@@ -845,6 +845,67 @@ fn a_reframe_fades_out_switches_and_moves_from_its_framing() {
 }
 
 #[test]
+fn a_reframe_without_fade_out_switches_when_the_outgoing_scene_ends() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, close) = reframed_pair(&registry, &theme);
+    let unfaded = SequenceBuilder::new("cut-in")
+        .scene(wide)
+        .reframe(close, reframe(2.0, &[]))
+        .build()
+        .unwrap();
+    assert_eq!(unfaded.output.offsets(), [0.0, 3.0]);
+    let playlist = Playlist::from_sequence(&unfaded.output);
+    assert!(playlist.scenes[0].entrance.lead().is_none());
+    assert!((playlist.scenes[1].entrance.lead().unwrap().duration - 1.0).abs() < 1e-9);
+    let mut gallery = Gallery::new(GalleryConfig {
+        title: "Camera".into(),
+        issue_url: None,
+        issue_template: None,
+        player_url: None,
+    });
+    gallery
+        .playlist(&unfaded.output, &unfaded.diagnostics)
+        .unwrap();
+    let site = gallery.build();
+    let index = site
+        .files
+        .iter()
+        .find(|file| file.path == "index.html")
+        .unwrap();
+    let html = std::str::from_utf8(&index.contents).unwrap();
+    assert!(
+        html.contains("<li>shot · reframe from (250.0, 125.0) ×2.00 in 1 s</li>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_reframe_fades_out_instances_of_a_nested_outgoing_sequence() {
+    let (registry, theme) = (registry(), theme());
+    let (_, close) = reframed_pair(&registry, &theme);
+    let wide = builder(&registry, &theme)
+        .step("fade", &["pin"], 0.0, 2.0, Params::new().with("to", 0.5))
+        .build()
+        .unwrap()
+        .output;
+    let inner = SequenceBuilder::new("inner")
+        .scene(Arc::new(wide))
+        .build()
+        .unwrap()
+        .output;
+    let outer = SequenceBuilder::new("outer")
+        .scene(Arc::new(inner))
+        .reframe(close, reframe(2.0, &["pin"]))
+        .build()
+        .unwrap()
+        .output;
+    let tracks = &outer.timeline().tracks;
+    assert!((tracks["s0-s0-pin"].pose_at(2.25).opacity - 0.25).abs() < 1e-9);
+    assert_eq!(tracks["s0-s0-pin"].pose_at(2.5).opacity, 0.0);
+    assert_eq!(tracks["s0-s0-item"].pose_at(2.5).opacity, 1.0);
+}
+
+#[test]
 fn a_reframe_needs_a_drawable_framing_and_instances_the_outgoing_scene_ends_with() {
     let (registry, theme) = (registry(), theme());
     let (wide, close) = reframed_pair(&registry, &theme);

@@ -145,11 +145,7 @@ impl Reframe {
         if self.fading() <= 0.0 {
             return entered;
         }
-        let clips: [Arc<dyn Scene>; 2] = [
-            Arc::new(Clip(self.outgoing(outgoing))),
-            Arc::new(Clip(entered)),
-        ];
-        compose(&clips, &[Join::Cut], incoming.view_box()).0
+        switched(self.outgoing(outgoing), entered)
     }
 
     /// Fades out the named instances of `outgoing` among `tracks`, whose ids carry `prefix`, from
@@ -171,11 +167,12 @@ impl Reframe {
                 Key::new(end, 0.0),
             ]
         };
-        for instance in &fade_out.instances {
-            let id = format!("{prefix}{}", outgoing.exit_instance_track(instance));
-            let Some(track) = tracks.get_mut(&id) else {
-                continue;
-            };
+        let ids: Vec<String> = fade_out
+            .instances
+            .iter()
+            .map(|instance| format!("{prefix}{}", outgoing.exit_instance_track(instance)))
+            .collect();
+        for (_, track) in tracks.iter_mut().filter(|(id, _)| ids.contains(id)) {
             match track
                 .channels
                 .iter_mut()
@@ -193,43 +190,17 @@ impl Reframe {
     }
 }
 
-/// A held clip on either side of the switch of a [`Reframe`].
-struct Clip(Timeline);
-
-static UNCOMPARED: SceneState = SceneState {
-    instances: BTreeMap::new(),
-    overlays: BTreeMap::new(),
-    camera: None,
-};
-
-impl Scene for Clip {
-    fn id(&self) -> &'static str {
-        "clip"
-    }
-
-    fn view_box(&self) -> ViewBox {
-        self.0.view_box
-    }
-
-    fn duration(&self) -> Duration {
-        Duration::from_secs_f64(self.0.duration)
-    }
-
-    fn entry_state(&self) -> &SceneState {
-        &UNCOMPARED
-    }
-
-    fn exit_state(&self) -> &SceneState {
-        &UNCOMPARED
-    }
-
-    fn timeline(&self) -> &Timeline {
-        &self.0
-    }
-
-    fn assets_used(&self) -> Vec<&str> {
-        Vec::new()
-    }
+/// `first` then `second`, switched in one frame when `first` ends.
+fn switched(mut first: Timeline, mut second: Timeline) -> Timeline {
+    let switch = first.duration;
+    let (view_box, duration) = (second.view_box, switch + second.duration);
+    let mut stack = Stack::new();
+    first.prefix_ids("s0-");
+    stack.push(0, first, vec![step_key(0.0, 1.0), Key::new(switch, 0.0)]);
+    second.prefix_ids("s1-");
+    second.shift(switch);
+    stack.push(1, second, vec![step_key(0.0, 0.0), step_key(switch, 1.0)]);
+    stack.finish(view_box, duration)
 }
 
 /// What to do when consecutive scenes do not join.
@@ -533,41 +504,38 @@ fn hand_over(
     let scene = scenes[index].as_ref();
     let prefix = format!("s{index}-");
     let mut shown_until = end;
-    match joins.get(index) {
-        Some(Join::Camera(camera)) => {
-            if let Some(track) = timeline
-                .tracks
-                .get_mut(&format!("{prefix}{}", scene.exit_camera_track()))
-            {
-                let framing = |scene: &dyn Scene, state: &SceneState| {
-                    state
-                        .camera
-                        .unwrap_or_else(|| camera::whole(scene.view_box()))
-                };
-                let next = scenes[index + 1].as_ref();
-                let moved = (
-                    framing(scene, scene.exit_state()),
-                    framing(next, next.entry_state()),
-                );
-                camera::extend(track, view_box, moved, (end, camera));
-                shown_until += camera.duration.as_secs_f64();
-            }
-        }
-        Some(Join::Reframe(reframe)) => {
-            reframe.fade_instances(scene, &mut timeline.tracks, &prefix, end);
-            shown_until += reframe.fading();
-        }
-        _ => {}
+    if let Some(Join::Camera(camera)) = joins.get(index)
+        && let Some(track) = timeline
+            .tracks
+            .get_mut(&format!("{prefix}{}", scene.exit_camera_track()))
+    {
+        let framing = |scene: &dyn Scene, state: &SceneState| {
+            state
+                .camera
+                .unwrap_or_else(|| camera::whole(scene.view_box()))
+        };
+        let next = scenes[index + 1].as_ref();
+        let moved = (
+            framing(scene, scene.exit_state()),
+            framing(next, next.entry_state()),
+        );
+        camera::extend(track, view_box, moved, (end, camera));
+        shown_until += camera.duration.as_secs_f64();
     }
-    let mut shown_from = start;
-    if let Some(Join::Reframe(reframe)) = index.checked_sub(1).map(|previous| &joins[previous]) {
-        shown_from -= reframe.camera.duration.as_secs_f64();
-        if let Some(track) = timeline
+    if let Some(Join::Reframe(reframe)) = joins.get(index) {
+        reframe.fade_instances(scene, &mut timeline.tracks, &prefix, end);
+        shown_until += reframe.fading();
+    }
+    let entered = index
+        .checked_sub(1)
+        .and_then(|previous| joins[previous].reframe());
+    let shown_from = start - entered.map_or(0.0, |reframe| reframe.camera.duration.as_secs_f64());
+    if let Some(reframe) = entered
+        && let Some(track) = timeline
             .tracks
             .get_mut(&format!("{prefix}{}", scene.entry_camera_track()))
-        {
-            camera::lead(track, view_box, reframe.from, (shown_from, &reframe.camera));
-        }
+    {
+        camera::lead(track, view_box, reframe.from, (shown_from, &reframe.camera));
     }
     (shown_from, shown_until)
 }
@@ -586,9 +554,7 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
         }
     }
     let total = clock;
-    let mut root = Element::new("g");
-    let mut defs: Vec<Element> = Vec::new();
-    let mut tracks = BTreeMap::new();
+    let mut stack = Stack::new();
     for (index, scene) in scenes.iter().enumerate() {
         let start = offsets[index];
         let end = start + scene.duration().as_secs_f64();
@@ -597,12 +563,6 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
         timeline.shift(start);
         let (shown_from, shown_until) =
             hand_over(scenes, joins, index, &mut timeline, (start, end), view_box);
-        for def in timeline.defs {
-            if !defs.iter().any(|existing| existing.id() == def.id()) {
-                defs.push(def);
-            }
-        }
-        tracks.extend(timeline.tracks);
         let fade_in = index
             .checked_sub(1)
             .and_then(|previous| joins[previous].fade());
@@ -633,24 +593,54 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
                 None => keys.push(Key::new(shown_until, 0.0)),
             }
         }
+        stack.push(index, timeline, keys);
+    }
+    (stack.finish(view_box, total), offsets)
+}
+
+/// Timelines embedded side by side, each in a group whose opacity shows it.
+struct Stack {
+    root: Element,
+    defs: Vec<Element>,
+    tracks: BTreeMap<String, Track>,
+}
+
+impl Stack {
+    fn new() -> Self {
+        Self {
+            root: Element::new("g"),
+            defs: Vec::new(),
+            tracks: BTreeMap::new(),
+        }
+    }
+
+    /// Embeds `timeline`, its ids prefixed with `s{index}-`, in group `s{index}` shown by `keys`.
+    fn push(&mut self, index: usize, timeline: Timeline, keys: Vec<Key>) {
+        for def in timeline.defs {
+            if !self.defs.iter().any(|existing| existing.id() == def.id()) {
+                self.defs.push(def);
+            }
+        }
+        self.tracks.extend(timeline.tracks);
         let id = format!("s{index}");
         let mut track = Track::new(Point::default());
         track.channels.push(Channel::new(Prop::Opacity, keys));
-        tracks.insert(id.clone(), track);
+        self.tracks.insert(id.clone(), track);
         let mut group = Element::new("g").with("id", id);
         group.children.push(Node::Element(timeline.root));
-        root.push(group);
+        self.root.push(group);
     }
-    (
+
+    /// The embedded timelines as one of `duration` seconds.
+    fn finish(self, view_box: ViewBox, duration: f64) -> Timeline {
         Timeline {
             view_box,
-            duration: total,
-            defs,
-            root,
-            tracks,
-        },
-        offsets,
-    )
+            duration,
+            defs: self.defs,
+            root: self.root,
+            tracks: self.tracks,
+        }
+    }
 }
 
 impl Scene for Sequence {
