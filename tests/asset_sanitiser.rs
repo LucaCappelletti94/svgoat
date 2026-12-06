@@ -340,3 +340,41 @@ fn oversized_documents_and_doctypes_are_refused() {
         Err(AssetError::Xml(XmlError::Syntax(_)))
     ));
 }
+
+#[test]
+fn arcs_too_large_to_flatten_are_refused() {
+    let arc_to_far = "A1 1 0 0 0 1e40 1";
+    for data in [
+        "M48 1444444444444444444444444444444444444444444444444444444444444444444444444443A25 25 0 1 0,5 5l 30",
+        "M0 0A1e40 1e40 0 1 0 1e40 0",
+        "M0 0A1e-4 1 0 1 0 1e30 1e30",
+        "M1e40 0a1 1 0 0 0 1e40 1",
+        &format!("M0 0L1e40 0Z{arc_to_far}"),
+        &format!("M0 0L1e40 0Zl0 0{arc_to_far}"),
+    ] {
+        assert_eq!(
+            offences(&asset(&format!(r#"<path d="{data}"/>"#))),
+            [offence("svg/path", OffenceKind::OversizedArc)],
+            "{data}",
+        );
+    }
+    for data in [
+        "M0 0A1e9 1e9 0 1 0 5 5",
+        "M5 50a45 45 0 1 1 90 0a45 45 0 1 1 -90 0Z",
+        "M0 0A0 1e300 0 1 0 5 5",
+        "M1e40 0a1 1 0 0 0 1 0",
+        &format!("M1e40 0L0 0Zm0 0{arc_to_far}"),
+        &format!("M0 0H1e40{arc_to_far}"),
+        &format!("M0 0h1e40V0{arc_to_far}"),
+        &format!("M0 0C1 1 2 2 1e40 0{arc_to_far}"),
+        &format!("M0 0S1 1 1e40 0{arc_to_far}"),
+        &format!("M0 0Q1 1 1e40 0{arc_to_far}"),
+        &format!("M0 0T1e40 0{arc_to_far}"),
+        &format!("M0 0A0 0 0 0 0 1e40 0{arc_to_far}"),
+    ] {
+        assert!(
+            SvgAsset::parse(&asset(&format!(r#"<path d="{data}"/>"#))).is_ok(),
+            "{data}"
+        );
+    }
+}
