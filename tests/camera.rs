@@ -8,14 +8,15 @@ use svgoat::camera::CAMERA_ID;
 use svgoat::compile::{self, CAPTION_CLASS};
 use svgoat::gallery::{Gallery, GalleryConfig};
 use svgoat::manifest::Manifest;
-use svgoat::playlist::Playlist;
+use svgoat::playlist::{Entrance, Playlist};
 use svgoat::state::{CameraState, DifferenceKind};
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::time::Easing;
 use svgoat::timeline::Pose;
 use svgoat::{
-    BuildError, CameraError, CameraMove, Join, ParamValue, Params, Point, Rect, Registry,
-    RenderCtx, Scene, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
+    BuildError, CameraError, CameraMove, Fade, FadeOut, Join, ParamValue, Params, Point, Rect,
+    Reframe, Registry, RenderCtx, Scene, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset,
+    Theme,
 };
 
 /// A box whose origin is its bottom centre, so its box centre sits 10 units above it.
@@ -447,8 +448,10 @@ fn a_camera_join_moves_the_framing_between_scenes() {
     let value = serde_json::to_value(&manifest).unwrap();
     assert_eq!(value["playlists"][0]["cameras"], serde_json::json!([1.0]));
     let playlist = Playlist::from_sequence(&sequence);
-    assert!(playlist.scenes[0].camera.is_none());
-    let clip = playlist.scenes[1].camera.as_ref().unwrap();
+    assert!(playlist.scenes[0].entrance.is_compared());
+    let Entrance::Camera(clip) = &playlist.scenes[1].entrance else {
+        panic!("{:?}", playlist.scenes[1].entrance);
+    };
     assert!((clip.duration - 1.0).abs() < 1e-9);
     assert!(clip.svg.contains("@keyframes"), "{}", clip.svg);
     assert!(clip.svg.contains(CAMERA_ID), "{}", clip.svg);
@@ -544,7 +547,7 @@ fn a_camera_join_clip_holds_the_first_frame_of_the_next_scene() {
         .build()
         .unwrap();
     let playlist = Playlist::from_sequence(&built.output);
-    let clip = &playlist.scenes[1].camera.as_ref().unwrap().svg;
+    let clip = &playlist.scenes[1].entrance.lead().unwrap().svg;
     assert!(
         clip.contains(r#"<g id="next-move-late" opacity="0">"#),
         "{clip}"
@@ -646,7 +649,7 @@ fn playlist_camera_clips_move_into_nested_sequences() {
         .unwrap()
         .output;
     let playlist = Playlist::from_sequence(&outer);
-    let clip = &playlist.scenes[1].camera.as_ref().unwrap().svg;
+    let clip = &playlist.scenes[1].entrance.lead().unwrap().svg;
     assert!(clip.contains("@keyframes"), "{clip}");
     assert!(clip.contains("s0-camera--frame"), "{clip}");
 }
@@ -696,10 +699,262 @@ fn a_camera_join_moves_on_its_easing() {
     }
     let clip = |easing: &Easing| {
         Playlist::from_sequence(&joined(easing)).scenes[1]
-            .camera
-            .clone()
+            .entrance
+            .lead()
             .unwrap()
             .svg
+            .clone()
     };
     assert_ne!(clip(&Easing::SMOOTH), clip(&closing));
+}
+
+/// `shot`, then `close`, which draws a box at half size where a framing at zoom 2 centred on
+/// (250, 125) shows it over the `item` of `shot`.
+fn reframed_pair(registry: &Registry, theme: &Theme) -> (Arc<StandardScene>, Arc<StandardScene>) {
+    let wide = builder(registry, theme).build().unwrap().output;
+    let close = SceneBuilder::new("close", VIEW, Duration::from_secs(1), registry, theme)
+        .instance_spec(svgoat::InstanceSpec::new("small", "box", [200.0, 150.0]).scale(0.5))
+        .build()
+        .unwrap()
+        .output;
+    (Arc::new(wide), Arc::new(close))
+}
+
+/// A reframe into `close` through a framing at `zoom` centred on (250, 125), fading out `fading`
+/// over half a second.
+fn reframe(zoom: f64, fading: &[&str]) -> Reframe {
+    Reframe {
+        from: camera(250.0, 125.0, zoom),
+        camera: CameraMove::new(Duration::from_secs(1)),
+        fade_out: (!fading.is_empty()).then(|| FadeOut {
+            instances: fading
+                .iter()
+                .map(|instance| (*instance).to_owned())
+                .collect(),
+            fade: Fade {
+                duration: Duration::from_millis(500),
+                easing: Easing::Linear,
+            },
+        }),
+    }
+}
+
+#[test]
+fn a_reframe_fades_out_switches_and_moves_from_its_framing() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, close) = reframed_pair(&registry, &theme);
+    let joined = reframe(2.0, &["pin"]);
+    let built = SequenceBuilder::new("closer")
+        .scene(wide)
+        .reframe(close, joined.clone())
+        .deny_warnings()
+        .build()
+        .unwrap();
+    let sequence = &built.output;
+    assert_eq!(sequence.joins(), [Join::Reframe(joined)]);
+    assert_eq!(sequence.offsets(), [0.0, 3.5]);
+    let tracks = &sequence.timeline().tracks;
+    let opacity = |id: &str, time: f64| tracks[id].pose_at(time).opacity;
+    assert_eq!(opacity("s0-pin", 2.0), 1.0);
+    assert!((opacity("s0-pin", 2.25) - 0.5).abs() < 1e-9);
+    assert_eq!(opacity("s0-pin", 2.5), 0.0);
+    assert_eq!(opacity("s0-item", 2.5), 1.0);
+    assert_eq!((opacity("s0", 2.49), opacity("s1", 2.49)), (1.0, 0.0));
+    assert_eq!((opacity("s0", 2.51), opacity("s1", 2.51)), (0.0, 1.0));
+    let entering = &tracks[&format!("s1-{CAMERA_ID}")];
+    let framed = |time: f64| {
+        let pose = entering.pose_at(time);
+        let centre = VIEW.center();
+        (
+            Point::new(
+                centre.x - pose.translate_x / pose.scale_x,
+                centre.y - pose.translate_y / pose.scale_x,
+            ),
+            pose.scale_x,
+            pose.stroke,
+        )
+    };
+    let (centre, zoom, stroke) = framed(2.5);
+    assert!(
+        near(centre, Point::new(250.0, 125.0), 1e-9) && (zoom - 2.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+    assert!((stroke - 0.5).abs() < 1e-9, "{stroke}");
+    let (_, zoom, _) = framed(3.0);
+    let expected = 2.0 - Easing::SMOOTH.apply(0.5);
+    assert!((zoom - expected).abs() < 1e-9, "{zoom} {expected}");
+    let (centre, zoom, _) = framed(3.5);
+    assert!(
+        near(centre, VIEW.center(), 1e-9) && (zoom - 1.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+
+    let mut manifest = Manifest::default();
+    manifest.add_playlist(sequence);
+    let value = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(
+        value["playlists"][0]["reframes"],
+        serde_json::json!([{
+            "from": { "x": 250.0, "y": 125.0, "zoom": 2.0 },
+            "camera": 1.0,
+            "fade_out": ["pin"],
+            "fade_out_seconds": 0.5
+        }])
+    );
+    let playlist = Playlist::from_sequence(sequence);
+    let Entrance::Reframe(clip) = &playlist.scenes[1].entrance else {
+        panic!("{:?}", playlist.scenes[1].entrance);
+    };
+    assert!((clip.duration - 1.5).abs() < 1e-9);
+    assert!(clip.svg.contains("@keyframes"), "{}", clip.svg);
+    assert!(
+        clip.svg.contains(r#"id="close-move-s0-pin""#),
+        "{}",
+        clip.svg
+    );
+    assert!(
+        clip.svg
+            .contains(&format!(r#"id="close-move-s1-{CAMERA_ID}""#)),
+        "{}",
+        clip.svg
+    );
+    assert_eq!(
+        serde_json::to_value(&playlist).unwrap()["scenes"][1]["entrance"]["kind"],
+        "reframe"
+    );
+    let mut gallery = Gallery::new(GalleryConfig {
+        title: "Camera".into(),
+        issue_url: None,
+        issue_template: None,
+        player_url: None,
+    });
+    gallery.playlist(sequence, &built.diagnostics).unwrap();
+    let site = gallery.build();
+    let index = site
+        .files
+        .iter()
+        .find(|file| file.path == "index.html")
+        .unwrap();
+    let html = std::str::from_utf8(&index.contents).unwrap();
+    assert!(
+        html.contains(
+            "<li>shot · reframe from (250.0, 125.0) ×2.00 in 1 s after fading out pin in 0.5 s</li>"
+        ),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_reframe_without_fade_out_switches_when_the_outgoing_scene_ends() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, close) = reframed_pair(&registry, &theme);
+    let unfaded = SequenceBuilder::new("cut-in")
+        .scene(wide)
+        .reframe(close, reframe(2.0, &[]))
+        .build()
+        .unwrap();
+    assert_eq!(unfaded.output.offsets(), [0.0, 3.0]);
+    let playlist = Playlist::from_sequence(&unfaded.output);
+    assert!(playlist.scenes[0].entrance.lead().is_none());
+    assert!((playlist.scenes[1].entrance.lead().unwrap().duration - 1.0).abs() < 1e-9);
+    let mut gallery = Gallery::new(GalleryConfig {
+        title: "Camera".into(),
+        issue_url: None,
+        issue_template: None,
+        player_url: None,
+    });
+    gallery
+        .playlist(&unfaded.output, &unfaded.diagnostics)
+        .unwrap();
+    let site = gallery.build();
+    let index = site
+        .files
+        .iter()
+        .find(|file| file.path == "index.html")
+        .unwrap();
+    let html = std::str::from_utf8(&index.contents).unwrap();
+    assert!(
+        html.contains("<li>shot · reframe from (250.0, 125.0) ×2.00 in 1 s</li>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_reframe_fades_out_instances_of_a_nested_outgoing_sequence() {
+    let (registry, theme) = (registry(), theme());
+    let (_, close) = reframed_pair(&registry, &theme);
+    let wide = builder(&registry, &theme)
+        .step("fade", &["pin"], 0.0, 2.0, Params::new().with("to", 0.5))
+        .build()
+        .unwrap()
+        .output;
+    let inner = SequenceBuilder::new("inner")
+        .scene(Arc::new(wide))
+        .build()
+        .unwrap()
+        .output;
+    let outer = SequenceBuilder::new("outer")
+        .scene(Arc::new(inner))
+        .reframe(close, reframe(2.0, &["pin"]))
+        .build()
+        .unwrap()
+        .output;
+    let tracks = &outer.timeline().tracks;
+    assert!((tracks["s0-s0-pin"].pose_at(2.25).opacity - 0.25).abs() < 1e-9);
+    assert_eq!(tracks["s0-s0-pin"].pose_at(2.5).opacity, 0.0);
+    assert_eq!(tracks["s0-s0-item"].pose_at(2.5).opacity, 1.0);
+}
+
+#[test]
+fn a_reframe_needs_a_drawable_framing_and_instances_the_outgoing_scene_ends_with() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, close) = reframed_pair(&registry, &theme);
+    let attempt = |reframe: Reframe| {
+        SequenceBuilder::new("closer")
+            .scene(wide.clone())
+            .reframe(close.clone(), reframe)
+            .build()
+            .err()
+    };
+    assert_eq!(
+        attempt(reframe(0.0, &[])),
+        Some(BuildError::ReframeFraming {
+            from: "shot".into(),
+            to: "close".into(),
+            framing: camera(250.0, 125.0, 0.0),
+        })
+    );
+    let mut unbounded = reframe(2.0, &[]);
+    unbounded.from.x = f64::INFINITY;
+    assert!(matches!(
+        attempt(unbounded),
+        Some(BuildError::ReframeFraming { .. })
+    ));
+    assert_eq!(
+        attempt(reframe(2.0, &["pin", "small"])),
+        Some(BuildError::UnknownFadeOut {
+            from: "shot".into(),
+            to: "close".into(),
+            instance: "small".into(),
+        })
+    );
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn a_reframe_seam_compares_the_faded_last_frame_with_the_stated_framing() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, close) = reframed_pair(&registry, &theme);
+    let renderer = svgoat::render::Renderer::new();
+    let difference = |reframe: Reframe| {
+        renderer
+            .reframe_difference(wide.as_ref(), close.as_ref(), &reframe, 400)
+            .unwrap()
+    };
+    let matched = difference(reframe(2.0, &["pin"]));
+    let unfaded = difference(reframe(2.0, &[]));
+    let off = difference(reframe(2.1, &["pin"]));
+    assert!(matched < 1e-3, "{matched}");
+    assert!(unfaded > 1e-3, "{unfaded}");
+    assert!(off > 1e-3, "{off}");
 }

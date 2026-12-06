@@ -49,6 +49,10 @@ pub trait Scene: Send + Sync {
     fn exit_camera_track(&self) -> Cow<'_, str> {
         self.entry_camera_track()
     }
+    /// Track identifier in [`Scene::timeline`] of `instance`, visible at exit.
+    fn exit_instance_track<'name>(&self, instance: &'name str) -> Cow<'name, str> {
+        Cow::Borrowed(instance)
+    }
     /// Step id and description, placeholders already filled in.
     fn caption(&self) -> Option<&Caption> {
         None

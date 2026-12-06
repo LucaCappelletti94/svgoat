@@ -204,6 +204,7 @@ pub struct SceneState {
 
 /// What the camera frames.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CameraState {
     /// Frame centre, horizontal, in scene units.
     pub x: f64,

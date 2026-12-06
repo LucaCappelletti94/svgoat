@@ -105,7 +105,8 @@ const frame = '<style>svg { display: block; width: 100%; height: auto; }</style>
 function show(nextIndex, checkJoin = true) {
   cancelTick();
   const differences = index >= 0 && checkJoin ? player.differences(index, nextIndex) : '';
-  const move = checkJoin && playing && !preference.matches && nextIndex === index + 1 ? scenes[nextIndex].camera : undefined;
+  const lead = scenes[nextIndex].entrance?.svg ? scenes[nextIndex].entrance : undefined;
+  const move = checkJoin && playing && !preference.matches && nextIndex === index + 1 ? lead : undefined;
   warning.textContent = differences ? `Scene join differs\n${differences}` : '';
   outgoing?.remove();
   outgoing = current;

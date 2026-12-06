@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use svgoat::playlist::Playlist;
+use svgoat::state::CameraState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    CameraMove, Params, Rect, Registry, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset,
-    Theme,
+    CameraMove, Params, Rect, Reframe, Registry, SceneBuilder, SequenceBuilder, StandardScene,
+    SvgAsset, Theme,
 };
 use svgoat_player::Player;
 
@@ -143,4 +144,34 @@ fn camera_moves_leave_the_framing_out_of_the_join_report() {
     assert_eq!(player.differences(0, 1).unwrap(), "");
     let back = player.differences(1, 0).unwrap();
     assert!(back.contains("camera — Camera — "), "{back}");
+}
+
+#[test]
+fn reframes_report_no_state_differences_into_the_scene_they_enter() {
+    let (registry, theme) = fixture();
+    let first = moving(&registry, &theme, "first", 20.0, 60.0);
+    let elsewhere = moving(&registry, &theme, "elsewhere", 150.0, 180.0);
+    let reframed = SequenceBuilder::new("reframed")
+        .scene(Arc::new(first))
+        .reframe(
+            Arc::new(elsewhere),
+            Reframe {
+                from: CameraState {
+                    x: 190.0,
+                    y: 50.0,
+                    zoom: 1.0,
+                },
+                camera: CameraMove::new(Duration::from_millis(500)),
+                fade_out: None,
+            },
+        )
+        .deny_warnings()
+        .build()
+        .unwrap()
+        .output;
+    let player =
+        Player::new(&serde_json::to_string(&Playlist::from_sequence(&reframed)).unwrap()).unwrap();
+    assert_eq!(player.differences(0, 1).unwrap(), "");
+    let back = player.differences(1, 0).unwrap();
+    assert!(back.starts_with("marker — Position — "), "{back}");
 }

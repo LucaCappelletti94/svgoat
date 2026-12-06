@@ -458,7 +458,7 @@ fn cut_entries_join_mismatched_scenes_under_deny_warnings() {
     let playlist: Value =
         serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
             .unwrap();
-    assert_eq!(playlist["scenes"][1]["cut"], true);
+    assert_eq!(playlist["scenes"][1]["entrance"], json!({ "kind": "cut" }));
 
     project.replace("playlists.toml", "cut = true", "cut = false");
     assert_failure(
@@ -590,8 +590,9 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
     let playlist: Value =
         serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
             .unwrap();
-    assert_eq!(playlist["scenes"][1]["camera"]["duration"], 0.5);
-    let smooth = playlist["scenes"][1]["camera"]["svg"].clone();
+    assert_eq!(playlist["scenes"][1]["entrance"]["kind"], "camera");
+    assert_eq!(playlist["scenes"][1]["entrance"]["duration"], 0.5);
+    let smooth = playlist["scenes"][1]["entrance"]["svg"].clone();
     let eased = "{ scene = \"s2-mix\", camera = 0.5, easing = \"bezier(0.65,0,0.35,1)\" }";
     project.replace(
         "playlists.toml",
@@ -603,7 +604,7 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
     let playlist: Value =
         serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
             .unwrap();
-    assert_ne!(playlist["scenes"][1]["camera"]["svg"], smooth);
+    assert_ne!(playlist["scenes"][1]["entrance"]["svg"], smooth);
     project.replace(
         "playlists.toml",
         eased,
@@ -632,7 +633,7 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
         );
         assert_failure(
             &project.run("build", &["output"]),
-            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds with an optional easing",
+            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds with an optional easing, `from` framing and, after `from`, `fade-out` of positive seconds",
         );
         project.replace(
             "playlists.toml",
@@ -640,4 +641,91 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
             "{ scene = \"s2-mix\", camera = 0.5 }",
         );
     }
+}
+
+#[test]
+fn reframe_entries_switch_through_their_framing_and_compare_the_pixels() {
+    let project = ProjectDirectory::new();
+    let whole = "{ scene = \"s2-mix\", camera = 0.5, from = { x = 240.0, y = 135.0, zoom = 1.0 } }";
+    project.replace("playlists.toml", "\"s2-mix\"", whole);
+    let output = project.run("build", &["output", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["playlists"][0]["reframes"],
+        json!([{ "from": { "x": 240.0, "y": 135.0, "zoom": 1.0 }, "camera": 0.5, "fade_out": [], "fade_out_seconds": 0.0 }])
+    );
+    assert_eq!(manifest["playlists"][0]["cameras"], json!([null]));
+    let playlist: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
+            .unwrap();
+    assert_eq!(playlist["scenes"][1]["entrance"]["kind"], "reframe");
+    assert_eq!(playlist["scenes"][1]["entrance"]["duration"], 0.5);
+
+    let closer = whole.replace("zoom = 1.0", "zoom = 1.2");
+    project.replace("playlists.toml", whole, &closer);
+    let output = project.run("check", &[]);
+    assert!(
+        diagnostics(&output).contains(
+            "warning[SeamDifference] demo: `s1-pour` → `s2-mix` last and first frames differ by"
+        ),
+        "{}",
+        diagnostics(&output)
+    );
+    project.replace("playlists.toml", &closer, whole);
+
+    let faded = format!(
+        "{}, fade-out = {{ instances = [\"bottle\"], seconds = 0.2, easing = \"bezier(0.37,0,0.63,1)\" }} }}",
+        whole.strip_suffix(" }").unwrap()
+    );
+    project.replace("playlists.toml", whole, &faded);
+    let output = project.run("build", &["output"]);
+    assert!(
+        diagnostics(&output).contains("warning[SeamDifference]"),
+        "{}",
+        diagnostics(&output)
+    );
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["playlists"][0]["reframes"][0]["fade_out"],
+        json!(["bottle"])
+    );
+    assert_eq!(
+        manifest["playlists"][0]["reframes"][0]["fade_out_seconds"],
+        0.2
+    );
+    let playlist: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
+            .unwrap();
+    assert_eq!(playlist["scenes"][1]["entrance"]["duration"], 0.7);
+
+    let ghost = faded.replace("\"bottle\"", "\"ghost\"");
+    project.replace("playlists.toml", &faded, &ghost);
+    assert_failure(
+        &project.run("check", &[]),
+        "`s1-pour` → `s2-mix`: fade-out names `ghost`, which `s1-pour` does not end with",
+    );
+    project.replace("playlists.toml", &ghost, whole);
+
+    for entry in [
+        "{ scene = \"s2-mix\", camera = 0.5, fade-out = { instances = [\"bottle\"], seconds = 0.2 } }",
+        "{ scene = \"s2-mix\", camera = 0.5, from = { x = 240.0, y = 135.0, zoom = 1.0 }, fade-out = { instances = [\"bottle\"], seconds = 0.0 } }",
+        "{ scene = \"s2-mix\", cut = true, from = { x = 240.0, y = 135.0, zoom = 1.0 } }",
+        "{ scene = \"s2-mix\", from = { x = 240.0, y = 135.0, zoom = 1.0 } }",
+    ] {
+        project.replace("playlists.toml", whole, entry);
+        assert_failure(
+            &project.run("check", &[]),
+            "playlist `demo`: scene `s2-mix` takes a cut or a camera move",
+        );
+        project.replace("playlists.toml", entry, whole);
+    }
+    let zero = whole.replace("zoom = 1.0", "zoom = 0.0");
+    project.replace("playlists.toml", whole, &zero);
+    assert_failure(
+        &project.run("check", &[]),
+        "`s1-pour` → `s2-mix`: framing (240.0, 135.0) ×0.00 needs a finite centre and a positive zoom",
+    );
 }

@@ -244,6 +244,22 @@ impl Gallery {
                 Some(Join::Camera(camera)) => {
                     let _ = write!(body, " · camera {} s", camera.duration.as_secs_f64());
                 }
+                Some(Join::Reframe(reframe)) => {
+                    let _ = write!(
+                        body,
+                        " · reframe from {} in {} s",
+                        reframe.from,
+                        reframe.camera.duration.as_secs_f64()
+                    );
+                    if let Some(fade_out) = &reframe.fade_out {
+                        let _ = write!(
+                            body,
+                            " after fading out {} in {} s",
+                            escape(&fade_out.instances.join(", ")),
+                            fade_out.fade.duration.as_secs_f64()
+                        );
+                    }
+                }
                 Some(Join::Matched) | None => {}
             }
             body.push_str("</li>");

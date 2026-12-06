@@ -1,6 +1,7 @@
 //! Chains scenes, checking each exit state against the next entry state.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use crate::camera;
 use crate::diagnostic::{BuildError, Built, Diagnostic, DiagnosticCode, Location, Severity};
 use crate::geom::{Point, ViewBox};
 use crate::scene::{Scene, valid_id};
-use crate::state::SceneState;
+use crate::state::{CameraState, SceneState, StateDifference};
 use crate::time::Easing;
 use crate::timeline::{Channel, Key, Prop, Timeline, Track};
 use crate::xml::{Element, Node};
@@ -51,6 +52,157 @@ impl CameraMove {
     }
 }
 
+/// Instances of the outgoing scene faded out before a [`Reframe`] switches scenes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FadeOut {
+    /// Instance ids the outgoing scene ends with.
+    pub instances: Vec<String>,
+    /// Length and opacity curve.
+    pub fade: Fade,
+}
+
+/// A switch in one frame into the next scene drawn through a stated framing, from which the camera
+/// moves onto the framing that scene opens on, its states left uncompared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reframe {
+    /// Framing of the next scene at the switch, in its own units.
+    pub from: CameraState,
+    /// Move from `from` onto the entry framing of the next scene.
+    pub camera: CameraMove,
+    /// Instances faded out before the switch.
+    pub fade_out: Option<FadeOut>,
+}
+
+impl Reframe {
+    /// Checks that the framing can be drawn and that `from` ends with every instance faded out.
+    fn check(&self, from: &dyn Scene, to: &dyn Scene) -> Result<(), BuildError> {
+        let framing = self.from;
+        if !(framing.x.is_finite()
+            && framing.y.is_finite()
+            && framing.zoom.is_finite()
+            && framing.zoom > 0.0)
+        {
+            return Err(BuildError::ReframeFraming {
+                from: from.id().to_owned(),
+                to: to.id().to_owned(),
+                framing,
+            });
+        }
+        let exit = &from.exit_state().instances;
+        match self
+            .fade_out
+            .iter()
+            .flat_map(|fade_out| &fade_out.instances)
+            .find(|instance| !exit.contains_key(*instance))
+        {
+            Some(instance) => Err(BuildError::UnknownFadeOut {
+                from: from.id().to_owned(),
+                to: to.id().to_owned(),
+                instance: instance.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Seconds the fade-out takes before the switch.
+    #[must_use]
+    pub fn fading(&self) -> f64 {
+        self.fade_out
+            .as_ref()
+            .map_or(0.0, |fade_out| fade_out.fade.duration.as_secs_f64())
+    }
+
+    /// Seconds from the end of the outgoing scene to the start of the next one.
+    #[must_use]
+    pub fn duration(&self) -> f64 {
+        self.fading() + self.camera.duration.as_secs_f64()
+    }
+
+    /// The last frame of `outgoing` held for [`Self::fading`] while the named instances fade out.
+    #[must_use]
+    pub fn outgoing(&self, outgoing: &dyn Scene) -> Timeline {
+        let end = outgoing.duration().as_secs_f64();
+        let mut clip = outgoing.timeline().clone();
+        clip.duration = self.fading();
+        for track in clip.tracks.values_mut() {
+            camera::freeze(track, end);
+        }
+        self.fade_instances(outgoing, &mut clip.tracks, "", 0.0);
+        clip
+    }
+
+    /// The first frame of `incoming` held while the camera moves from [`Self::from`] onto its
+    /// entry framing.
+    #[must_use]
+    pub fn incoming(&self, incoming: &dyn Scene) -> Timeline {
+        camera::clip(incoming, self.from, &self.camera)
+    }
+
+    /// [`Self::outgoing`] then [`Self::incoming`], switched in one frame.
+    #[must_use]
+    pub fn lead(&self, outgoing: &dyn Scene, incoming: &dyn Scene) -> Timeline {
+        let entered = self.incoming(incoming);
+        if self.fading() <= 0.0 {
+            return entered;
+        }
+        switched(self.outgoing(outgoing), entered)
+    }
+
+    /// Fades out the named instances of `outgoing` among `tracks`, whose ids carry `prefix`, from
+    /// `start`.
+    fn fade_instances(
+        &self,
+        outgoing: &dyn Scene,
+        tracks: &mut BTreeMap<String, Track>,
+        prefix: &str,
+        start: f64,
+    ) {
+        let Some(fade_out) = &self.fade_out else {
+            return;
+        };
+        let end = start + fade_out.fade.duration.as_secs_f64();
+        let keys = |held: f64| {
+            [
+                Key::new(start, held).eased(fade_out.fade.easing.clone()),
+                Key::new(end, 0.0),
+            ]
+        };
+        let ids: Vec<String> = fade_out
+            .instances
+            .iter()
+            .map(|instance| format!("{prefix}{}", outgoing.exit_instance_track(instance)))
+            .collect();
+        for (_, track) in tracks.iter_mut().filter(|(id, _)| ids.contains(id)) {
+            match track
+                .channels
+                .iter_mut()
+                .find(|channel| channel.prop == Prop::Opacity)
+            {
+                Some(channel) => {
+                    let held = channel.value_at(start);
+                    channel.keys.extend(keys(held));
+                }
+                None => track
+                    .channels
+                    .push(Channel::new(Prop::Opacity, keys(1.0).into())),
+            }
+        }
+    }
+}
+
+/// `first` then `second`, switched in one frame when `first` ends.
+fn switched(mut first: Timeline, mut second: Timeline) -> Timeline {
+    let switch = first.duration;
+    let (view_box, duration) = (second.view_box, switch + second.duration);
+    let mut stack = Stack::new();
+    first.prefix_ids("s0-");
+    stack.push(0, first, vec![step_key(0.0, 1.0), Key::new(switch, 0.0)]);
+    second.prefix_ids("s1-");
+    second.shift(switch);
+    stack.push(1, second, vec![step_key(0.0, 0.0), step_key(switch, 1.0)]);
+    stack.finish(view_box, duration)
+}
+
 /// What to do when consecutive scenes do not join.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MismatchPolicy {
@@ -77,6 +229,8 @@ pub enum Join {
     Fade(Fade),
     /// The states meet but for the framing, and the camera moves between them.
     Camera(CameraMove),
+    /// A switch through a stated framing of the next scene, compared on the pixels alone.
+    Reframe(Reframe),
 }
 
 impl Join {
@@ -85,7 +239,16 @@ impl Join {
     pub fn fade(&self) -> Option<&Fade> {
         match self {
             Self::Fade(fade) => Some(fade),
-            Self::Matched | Self::Cut | Self::Camera(_) => None,
+            Self::Matched | Self::Cut | Self::Camera(_) | Self::Reframe(_) => None,
+        }
+    }
+
+    /// The reframe, when there is one.
+    #[must_use]
+    pub fn reframe(&self) -> Option<&Reframe> {
+        match self {
+            Self::Reframe(reframe) => Some(reframe),
+            Self::Matched | Self::Cut | Self::Fade(_) | Self::Camera(_) => None,
         }
     }
 }
@@ -96,6 +259,7 @@ enum Entrance {
     Compared,
     Cut,
     Camera(CameraMove),
+    Reframe(Reframe),
 }
 
 /// Builds a [`Sequence`]; the caller decides the order.
@@ -147,6 +311,14 @@ impl SequenceBuilder {
         self
     }
 
+    /// Appends a scene entered by `reframe`, so its join is checked on the pixels alone.
+    #[must_use]
+    pub fn reframe(mut self, scene: Arc<dyn Scene>, reframe: Reframe) -> Self {
+        self.scenes.push(scene);
+        self.entrances.push(Entrance::Reframe(reframe));
+        self
+    }
+
     /// Sets the mismatch policy.
     #[must_use]
     pub fn on_mismatch(mut self, policy: MismatchPolicy) -> Self {
@@ -171,8 +343,9 @@ impl SequenceBuilder {
     /// Checks joins and composes one timeline.
     ///
     /// # Errors
-    /// [`BuildError`] for an invalid id, an empty sequence, differing view boxes, a mismatch under
-    /// [`MismatchPolicy::Error`], or any warning after [`Self::deny_warnings`].
+    /// [`BuildError`] for an invalid id, an empty sequence, differing view boxes, a reframe whose
+    /// framing cannot be drawn or that fades out an instance its outgoing scene does not end with,
+    /// a mismatch under [`MismatchPolicy::Error`], or any warning after [`Self::deny_warnings`].
     pub fn build(self) -> Result<Built<Sequence>, BuildError> {
         if !valid_id(&self.id) {
             return Err(BuildError::InvalidSceneId(self.id));
@@ -193,11 +366,20 @@ impl SequenceBuilder {
         }
         let mut diagnostics = Vec::new();
         let mut joins = Vec::with_capacity(self.scenes.len().saturating_sub(1));
-        for (pair, entrance) in self.scenes.windows(2).zip(&self.entrances[1..]) {
+        for (pair, entrance) in self
+            .scenes
+            .windows(2)
+            .zip(self.entrances.into_iter().skip(1))
+        {
             let (from, to) = (&pair[0], &pair[1]);
             let (differences, join) = match entrance {
                 Entrance::Cut => {
                     joins.push(Join::Cut);
+                    continue;
+                }
+                Entrance::Reframe(reframe) => {
+                    reframe.check(from.as_ref(), to.as_ref())?;
+                    joins.push(Join::Reframe(reframe));
                     continue;
                 }
                 Entrance::Compared => (
@@ -207,7 +389,7 @@ impl SequenceBuilder {
                 Entrance::Camera(camera) => (
                     from.exit_state()
                         .content_diff(to.entry_state(), self.tolerance),
-                    Join::Camera(camera.clone()),
+                    Join::Camera(camera),
                 ),
             };
             if differences.is_empty() {
@@ -223,29 +405,7 @@ impl SequenceBuilder {
                     });
                 }
                 MismatchPolicy::Fade(fade) => {
-                    let detail: Vec<String> = differences
-                        .iter()
-                        .map(|difference| {
-                            format!(
-                                "{} {:?}: {}",
-                                difference.instance, difference.kind, difference.detail
-                            )
-                        })
-                        .collect();
-                    diagnostics.push(Diagnostic {
-                        code: DiagnosticCode::StateMismatch,
-                        severity: Severity::Warning,
-                        message: format!(
-                            "`{}` → `{}` do not join, fade inserted: {}",
-                            from.id(),
-                            to.id(),
-                            detail.join("; ")
-                        ),
-                        location: Location {
-                            scene: Some(format!("{}→{}", from.id(), to.id())),
-                            ..Location::default()
-                        },
-                    });
+                    diagnostics.push(mismatch(from.as_ref(), to.as_ref(), &differences));
                     joins.push(Join::Fade(fade.clone()));
                 }
             }
@@ -268,6 +428,33 @@ impl SequenceBuilder {
             },
             diagnostics,
         })
+    }
+}
+
+/// The warning that `from` and `to` do not join for `differences`, and a fade was inserted.
+fn mismatch(from: &dyn Scene, to: &dyn Scene, differences: &[StateDifference]) -> Diagnostic {
+    let detail: Vec<String> = differences
+        .iter()
+        .map(|difference| {
+            format!(
+                "{} {:?}: {}",
+                difference.instance, difference.kind, difference.detail
+            )
+        })
+        .collect();
+    Diagnostic {
+        code: DiagnosticCode::StateMismatch,
+        severity: Severity::Warning,
+        message: format!(
+            "`{}` → `{}` do not join, fade inserted: {}",
+            from.id(),
+            to.id(),
+            detail.join("; ")
+        ),
+        location: Location {
+            scene: Some(format!("{}→{}", from.id(), to.id())),
+            ..Location::default()
+        },
     }
 }
 
@@ -304,6 +491,55 @@ fn step_key(time: f64, value: f64) -> Key {
     Key::new(time, value).eased(Easing::Steps(1))
 }
 
+/// Moves the camera and fades out instances of scene `index`, whose `timeline` plays from `start`
+/// to `end`, through the joins on either side, and returns when the scene is first and last shown.
+fn hand_over(
+    scenes: &[Arc<dyn Scene>],
+    joins: &[Join],
+    index: usize,
+    timeline: &mut Timeline,
+    (start, end): (f64, f64),
+    view_box: ViewBox,
+) -> (f64, f64) {
+    let scene = scenes[index].as_ref();
+    let prefix = format!("s{index}-");
+    let mut shown_until = end;
+    if let Some(Join::Camera(camera)) = joins.get(index)
+        && let Some(track) = timeline
+            .tracks
+            .get_mut(&format!("{prefix}{}", scene.exit_camera_track()))
+    {
+        let framing = |scene: &dyn Scene, state: &SceneState| {
+            state
+                .camera
+                .unwrap_or_else(|| camera::whole(scene.view_box()))
+        };
+        let next = scenes[index + 1].as_ref();
+        let moved = (
+            framing(scene, scene.exit_state()),
+            framing(next, next.entry_state()),
+        );
+        camera::extend(track, view_box, moved, (end, camera));
+        shown_until += camera.duration.as_secs_f64();
+    }
+    if let Some(Join::Reframe(reframe)) = joins.get(index) {
+        reframe.fade_instances(scene, &mut timeline.tracks, &prefix, end);
+        shown_until += reframe.fading();
+    }
+    let entered = index
+        .checked_sub(1)
+        .and_then(|previous| joins[previous].reframe());
+    let shown_from = start - entered.map_or(0.0, |reframe| reframe.camera.duration.as_secs_f64());
+    if let Some(reframe) = entered
+        && let Some(track) = timeline
+            .tracks
+            .get_mut(&format!("{prefix}{}", scene.entry_camera_track()))
+    {
+        camera::lead(track, view_box, reframe.from, (shown_from, &reframe.camera));
+    }
+    (shown_from, shown_until)
+}
+
 fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Timeline, Vec<f64>) {
     let mut offsets = Vec::with_capacity(scenes.len());
     let mut clock = 0.0;
@@ -313,44 +549,20 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
         match joins.get(index) {
             Some(Join::Fade(fade)) => clock += fade.duration.as_secs_f64(),
             Some(Join::Camera(camera)) => clock += camera.duration.as_secs_f64(),
+            Some(Join::Reframe(reframe)) => clock += reframe.duration(),
             _ => {}
         }
     }
     let total = clock;
-    let mut root = Element::new("g");
-    let mut defs: Vec<Element> = Vec::new();
-    let mut tracks = std::collections::BTreeMap::new();
+    let mut stack = Stack::new();
     for (index, scene) in scenes.iter().enumerate() {
         let start = offsets[index];
         let end = start + scene.duration().as_secs_f64();
         let mut timeline = scene.timeline().clone();
         timeline.prefix_ids(&format!("s{index}-"));
         timeline.shift(start);
-        let mut shown_until = end;
-        if let Some(Join::Camera(camera)) = joins.get(index)
-            && let Some(track) = timeline
-                .tracks
-                .get_mut(&format!("s{index}-{}", scene.exit_camera_track()))
-        {
-            let framing = |scene: &dyn Scene, state: &SceneState| {
-                state
-                    .camera
-                    .unwrap_or_else(|| camera::whole(scene.view_box()))
-            };
-            let next = scenes[index + 1].as_ref();
-            let moved = (
-                framing(scene.as_ref(), scene.exit_state()),
-                framing(next, next.entry_state()),
-            );
-            camera::extend(track, view_box, moved, (end, camera));
-            shown_until += camera.duration.as_secs_f64();
-        }
-        for def in timeline.defs {
-            if !defs.iter().any(|existing| existing.id() == def.id()) {
-                defs.push(def);
-            }
-        }
-        tracks.extend(timeline.tracks);
+        let (shown_from, shown_until) =
+            hand_over(scenes, joins, index, &mut timeline, (start, end), view_box);
         let fade_in = index
             .checked_sub(1)
             .and_then(|previous| joins[previous].fade());
@@ -366,7 +578,7 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
             }
             None => {
                 keys.push(step_key(0.0, 0.0));
-                keys.push(step_key(start, 1.0));
+                keys.push(step_key(shown_from, 1.0));
             }
         }
         if index + 1 < scenes.len() {
@@ -381,24 +593,54 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
                 None => keys.push(Key::new(shown_until, 0.0)),
             }
         }
+        stack.push(index, timeline, keys);
+    }
+    (stack.finish(view_box, total), offsets)
+}
+
+/// Timelines embedded side by side, each in a group whose opacity shows it.
+struct Stack {
+    root: Element,
+    defs: Vec<Element>,
+    tracks: BTreeMap<String, Track>,
+}
+
+impl Stack {
+    fn new() -> Self {
+        Self {
+            root: Element::new("g"),
+            defs: Vec::new(),
+            tracks: BTreeMap::new(),
+        }
+    }
+
+    /// Embeds `timeline`, its ids prefixed with `s{index}-`, in group `s{index}` shown by `keys`.
+    fn push(&mut self, index: usize, timeline: Timeline, keys: Vec<Key>) {
+        for def in timeline.defs {
+            if !self.defs.iter().any(|existing| existing.id() == def.id()) {
+                self.defs.push(def);
+            }
+        }
+        self.tracks.extend(timeline.tracks);
         let id = format!("s{index}");
         let mut track = Track::new(Point::default());
         track.channels.push(Channel::new(Prop::Opacity, keys));
-        tracks.insert(id.clone(), track);
+        self.tracks.insert(id.clone(), track);
         let mut group = Element::new("g").with("id", id);
         group.children.push(Node::Element(timeline.root));
-        root.push(group);
+        self.root.push(group);
     }
-    (
+
+    /// The embedded timelines as one of `duration` seconds.
+    fn finish(self, view_box: ViewBox, duration: f64) -> Timeline {
         Timeline {
             view_box,
-            duration: total,
-            defs,
-            root,
-            tracks,
-        },
-        offsets,
-    )
+            duration,
+            defs: self.defs,
+            root: self.root,
+            tracks: self.tracks,
+        }
+    }
 }
 
 impl Scene for Sequence {
@@ -435,6 +677,14 @@ impl Scene for Sequence {
         Cow::Owned(format!(
             "s{index}-{}",
             self.scenes[index].exit_camera_track()
+        ))
+    }
+
+    fn exit_instance_track<'name>(&self, instance: &'name str) -> Cow<'name, str> {
+        let index = self.scenes.len() - 1;
+        Cow::Owned(format!(
+            "s{index}-{}",
+            self.scenes[index].exit_instance_track(instance)
         ))
     }
 

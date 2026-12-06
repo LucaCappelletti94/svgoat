@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 use resvg::{tiny_skia, usvg};
 
 use crate::{
-    Scene, Svg, Theme,
+    Reframe, Scene, Svg, Theme,
     compile::{self, RenderCtx},
     storyboard::{self, StoryboardOptions},
     timeline::Timeline,
@@ -155,15 +155,45 @@ impl Renderer {
         second: &dyn Scene,
         width: u32,
     ) -> Result<f64, RenderError> {
+        self.frame_difference(
+            (first.timeline(), first.duration().as_secs_f64()),
+            (second.timeline(), 0.0),
+            width,
+        )
+    }
+
+    /// Compares the frames on both sides of the switch of `reframe` without captions, the outgoing
+    /// one without the instances it fades out and the incoming one through its stated framing.
+    ///
+    /// # Errors
+    /// Returns rendering errors or an error for different raster dimensions.
+    pub fn reframe_difference(
+        &self,
+        first: &dyn Scene,
+        second: &dyn Scene,
+        reframe: &Reframe,
+        width: u32,
+    ) -> Result<f64, RenderError> {
+        self.frame_difference(
+            (&reframe.outgoing(first), reframe.fading()),
+            (&reframe.incoming(second), 0.0),
+            width,
+        )
+    }
+
+    /// Compares the frame of each timeline at its time without captions.
+    fn frame_difference(
+        &self,
+        (first, first_time): (&Timeline, f64),
+        (second, second_time): (&Timeline, f64),
+        width: u32,
+    ) -> Result<f64, RenderError> {
         let options = RenderCtx {
             captions: false,
             ..RenderCtx::default()
         };
-        let first = self.rasterise(
-            &compile::frame(first.timeline(), first.duration().as_secs_f64(), &options),
-            width,
-        )?;
-        let second = self.rasterise(&compile::frame(second.timeline(), 0.0, &options), width)?;
+        let first = self.rasterise(&compile::frame(first, first_time, &options), width)?;
+        let second = self.rasterise(&compile::frame(second, second_time, &options), width)?;
         pixel_difference(&first, &second)
     }
 }

@@ -1,6 +1,6 @@
 #![doc = include_str!("../README.md")]
 
-use svgoat::playlist::Playlist;
+use svgoat::playlist::{Entrance, Playlist};
 use wasm_bindgen::prelude::*;
 
 /// A validated playlist with browser-side join checks.
@@ -41,7 +41,8 @@ impl Player {
     }
 
     /// Lists differences between the outgoing exit and incoming entry, none when the incoming scene
-    /// follows the outgoing one through a cut, and the camera left out when through a camera move.
+    /// follows the outgoing one through a cut or a reframe, and the camera left out when through a
+    /// camera move.
     ///
     /// # Errors
     /// Returns an error for an invalid scene index.
@@ -53,14 +54,15 @@ impl Player {
         let incoming = scenes
             .get(next)
             .ok_or_else(|| JsValue::from_str("Invalid incoming scene."))?;
-        let following = next == previous + 1;
-        if incoming.cut && following {
-            return Ok(String::new());
-        }
-        let differences = if incoming.camera.is_some() && following {
-            outgoing.exit.content_diff(&incoming.entry, 0.5)
+        let entrance = if next == previous + 1 {
+            &incoming.entrance
         } else {
-            outgoing.exit.diff(&incoming.entry, 0.5)
+            &Entrance::Compared
+        };
+        let differences = match entrance {
+            Entrance::Cut | Entrance::Reframe(_) => return Ok(String::new()),
+            Entrance::Camera(_) => outgoing.exit.content_diff(&incoming.entry, 0.5),
+            Entrance::Compared => outgoing.exit.diff(&incoming.entry, 0.5),
         };
         Ok(differences
             .iter()
