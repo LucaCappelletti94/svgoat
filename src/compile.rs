@@ -1,6 +1,7 @@
 //! Turns a [`Timeline`] into an animated SVG with CSS `@keyframes`, or into a static frame.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::geom::Affine;
@@ -10,9 +11,6 @@ use crate::xml::{Element, Node, Svg};
 
 /// Class of caption groups, which [`RenderCtx::captions`] can drop.
 pub const CAPTION_CLASS: &str = "svgoat-caption";
-
-/// CSS custom property carrying a [`Prop::Stroke`] factor to the strokes drawn inside.
-const STROKE_VAR: &str = "--svgoat-stroke";
 
 /// How many times an animated SVG plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,34 +149,57 @@ fn add_style(element: &mut Element, declaration: &str) {
     element.set("style", style);
 }
 
-/// Multiplies every `stroke-width` from `element` down by `factor`, and, when the factor is
-/// `animated`, lets [`STROKE_VAR`] drive each width with the static one as its value.
-fn scale_strokes(element: &mut Element, factor: f64, animated: bool) {
-    if animated {
-        add_style(element, &format!("{STROKE_VAR}:{}", fmt_num(factor)));
-    }
-    element.walk_mut(&mut |inner| {
-        let Some(width) = inner
-            .get("stroke-width")
-            .and_then(|width| width.parse::<f64>().ok())
-        else {
-            return;
-        };
-        inner.set("stroke-width", fmt_num(width * factor));
-        if animated {
-            add_style(
-                inner,
-                &format!(
-                    "stroke-width:calc(var({STROKE_VAR}) * {}px)",
-                    fmt_num(width)
-                ),
-            );
-        }
-    });
+/// Factor by which a track scales the strokes drawn inside its element.
+struct StrokeFactor {
+    /// Factor at the frame the static attributes hold.
+    value: f64,
+    /// Custom property the keyframes of the track animate the factor on, when it moves.
+    property: Option<String>,
 }
 
-/// Applies a static pose to an element's attributes, `animated` when CSS keyframes drive it.
-fn pose_attributes(element: &mut Element, pose: &Pose, track: &Track, animated: bool) {
+/// Multiplies every `stroke-width` from `element` down by the `factors` of the elements around it,
+/// keyed by id. `poster` is the product of the factors met above and `fixed` that of the still
+/// ones, while `properties` holds the custom property of each moving one, which drives the width
+/// from an inline style.
+fn scale_strokes<'factors>(
+    element: &mut Element,
+    factors: &'factors BTreeMap<&str, StrokeFactor>,
+    (mut poster, mut fixed): (f64, f64),
+    properties: &mut Vec<&'factors str>,
+) {
+    let depth = properties.len();
+    if let Some(factor) = element.id().and_then(|id| factors.get(id)) {
+        poster *= factor.value;
+        match &factor.property {
+            Some(property) => {
+                add_style(element, &format!("{property}:{}", fmt_num(factor.value)));
+                properties.push(property);
+            }
+            None => fixed *= factor.value,
+        }
+    }
+    if let Some(width) = element
+        .get("stroke-width")
+        .and_then(|width| width.parse::<f64>().ok())
+    {
+        element.set("stroke-width", fmt_num(width * poster));
+        if !properties.is_empty() {
+            let mut declaration = String::from("stroke-width:calc(");
+            for property in properties.iter() {
+                let _ = write!(declaration, "var({property}) * ");
+            }
+            let _ = write!(declaration, "{}px)", fmt_num(width * fixed));
+            add_style(element, &declaration);
+        }
+    }
+    for child in element.elements_mut() {
+        scale_strokes(child, factors, (poster, fixed), properties);
+    }
+    properties.truncate(depth);
+}
+
+/// Applies a static pose to an element's attributes, leaving its strokes to [`scale_strokes`].
+fn pose_attributes(element: &mut Element, pose: &Pose, track: &Track) {
     match transform_svg(pose, track) {
         Some(transform) => element.set("transform", transform),
         None => {
@@ -199,14 +220,6 @@ fn pose_attributes(element: &mut Element, pose: &Pose, track: &Track, animated: 
         } else {
             element.remove("stroke-dashoffset");
         }
-    }
-    if scales_strokes(track) {
-        let varying = animated
-            && track
-                .channels
-                .iter()
-                .any(|channel| channel.prop == Prop::Stroke && !channel.is_constant());
-        scale_strokes(element, pose.stroke, varying);
     }
 }
 
@@ -254,7 +267,9 @@ impl Group {
         }
     }
 
-    fn declaration(self, pose: &Pose, track: &Track) -> String {
+    /// Declaration of `pose` in the keyframes `name`, which animates a stroke factor on the custom
+    /// property named after itself.
+    fn declaration(self, pose: &Pose, track: &Track, name: &str) -> String {
         match self {
             Self::Transform => format!("transform:{}", transform_css(pose, track)),
             Self::Opacity => format!("opacity:{}", fmt_num(pose.opacity.clamp(0.0, 1.0))),
@@ -262,7 +277,7 @@ impl Group {
                 "stroke-dashoffset:{}",
                 fmt_num(1.0 - pose.draw.clamp(0.0, 1.0))
             ),
-            Self::Stroke => format!("{STROKE_VAR}:{}", fmt_num(pose.stroke)),
+            Self::Stroke => format!("--{name}:{}", fmt_num(pose.stroke)),
         }
     }
 }
@@ -387,7 +402,7 @@ fn keyframes_css(
         } else {
             0.0
         };
-        let value = group.declaration(&frame.pose, track);
+        let value = group.declaration(&frame.pose, track, name);
         let _ = write!(
             css,
             "{}%{{{value};animation-timing-function:{}}}",
@@ -462,34 +477,49 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         fmt_num(duration)
     );
     let mut counter = 0_usize;
-    let mut stroke_property = false;
+    let mut factors = BTreeMap::new();
     let mut content = content(timeline, options);
     content.walk_mut(&mut |element| {
-        let Some(track) = element.id().and_then(|id| timeline.tracks.get(id)) else {
+        let Some((id, track)) = element
+            .id()
+            .and_then(|id| timeline.tracks.get_key_value(id))
+        else {
             return;
         };
         let mut still = track.pose_at(poster);
         if let Some(opacity) = track.poster_opacity(poster) {
             still.opacity = opacity;
         }
-        pose_attributes(element, &still, track, duration > 0.0);
-        if duration <= 0.0 {
-            return;
-        }
+        pose_attributes(element, &still, track);
+        let mut stroke = None;
         let mut names = Vec::new();
-        for group in Group::ALL {
+        let groups = if duration > 0.0 {
+            Group::ALL.as_slice()
+        } else {
+            &[]
+        };
+        for &group in groups {
             if let Some(frames) = group_frames(track, group, duration, options.sample_rate) {
-                if group == Group::Stroke && !stroke_property {
+                let name = format!("{prefix}k{counter}{}", group.suffix());
+                if group == Group::Stroke {
                     let _ = write!(
                         css,
-                        "@property {STROKE_VAR}{{syntax:'<number>';inherits:true;initial-value:1}}"
+                        "@property --{name}{{syntax:'<number>';inherits:true;initial-value:1}}"
                     );
-                    stroke_property = true;
+                    stroke = Some(format!("--{name}"));
                 }
-                let name = format!("{prefix}k{counter}{}", group.suffix());
                 keyframes_css(&name, &frames, duration, group, track, &mut css);
                 names.push(name);
             }
+        }
+        if scales_strokes(track) {
+            factors.insert(
+                id.as_str(),
+                StrokeFactor {
+                    value: still.stroke,
+                    property: stroke,
+                },
+            );
         }
         if !names.is_empty() {
             let class = format!("{prefix}a{counter}");
@@ -502,6 +532,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
             counter += 1;
         }
     });
+    scale_strokes(&mut content, &factors, (1.0, 1.0), &mut Vec::new());
     let mut root = root_element(timeline, options);
     if counter > 0 {
         root.push(Element::new("style").child(css));
@@ -531,11 +562,24 @@ fn prefixed<'timeline>(timeline: &'timeline Timeline, prefix: &str) -> Cow<'time
 pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Element {
     let timeline = &*prefixed(timeline, &options.prefix);
     let mut content = content(timeline, options);
+    let mut factors = BTreeMap::new();
     content.walk_mut(&mut |element| {
-        if let Some(track) = element.id().and_then(|id| timeline.tracks.get(id)) {
-            pose_attributes(element, &track.pose_at(time), track, false);
+        if let Some((id, track)) = element
+            .id()
+            .and_then(|id| timeline.tracks.get_key_value(id))
+        {
+            let pose = track.pose_at(time);
+            pose_attributes(element, &pose, track);
+            if scales_strokes(track) {
+                let factor = StrokeFactor {
+                    value: pose.stroke,
+                    property: None,
+                };
+                factors.insert(id.as_str(), factor);
+            }
         }
     });
+    scale_strokes(&mut content, &factors, (1.0, 1.0), &mut Vec::new());
     let mut root = root_element(timeline, options);
     if !timeline.defs.is_empty() {
         let mut defs = Element::new("defs");
