@@ -156,11 +156,12 @@ fn reframes_report_no_state_differences_into_the_scene_they_enter() {
         .reframe(
             Arc::new(elsewhere),
             Reframe {
-                from: CameraState {
+                to: None,
+                from: Some(CameraState {
                     x: 190.0,
                     y: 50.0,
                     zoom: 1.0,
-                },
+                }),
                 camera: CameraMove::new(Duration::from_millis(500)),
                 fade_out: None,
             },

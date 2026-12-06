@@ -370,8 +370,17 @@ pub enum BuildError {
         from: String,
         /// Later scene.
         to: String,
-        /// Stated framing of the later scene.
+        /// Stated framing.
         framing: CameraState,
+    },
+    /// A reframe join states neither the framing it moves the earlier scene onto nor the one it
+    /// moves the later scene from.
+    #[error("`{from}` → `{to}`: a reframe needs a `to` or a `from` framing")]
+    ReframeWithoutFraming {
+        /// Earlier scene.
+        from: String,
+        /// Later scene.
+        to: String,
     },
     /// A reframe join fades out an instance the earlier scene does not end with.
     #[error("`{from}` → `{to}`: fade-out names `{instance}`, which `{from}` does not end with")]

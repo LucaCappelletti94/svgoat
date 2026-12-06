@@ -724,7 +724,8 @@ fn reframed_pair(registry: &Registry, theme: &Theme) -> (Arc<StandardScene>, Arc
 /// over half a second.
 fn reframe(zoom: f64, fading: &[&str]) -> Reframe {
     Reframe {
-        from: camera(250.0, 125.0, zoom),
+        to: None,
+        from: Some(camera(250.0, 125.0, zoom)),
         camera: CameraMove::new(Duration::from_secs(1)),
         fade_out: (!fading.is_empty()).then(|| FadeOut {
             instances: fading
@@ -795,6 +796,7 @@ fn a_reframe_fades_out_switches_and_moves_from_its_framing() {
     assert_eq!(
         value["playlists"][0]["reframes"],
         serde_json::json!([{
+            "to": null,
             "from": { "x": 250.0, "y": 125.0, "zoom": 2.0 },
             "camera": 1.0,
             "fade_out": ["pin"],
@@ -822,25 +824,9 @@ fn a_reframe_fades_out_switches_and_moves_from_its_framing() {
         serde_json::to_value(&playlist).unwrap()["scenes"][1]["entrance"]["kind"],
         "reframe"
     );
-    let mut gallery = Gallery::new(GalleryConfig {
-        title: "Camera".into(),
-        issue_url: None,
-        issue_template: None,
-        player_url: None,
-    });
-    gallery.playlist(sequence, &built.diagnostics).unwrap();
-    let site = gallery.build();
-    let index = site
-        .files
-        .iter()
-        .find(|file| file.path == "index.html")
-        .unwrap();
-    let html = std::str::from_utf8(&index.contents).unwrap();
-    assert!(
-        html.contains(
-            "<li>shot · reframe from (250.0, 125.0) ×2.00 in 1 s after fading out pin in 0.5 s</li>"
-        ),
-        "{html}"
+    assert_eq!(
+        gallery_item(&built, "shot"),
+        "<li>shot · reframe from (250.0, 125.0) ×2.00 in 1 s after fading out pin in 0.5 s</li>"
     );
 }
 
@@ -857,25 +843,9 @@ fn a_reframe_without_fade_out_switches_when_the_outgoing_scene_ends() {
     let playlist = Playlist::from_sequence(&unfaded.output);
     assert!(playlist.scenes[0].entrance.lead().is_none());
     assert!((playlist.scenes[1].entrance.lead().unwrap().duration - 1.0).abs() < 1e-9);
-    let mut gallery = Gallery::new(GalleryConfig {
-        title: "Camera".into(),
-        issue_url: None,
-        issue_template: None,
-        player_url: None,
-    });
-    gallery
-        .playlist(&unfaded.output, &unfaded.diagnostics)
-        .unwrap();
-    let site = gallery.build();
-    let index = site
-        .files
-        .iter()
-        .find(|file| file.path == "index.html")
-        .unwrap();
-    let html = std::str::from_utf8(&index.contents).unwrap();
-    assert!(
-        html.contains("<li>shot · reframe from (250.0, 125.0) ×2.00 in 1 s</li>"),
-        "{html}"
+    assert_eq!(
+        gallery_item(&unfaded, "shot"),
+        "<li>shot · reframe from (250.0, 125.0) ×2.00 in 1 s</li>"
     );
 }
 
@@ -925,11 +895,33 @@ fn a_reframe_needs_a_drawable_framing_and_instances_the_outgoing_scene_ends_with
         })
     );
     let mut unbounded = reframe(2.0, &[]);
-    unbounded.from.x = f64::INFINITY;
+    unbounded.from = Some(camera(f64::INFINITY, 125.0, 2.0));
     assert!(matches!(
         attempt(unbounded),
         Some(BuildError::ReframeFraming { .. })
     ));
+    let flat = camera(100.0, 190.0, -1.0);
+    assert_eq!(
+        attempt(Reframe {
+            to: Some(flat),
+            ..reframe(2.0, &[])
+        }),
+        Some(BuildError::ReframeFraming {
+            from: "shot".into(),
+            to: "close".into(),
+            framing: flat,
+        })
+    );
+    assert_eq!(
+        attempt(Reframe {
+            from: None,
+            ..reframe(2.0, &[])
+        }),
+        Some(BuildError::ReframeWithoutFraming {
+            from: "shot".into(),
+            to: "close".into(),
+        })
+    );
     assert_eq!(
         attempt(reframe(2.0, &["pin", "small"])),
         Some(BuildError::UnknownFadeOut {
@@ -957,4 +949,206 @@ fn a_reframe_seam_compares_the_faded_last_frame_with_the_stated_framing() {
     assert!(matched < 1e-3, "{matched}");
     assert!(unfaded > 1e-3, "{unfaded}");
     assert!(off > 1e-3, "{off}");
+}
+
+/// `shot`, then `big`, which draws a box at twice the size where a framing at zoom 2 centred on
+/// (100, 190) shows the `item` of `shot`.
+fn closing_pair(registry: &Registry, theme: &Theme) -> (Arc<StandardScene>, Arc<StandardScene>) {
+    let wide = builder(registry, theme).build().unwrap().output;
+    let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), registry, theme)
+        .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
+        .build()
+        .unwrap()
+        .output;
+    (Arc::new(wide), Arc::new(big))
+}
+
+/// A reframe into `big` that closes in on a framing of `shot` at `zoom` centred on (100, 190),
+/// fading out `fading` over half a second.
+fn closing(zoom: f64, fading: &[&str]) -> Reframe {
+    Reframe {
+        to: Some(camera(100.0, 190.0, zoom)),
+        from: None,
+        ..reframe(zoom, fading)
+    }
+}
+
+/// Frame centre, zoom and stroke scale camera track `id` of `scene` shows at `time`.
+fn shown(scene: &dyn Scene, id: &str, time: f64) -> (Point, f64, f64) {
+    let pose = scene.timeline().tracks[id].pose_at(time);
+    let centre = VIEW.center();
+    (
+        Point::new(
+            centre.x - pose.translate_x / pose.scale_x,
+            centre.y - pose.translate_y / pose.scale_x,
+        ),
+        pose.scale_x,
+        pose.stroke,
+    )
+}
+
+/// The `index.html` list item naming `scene` in the gallery of `built`.
+fn gallery_item(built: &svgoat::Built<svgoat::Sequence>, scene: &str) -> String {
+    let mut gallery = Gallery::new(GalleryConfig {
+        title: "Camera".into(),
+        issue_url: None,
+        issue_template: None,
+        player_url: None,
+    });
+    gallery.playlist(&built.output, &built.diagnostics).unwrap();
+    let site = gallery.build();
+    let index = site
+        .files
+        .iter()
+        .find(|file| file.path == "index.html")
+        .unwrap();
+    let html = std::str::from_utf8(&index.contents).unwrap();
+    let start = html.find(&format!("<li>{scene}")).unwrap();
+    let end = start + html[start..].find("</li>").unwrap();
+    html[start..end + "</li>".len()].to_owned()
+}
+
+#[test]
+fn a_closing_reframe_fades_out_moves_over_the_outgoing_scene_and_switches() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, big) = closing_pair(&registry, &theme);
+    let joined = closing(2.0, &["pin"]);
+    let built = SequenceBuilder::new("closer")
+        .scene(wide)
+        .reframe(big, joined.clone())
+        .deny_warnings()
+        .build()
+        .unwrap();
+    let sequence = &built.output;
+    assert_eq!(sequence.joins(), [Join::Reframe(joined)]);
+    assert_eq!(sequence.offsets(), [0.0, 3.5]);
+    let tracks = &sequence.timeline().tracks;
+    let opacity = |id: &str, time: f64| tracks[id].pose_at(time).opacity;
+    assert!((opacity("s0-pin", 2.25) - 0.5).abs() < 1e-9);
+    assert_eq!(opacity("s0-pin", 2.5), 0.0);
+    assert_eq!((opacity("s0", 3.49), opacity("s1", 3.49)), (1.0, 0.0));
+    assert_eq!((opacity("s0", 3.51), opacity("s1", 3.51)), (0.0, 1.0));
+    let outgoing = format!("s0-{CAMERA_ID}");
+    let (centre, zoom, _) = shown(sequence, &outgoing, 2.5);
+    assert!(
+        near(centre, VIEW.center(), 1e-9) && (zoom - 1.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+    let (_, zoom, _) = shown(sequence, &outgoing, 3.0);
+    let expected = 1.0 + Easing::SMOOTH.apply(0.5);
+    assert!((zoom - expected).abs() < 1e-9, "{zoom} {expected}");
+    let (centre, zoom, stroke) = shown(sequence, &outgoing, 3.5);
+    assert!(
+        near(centre, Point::new(100.0, 190.0), 1e-9) && (zoom - 2.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+    assert!((stroke - 0.5).abs() < 1e-9, "{stroke}");
+    let (centre, zoom, _) = shown(sequence, &format!("s1-{CAMERA_ID}"), 3.5);
+    assert!(
+        near(centre, VIEW.center(), 1e-9) && (zoom - 1.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+
+    let mut manifest = Manifest::default();
+    manifest.add_playlist(sequence);
+    let value = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(
+        value["playlists"][0]["reframes"],
+        serde_json::json!([{
+            "to": { "x": 100.0, "y": 190.0, "zoom": 2.0 },
+            "from": null,
+            "camera": 1.0,
+            "fade_out": ["pin"],
+            "fade_out_seconds": 0.5
+        }])
+    );
+    let playlist = Playlist::from_sequence(sequence);
+    let Entrance::Reframe(clip) = &playlist.scenes[1].entrance else {
+        panic!("{:?}", playlist.scenes[1].entrance);
+    };
+    assert!((clip.duration - 1.5).abs() < 1e-9);
+    assert!(clip.svg.contains(r#"id="big-move-pin""#), "{}", clip.svg);
+    assert!(
+        clip.svg.contains(&format!(r#"id="big-move-{CAMERA_ID}""#)),
+        "{}",
+        clip.svg
+    );
+    assert_eq!(
+        gallery_item(&built, "shot"),
+        "<li>shot · reframe to (100.0, 190.0) ×2.00 in 1 s after fading out pin in 0.5 s</li>"
+    );
+}
+
+#[test]
+fn a_reframe_with_both_framings_moves_over_each_scene_around_the_switch() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, close) = reframed_pair(&registry, &theme);
+    let joined = Reframe {
+        to: Some(camera(100.0, 190.0, 2.0)),
+        ..reframe(2.0, &[])
+    };
+    let built = SequenceBuilder::new("through")
+        .scene(wide)
+        .reframe(close, joined)
+        .build()
+        .unwrap();
+    let sequence = &built.output;
+    assert_eq!(sequence.offsets(), [0.0, 4.0]);
+    let opacity = |id: &str, time: f64| sequence.timeline().tracks[id].pose_at(time).opacity;
+    assert_eq!((opacity("s0", 2.99), opacity("s1", 2.99)), (1.0, 0.0));
+    assert_eq!((opacity("s0", 3.01), opacity("s1", 3.01)), (0.0, 1.0));
+    let (centre, zoom, _) = shown(sequence, &format!("s0-{CAMERA_ID}"), 3.0);
+    assert!(
+        near(centre, Point::new(100.0, 190.0), 1e-9) && (zoom - 2.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+    let entering = format!("s1-{CAMERA_ID}");
+    let (centre, zoom, _) = shown(sequence, &entering, 3.0);
+    assert!(
+        near(centre, Point::new(250.0, 125.0), 1e-9) && (zoom - 2.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+    let (centre, zoom, _) = shown(sequence, &entering, 4.0);
+    assert!(
+        near(centre, VIEW.center(), 1e-9) && (zoom - 1.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+    let playlist = Playlist::from_sequence(sequence);
+    let clip = playlist.scenes[1].entrance.lead().unwrap();
+    assert!((clip.duration - 2.0).abs() < 1e-9);
+    assert!(
+        clip.svg
+            .contains(&format!(r#"id="close-move-s0-{CAMERA_ID}""#)),
+        "{}",
+        clip.svg
+    );
+    assert!(
+        clip.svg
+            .contains(&format!(r#"id="close-move-s1-{CAMERA_ID}""#)),
+        "{}",
+        clip.svg
+    );
+    assert_eq!(
+        gallery_item(&built, "shot"),
+        "<li>shot · reframe to (100.0, 190.0) ×2.00 in 1 s, from (250.0, 125.0) ×2.00 in 1 s</li>"
+    );
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn a_closing_reframe_seam_compares_the_closed_in_last_frame_with_the_next_first_frame() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, big) = closing_pair(&registry, &theme);
+    let renderer = svgoat::render::Renderer::new();
+    let difference = |zoom: f64| {
+        renderer
+            .reframe_difference(wide.as_ref(), big.as_ref(), &closing(zoom, &["pin"]), 400)
+            .unwrap()
+    };
+    let matched = difference(2.0);
+    let off = difference(2.1);
+    let wide_open = difference(1.0);
+    assert!(matched < 1e-3, "{matched}");
+    assert!(off > 1e-3, "{off}");
+    assert!(wide_open > 1e-3, "{wide_open}");
 }

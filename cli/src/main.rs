@@ -118,6 +118,8 @@ struct PlaylistEntry {
     camera: Option<f64>,
     /// Curve of the camera move, `quad-in-out` when absent.
     easing: Option<String>,
+    /// Framing of the scene before at the switch, onto which the camera moves from its exit framing.
+    to: Option<CameraState>,
     /// Framing of the scene at the switch, from which the camera moves onto its entry framing.
     from: Option<CameraState>,
     /// Instances of the scene before faded out ahead of the switch.
@@ -174,6 +176,7 @@ impl PlaylistItem {
                 cut,
                 camera: None,
                 easing: None,
+                to: None,
                 from: None,
                 fade_out: None,
                 ..
@@ -186,6 +189,7 @@ impl PlaylistItem {
                 cut: false,
                 camera: Some(seconds),
                 easing: curve,
+                to,
                 from,
                 fade_out,
                 ..
@@ -194,10 +198,10 @@ impl PlaylistItem {
                     duration: duration(*seconds)?,
                     easing: easing(curve)?,
                 };
-                match (from, fade_out) {
-                    (None, None) => Ok(builder.camera(scene, moved)),
-                    (None, Some(_)) => Err(invalid()),
-                    (Some(from), fade_out) => {
+                match (to, from, fade_out) {
+                    (None, None, None) => Ok(builder.camera(scene, moved)),
+                    (None, None, Some(_)) => Err(invalid()),
+                    (to, from, fade_out) => {
                         let fade_out = match fade_out {
                             Some(fade_out) => Some(FadeOut {
                                 instances: fade_out.instances.clone(),
@@ -211,6 +215,7 @@ impl PlaylistItem {
                         Ok(builder.reframe(
                             scene,
                             Reframe {
+                                to: *to,
                                 from: *from,
                                 camera: moved,
                                 fade_out,
@@ -246,7 +251,7 @@ enum CliError {
     #[error("playlist `{playlist}` names unknown scene `{scene}`")]
     UnknownScene { playlist: String, scene: String },
     #[error(
-        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds with an optional easing, `from` framing and, after `from`, `fade-out` of positive seconds"
+        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds with an optional easing, `to` and `from` framings and, after a framing, `fade-out` of positive seconds"
     )]
     Entrance { playlist: String, scene: String },
     #[error("playlist `{playlist}`: scene `{scene}` names unknown easing `{easing}`")]

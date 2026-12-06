@@ -52,7 +52,7 @@ impl CameraMove {
     }
 }
 
-/// Instances of the outgoing scene faded out before a [`Reframe`] switches scenes.
+/// Instances of the outgoing scene faded out before a [`Reframe`] moves the camera and switches.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FadeOut {
     /// Instance ids the outgoing scene ends with.
@@ -61,27 +61,39 @@ pub struct FadeOut {
     pub fade: Fade,
 }
 
-/// A switch in one frame into the next scene drawn through a stated framing, from which the camera
-/// moves onto the framing that scene opens on, its states left uncompared.
+/// A switch in one frame between two scenes drawn through stated framings, onto which the camera
+/// moves over the held last frame of the outgoing scene and from which it moves over the held first
+/// frame of the next scene, their states left uncompared.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reframe {
-    /// Framing of the next scene at the switch, in its own units.
-    pub from: CameraState,
-    /// Move from `from` onto the entry framing of the next scene.
+    /// Framing of the outgoing scene at the switch, in its own units, onto which the camera moves
+    /// from the framing that scene ends on.
+    pub to: Option<CameraState>,
+    /// Framing of the next scene at the switch, in its own units, from which the camera moves onto
+    /// the framing that scene opens on.
+    pub from: Option<CameraState>,
+    /// Length and curve of each move.
     pub camera: CameraMove,
-    /// Instances faded out before the switch.
+    /// Instances faded out before the outgoing scene moves and switches.
     pub fade_out: Option<FadeOut>,
 }
 
 impl Reframe {
-    /// Checks that the framing can be drawn and that `from` ends with every instance faded out.
+    /// Checks that the reframe states a framing, that each can be drawn, and that `from` ends with
+    /// every instance faded out.
     fn check(&self, from: &dyn Scene, to: &dyn Scene) -> Result<(), BuildError> {
-        let framing = self.from;
-        if !(framing.x.is_finite()
-            && framing.y.is_finite()
-            && framing.zoom.is_finite()
-            && framing.zoom > 0.0)
-        {
+        if self.to.is_none() && self.from.is_none() {
+            return Err(BuildError::ReframeWithoutFraming {
+                from: from.id().to_owned(),
+                to: to.id().to_owned(),
+            });
+        }
+        if let Some(framing) = self.to.into_iter().chain(self.from).find(|framing| {
+            !(framing.x.is_finite()
+                && framing.y.is_finite()
+                && framing.zoom.is_finite()
+                && framing.zoom > 0.0)
+        }) {
             return Err(BuildError::ReframeFraming {
                 from: from.id().to_owned(),
                 to: to.id().to_owned(),
@@ -104,7 +116,7 @@ impl Reframe {
         }
     }
 
-    /// Seconds the fade-out takes before the switch.
+    /// Seconds the fade-out takes before the camera moves over the outgoing scene.
     #[must_use]
     pub fn fading(&self) -> f64 {
         self.fade_out
@@ -112,40 +124,71 @@ impl Reframe {
             .map_or(0.0, |fade_out| fade_out.fade.duration.as_secs_f64())
     }
 
+    /// Seconds the camera moves over the outgoing scene onto [`Self::to`].
+    #[must_use]
+    pub fn closing(&self) -> f64 {
+        self.to.map_or(0.0, |_| self.camera.duration.as_secs_f64())
+    }
+
+    /// Seconds the camera moves over the next scene from [`Self::from`].
+    #[must_use]
+    pub fn opening(&self) -> f64 {
+        self.from
+            .map_or(0.0, |_| self.camera.duration.as_secs_f64())
+    }
+
+    /// Seconds from the end of the outgoing scene to the switch.
+    #[must_use]
+    pub fn switch(&self) -> f64 {
+        self.fading() + self.closing()
+    }
+
     /// Seconds from the end of the outgoing scene to the start of the next one.
     #[must_use]
     pub fn duration(&self) -> f64 {
-        self.fading() + self.camera.duration.as_secs_f64()
+        self.switch() + self.opening()
     }
 
-    /// The last frame of `outgoing` held for [`Self::fading`] while the named instances fade out.
+    /// The last frame of `outgoing` held until [`Self::switch`] while the named instances fade out
+    /// and the camera then moves onto [`Self::to`].
     #[must_use]
     pub fn outgoing(&self, outgoing: &dyn Scene) -> Timeline {
         let end = outgoing.duration().as_secs_f64();
-        let mut clip = outgoing.timeline().clone();
-        clip.duration = self.fading();
-        for track in clip.tracks.values_mut() {
-            camera::freeze(track, end);
-        }
+        let mut clip = camera::hold(
+            outgoing,
+            (end, self.switch()),
+            &outgoing.exit_camera_track(),
+            |framing| match self.to {
+                Some(to) => camera::moving((framing, to), (self.fading(), &self.camera)),
+                None => camera::Shots::new(framing),
+            },
+        );
         self.fade_instances(outgoing, &mut clip.tracks, "", 0.0);
         clip
     }
 
     /// The first frame of `incoming` held while the camera moves from [`Self::from`] onto its
-    /// entry framing.
+    /// entry framing, or its own timeline without [`Self::from`].
     #[must_use]
-    pub fn incoming(&self, incoming: &dyn Scene) -> Timeline {
-        camera::clip(incoming, self.from, &self.camera)
+    pub fn incoming<'scene>(&self, incoming: &'scene dyn Scene) -> Cow<'scene, Timeline> {
+        match self.from {
+            Some(from) => Cow::Owned(camera::clip(incoming, from, &self.camera)),
+            None => Cow::Borrowed(incoming.timeline()),
+        }
     }
 
-    /// [`Self::outgoing`] then [`Self::incoming`], switched in one frame.
+    /// The clip played between `outgoing` and `incoming`, [`Self::outgoing`] while it lasts and then,
+    /// after a switch in one frame, [`Self::incoming`] while the camera moves from [`Self::from`].
     #[must_use]
     pub fn lead(&self, outgoing: &dyn Scene, incoming: &dyn Scene) -> Timeline {
-        let entered = self.incoming(incoming);
-        if self.fading() <= 0.0 {
-            return entered;
+        let entered = self
+            .from
+            .map(|from| camera::clip(incoming, from, &self.camera));
+        match entered {
+            Some(entered) if self.switch() <= 0.0 => entered,
+            Some(entered) => switched(self.outgoing(outgoing), entered),
+            None => self.outgoing(outgoing),
         }
-        switched(self.outgoing(outgoing), entered)
     }
 
     /// Fades out the named instances of `outgoing` among `tracks`, whose ids carry `prefix`, from
@@ -229,7 +272,7 @@ pub enum Join {
     Fade(Fade),
     /// The states meet but for the framing, and the camera moves between them.
     Camera(CameraMove),
-    /// A switch through a stated framing of the next scene, compared on the pixels alone.
+    /// A switch through stated framings of either scene, compared on the pixels alone.
     Reframe(Reframe),
 }
 
@@ -343,9 +386,10 @@ impl SequenceBuilder {
     /// Checks joins and composes one timeline.
     ///
     /// # Errors
-    /// [`BuildError`] for an invalid id, an empty sequence, differing view boxes, a reframe whose
-    /// framing cannot be drawn or that fades out an instance its outgoing scene does not end with,
-    /// a mismatch under [`MismatchPolicy::Error`], or any warning after [`Self::deny_warnings`].
+    /// [`BuildError`] for an invalid id, an empty sequence, differing view boxes, a reframe that
+    /// states no framing, whose framing cannot be drawn or that fades out an instance its outgoing
+    /// scene does not end with, a mismatch under [`MismatchPolicy::Error`], or any warning after
+    /// [`Self::deny_warnings`].
     pub fn build(self) -> Result<Built<Sequence>, BuildError> {
         if !valid_id(&self.id) {
             return Err(BuildError::InvalidSceneId(self.id));
@@ -524,18 +568,31 @@ fn hand_over(
     }
     if let Some(Join::Reframe(reframe)) = joins.get(index) {
         reframe.fade_instances(scene, &mut timeline.tracks, &prefix, end);
-        shown_until += reframe.fading();
+        if let Some(to) = reframe.to
+            && let Some(track) = timeline
+                .tracks
+                .get_mut(&format!("{prefix}{}", scene.exit_camera_track()))
+        {
+            camera::onto(
+                track,
+                view_box,
+                to,
+                (end + reframe.fading(), &reframe.camera),
+            );
+        }
+        shown_until += reframe.switch();
     }
     let entered = index
         .checked_sub(1)
         .and_then(|previous| joins[previous].reframe());
-    let shown_from = start - entered.map_or(0.0, |reframe| reframe.camera.duration.as_secs_f64());
+    let shown_from = start - entered.map_or(0.0, Reframe::opening);
     if let Some(reframe) = entered
+        && let Some(from) = reframe.from
         && let Some(track) = timeline
             .tracks
             .get_mut(&format!("{prefix}{}", scene.entry_camera_track()))
     {
-        camera::lead(track, view_box, reframe.from, (shown_from, &reframe.camera));
+        camera::lead(track, view_box, from, (shown_from, &reframe.camera));
     }
     (shown_from, shown_until)
 }
