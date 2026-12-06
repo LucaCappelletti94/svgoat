@@ -292,7 +292,10 @@ impl Reframe {
 
     /// Framings the camera takes over `outgoing`, which ends at `end`, until the switch.
     fn closing_shots(&self, outgoing: &dyn Scene, end: f64) -> camera::Shots {
-        let framing = camera::exit(outgoing);
+        let framing = outgoing
+            .exit_state()
+            .camera
+            .unwrap_or_else(|| camera::whole(outgoing.view_box()));
         match self.to {
             Some(to) => camera::moving((framing, to), (end + self.fading(), &self.camera)),
             None => camera::Shots::new(framing),
@@ -404,21 +407,20 @@ impl Reframe {
             };
             for instance in instances {
                 let id = format!("{prefix}{}", outgoing.exit_instance_track(instance));
-                let Some(track) = tracks.get_mut(&id) else {
-                    continue;
-                };
-                match track
-                    .channels
-                    .iter_mut()
-                    .find(|channel| channel.prop == Prop::Opacity)
-                {
-                    Some(channel) => {
-                        let held = channel.value_at(start);
-                        channel.keys.extend(keys(held));
-                    }
-                    None => track
+                if let Some(track) = tracks.get_mut(&id) {
+                    match track
                         .channels
-                        .push(Channel::new(Prop::Opacity, keys(1.0).into())),
+                        .iter_mut()
+                        .find(|channel| channel.prop == Prop::Opacity)
+                    {
+                        Some(channel) => {
+                            let held = channel.value_at(start);
+                            channel.keys.extend(keys(held));
+                        }
+                        None => track
+                            .channels
+                            .push(Channel::new(Prop::Opacity, keys(1.0).into())),
+                    }
                 }
             }
         }
@@ -428,10 +430,7 @@ impl Reframe {
 /// Hides every caption of `timeline` until `time`, each in a group whose id carries `prefix`.
 fn hold_captions(timeline: &mut Timeline, prefix: &str, time: f64) {
     fn wrap(element: &mut Element, prefix: &str, time: f64, tracks: &mut BTreeMap<String, Track>) {
-        for child in &mut element.children {
-            let Node::Element(inner) = child else {
-                continue;
-            };
+        for inner in element.elements_mut() {
             if inner.get("class") != Some(CAPTION_CLASS) {
                 wrap(inner, prefix, time, tracks);
                 continue;
@@ -811,12 +810,12 @@ fn hand_over(
     {
         camera::lead(track, view_box, from, (shown_from, &reframe.camera));
     }
-    if let (Some(to), Some(_)) = (reframe.to, &reframe.dissolve.fade_in) {
+    if let (Some(to), Some(_)) = (reframe.to, &reframe.dissolve.fade_in)
+        && let Some(track) = timeline.tracks.get_mut(&entry)
+    {
         let previous = scenes[index - 1].as_ref();
         let closing = reframe.closing_shots(previous, start - reframe.duration());
-        if let Some(track) = timeline.tracks.get_mut(&entry) {
-            camera::follow(track, view_box, &closing, to, shown_from);
-        }
+        camera::follow(track, view_box, &closing, to, shown_from);
         hold_captions(timeline, &prefix, shown_from);
     }
     (shown_from, shown_until)

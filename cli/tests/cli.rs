@@ -828,10 +828,16 @@ fn dissolve_entries_fade_while_the_camera_moves_and_warn_of_what_they_leave_on_s
     );
     project.replace("playlists.toml", &unframed, &entry);
 
-    let early = entry.replace("start = 0.25", "start = -0.25");
-    project.replace("playlists.toml", &entry, &early);
-    assert_failure(
-        &project.run("check", &[]),
-        "playlist `demo`: scene `s2-mix` takes a cut or a camera move",
-    );
+    for (original, early) in [
+        ("start = 0.25", "start = -0.25"),
+        ("start = 0.0", "start = -0.1"),
+    ] {
+        let early = entry.replace(original, early);
+        project.replace("playlists.toml", &entry, &early);
+        assert_failure(
+            &project.run("check", &[]),
+            "playlist `demo`: scene `s2-mix` takes a cut or a camera move",
+        );
+        project.replace("playlists.toml", &early, &entry);
+    }
 }

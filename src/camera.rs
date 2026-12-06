@@ -236,18 +236,6 @@ pub(crate) fn following(shots: &Shots, to: CameraState, at: CameraState) -> Shot
     }
 }
 
-/// Framing `scene` ends on, read from its exit camera track.
-pub(crate) fn exit(scene: &dyn Scene) -> CameraState {
-    let timeline = scene.timeline();
-    timeline
-        .tracks
-        .get(scene.exit_camera_track().as_ref())
-        .map_or_else(
-            || whole(timeline.view_box),
-            |track| framing(track, timeline.view_box, timeline.duration),
-        )
-}
-
 /// The framing `progress` of the way from `from` to `to`.
 fn between(from: CameraState, to: CameraState, progress: f64) -> CameraState {
     CameraState {
