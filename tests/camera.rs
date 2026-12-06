@@ -252,12 +252,12 @@ fn strokes_keep_their_scene_width_under_instance_scale_and_zoom() {
         .unwrap()
         .output;
     let svg = zooming.render(&RenderCtx::default()).into_string();
-    assert!(svg.contains("@property --svgoat-stroke"), "{svg}");
-    assert!(svg.contains("var(--svgoat-stroke)"), "{svg}");
+    assert!(svg.contains("@property --"), "{svg}");
+    assert!(svg.contains("var(--"), "{svg}");
     assert!(stroke_widths(&svg).contains(&0.5), "{svg}");
     let start = compile::frame(zooming.timeline(), 0.0, &RenderCtx::default()).into_string();
     assert!(stroke_widths(&start).contains(&2.0), "{start}");
-    assert!(!start.contains("var(--svgoat-stroke)"), "{start}");
+    assert!(!start.contains("stroke-width:calc("), "{start}");
 }
 
 #[test]
@@ -1245,6 +1245,12 @@ fn a_dissolve_fades_the_next_scene_in_where_the_closing_camera_shows_it() {
     for point in [ITEM, FOCUS, Point::new(0.0, 0.0)] {
         let placed = entering_on_screen(point, 3.0);
         assert!(near(placed, point, 1e-9), "{point:?} {placed:?}");
+    }
+    for time in [2.0, 2.5, 3.0] {
+        let (_, zoom, stroke) = shown(sequence, &entering, time);
+        let follower = tracks[&carrier].pose_at(time);
+        let width = zoom * follower.scale_x * stroke * follower.stroke;
+        assert!((width - 1.0).abs() < 1e-9, "{time}: {width}");
     }
 
     let mut manifest = Manifest::default();

@@ -207,7 +207,8 @@ pub(crate) fn lead(
 
 /// Makes `timeline` of the next scene stand wherever `closing`, the move over the scene before onto
 /// `to`, shows the place `to` shows when it ends. A group around its root, its id carrying
-/// `prefix`, moves and scales the picture it shows when `closing` ends there, cut at its frame.
+/// `prefix`, moves and scales the picture it shows when `closing` ends there, cut at its frame, and
+/// keeps its strokes at their width on the screen.
 pub(crate) fn follow(timeline: &mut Timeline, prefix: &str, closing: &Shots, to: CameraState) {
     let view = timeline.view_box;
     let centre = view.center();
@@ -227,10 +228,7 @@ pub(crate) fn follow(timeline: &mut Timeline, prefix: &str, closing: &Shots, to:
             })
             .collect(),
     };
-    let mut track = carried.track(view);
-    track
-        .channels
-        .retain(|channel| channel.prop != Prop::Stroke);
+    let track = carried.track(view);
     let id = format!("{prefix}{FOLLOW_ID}");
     let root = std::mem::replace(&mut timeline.root, Element::new("g").with("id", id.clone()));
     timeline.root.push(root);

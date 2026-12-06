@@ -621,6 +621,90 @@ fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
     );
 }
 
+/// Product of the terms of the last `stroke-width` calc in `style`, each custom property read from
+/// `frame`, the opening `{0%` or closing `}100%` keyframe of `svg` that sets it.
+fn styled_width(svg: &str, style: &str, frame: &str) -> f64 {
+    let calc = style.split("stroke-width:calc(").last().unwrap();
+    let calc = &calc[..calc.find("px)").unwrap()];
+    calc.split(" * ")
+        .map(|term| {
+            match term
+                .strip_prefix("var(")
+                .and_then(|term| term.strip_suffix(')'))
+            {
+                Some(property) => {
+                    let value = svg.split(&format!("{frame}{{{property}:")).nth(1).unwrap();
+                    value[..value.find(';').unwrap()].parse::<f64>().unwrap()
+                }
+                None => term.parse::<f64>().unwrap(),
+            }
+        })
+        .product()
+}
+
+#[test]
+fn nested_stroke_factors_multiply_in_animated_and_still_frames() {
+    let stroke = |channel: Channel| {
+        let mut track = Track::new(Point::default());
+        track.channels.push(channel);
+        track
+    };
+    let timeline = Timeline {
+        view_box: Rect::new(0.0, 0.0, 100.0, 100.0),
+        duration: 2.0,
+        defs: Vec::new(),
+        root: Element::new("g").with("id", "outer").child(
+            Element::new("g").with("id", "middle").child(
+                Element::new("g").with("id", "inner").child(
+                    Element::new("rect")
+                        .with("id", "shape")
+                        .with("stroke-width", "2"),
+                ),
+            ),
+        ),
+        tracks: BTreeMap::from([
+            (
+                "outer".into(),
+                stroke(Channel::new(
+                    Prop::Stroke,
+                    vec![Key::new(0.0, 1.0), Key::new(2.0, 0.5)],
+                )),
+            ),
+            (
+                "middle".into(),
+                stroke(Channel::constant(Prop::Stroke, 0.25)),
+            ),
+            (
+                "inner".into(),
+                stroke(Channel::new(
+                    Prop::Stroke,
+                    vec![Key::new(0.0, 2.0), Key::new(2.0, 3.0)],
+                )),
+            ),
+        ]),
+    };
+    let options = RenderCtx::default();
+    let svg = compile::animated(&timeline, &options);
+    let root = Element::parse(svg.as_str()).unwrap();
+    let style = root.find("svgoat-shape").unwrap().get("style").unwrap();
+    for (frame, time, expected) in [("{0%", 0.0, 1.0), ("}100%", 2.0, 0.75)] {
+        let animated = styled_width(svg.as_str(), style, frame);
+        assert!(
+            (animated - expected).abs() < 1e-9,
+            "{frame}: {animated} {svg}"
+        );
+        let still = compile::frame_element(&timeline, time, &options);
+        let width: f64 = still
+            .find("svgoat-shape")
+            .unwrap()
+            .get("stroke-width")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((width - expected).abs() < 1e-9, "{time}: {width}");
+    }
+}
+
 #[test]
 fn xml_edits_and_serialization_preserve_namespaces_and_escaping() {
     let mut root = Element::parse("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><g id=\"shape\"><text xml:space=\"preserve\">old<tspan> text</tspan></text></g><use xlink:href=\"#shape\"/></svg>").unwrap();
