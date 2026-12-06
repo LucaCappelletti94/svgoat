@@ -443,7 +443,7 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
     assert_eq!(playlist["id"], "route");
     assert_eq!(playlist["scenes"][0]["id"], "first<&");
     assert_eq!(playlist["scenes"][1]["id"], "second<&");
-    assert_eq!(playlist["scenes"][2]["cut"], true);
+    assert_eq!(playlist["scenes"][2]["entrance"]["kind"], "cut");
 }
 
 #[test]

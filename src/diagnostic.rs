@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::state::StateDifference;
+use crate::state::{CameraState, StateDifference};
 use crate::theme::PaintError;
 
 /// How serious a diagnostic is.
@@ -362,6 +362,26 @@ pub enum BuildError {
         first: String,
         /// Offending scene.
         scene: String,
+    },
+    /// A reframe join states a framing with a non-finite centre or a zoom that is not positive.
+    #[error("`{from}` → `{to}`: framing {framing} needs a finite centre and a positive zoom")]
+    ReframeFraming {
+        /// Earlier scene.
+        from: String,
+        /// Later scene.
+        to: String,
+        /// Stated framing of the later scene.
+        framing: CameraState,
+    },
+    /// A reframe join fades out an instance the earlier scene does not end with.
+    #[error("`{from}` → `{to}`: fade-out names `{instance}`, which `{from}` does not end with")]
+    UnknownFadeOut {
+        /// Earlier scene.
+        from: String,
+        /// Later scene.
+        to: String,
+        /// Named instance.
+        instance: String,
     },
     /// A sequence with no scenes.
     #[error("sequence `{0}` has no scenes")]

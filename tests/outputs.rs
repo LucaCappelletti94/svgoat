@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::json;
 use svgoat::diagnostic::{Built, Diagnostic, DiagnosticCode, Location, Severity};
 use svgoat::manifest::Manifest;
-use svgoat::playlist::Playlist;
+use svgoat::playlist::{Entrance, Playlist};
 use svgoat::state::DifferenceKind;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::theme::{Role, ThemeSpec};
@@ -86,7 +86,7 @@ fn manifest_records_inventory_motion_and_join_fades() {
     let value: serde_json::Value = serde_json::from_str(&manifest.to_json()).unwrap();
     assert_eq!(
         value["playlists"],
-        json!([{ "id": "procedure", "scenes": ["first", "second", "third"], "fades": [null, 0.5], "cuts": [false, false], "cameras": [null, null] }])
+        json!([{ "id": "procedure", "scenes": ["first", "second", "third"], "fades": [null, 0.5], "cuts": [false, false], "cameras": [null, null], "reframes": [null, null] }])
     );
     assert_eq!(value["scenes"][0]["id"], "first");
     assert_eq!(value["scenes"][0]["duration"], 2.0);
@@ -156,14 +156,18 @@ fn cut_joins_reach_the_manifest_and_the_player_playlist() {
     let value: serde_json::Value = serde_json::from_str(&manifest.to_json()).unwrap();
     assert_eq!(
         value["playlists"],
-        json!([{ "id": "procedure", "scenes": ["first", "third", "first"], "fades": [null, null], "cuts": [true, true], "cameras": [null, null] }])
+        json!([{ "id": "procedure", "scenes": ["first", "third", "first"], "fades": [null, null], "cuts": [true, true], "cameras": [null, null], "reframes": [null, null] }])
     );
     let playlist = Playlist::from_sequence(&sequence);
-    let cuts: Vec<bool> = playlist.scenes.iter().map(|scene| scene.cut).collect();
+    let cuts: Vec<bool> = playlist
+        .scenes
+        .iter()
+        .map(|scene| scene.entrance == Entrance::Cut)
+        .collect();
     assert_eq!(cuts, [false, true, true]);
     let encoded = serde_json::to_value(&playlist).unwrap();
-    assert!(encoded["scenes"][0].get("cut").is_none());
-    assert_eq!(encoded["scenes"][1]["cut"], true);
+    assert!(encoded["scenes"][0].get("entrance").is_none());
+    assert_eq!(encoded["scenes"][1]["entrance"], json!({ "kind": "cut" }));
 }
 
 use svgoat::SequenceBuilder;

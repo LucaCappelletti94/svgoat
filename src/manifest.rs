@@ -10,7 +10,7 @@ use crate::params::Params;
 use crate::registry::Registry;
 use crate::scene::{Caption, Scene, StepSpec};
 use crate::sequence::{Join, Sequence};
-use crate::state::SceneState;
+use crate::state::{CameraState, SceneState};
 
 /// One registered asset.
 #[derive(Debug, Clone, Serialize)]
@@ -82,6 +82,21 @@ pub struct PlaylistEntry {
     pub cuts: Vec<bool>,
     /// Camera move lengths in seconds after each scene but the last, `null` where none.
     pub cameras: Vec<Option<f64>>,
+    /// Reframes after each scene but the last, `null` where none.
+    pub reframes: Vec<Option<ReframeEntry>>,
+}
+
+/// A switch through a stated framing of the next scene.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReframeEntry {
+    /// Framing of the next scene at the switch.
+    pub from: CameraState,
+    /// Seconds of the camera move onto the entry framing of the next scene.
+    pub camera: f64,
+    /// Instances faded out before the switch.
+    pub fade_out: Vec<String>,
+    /// Seconds of the fade-out.
+    pub fade_out_seconds: f64,
 }
 
 /// The whole inventory, serialisable to `manifest.json`.
@@ -173,6 +188,22 @@ impl Manifest {
                 .map(|join| match join {
                     Join::Camera(camera) => Some(camera.duration.as_secs_f64()),
                     _ => None,
+                })
+                .collect(),
+            reframes: sequence
+                .joins()
+                .iter()
+                .map(|join| {
+                    join.reframe().map(|reframe| ReframeEntry {
+                        from: reframe.from,
+                        camera: reframe.camera.duration.as_secs_f64(),
+                        fade_out: reframe
+                            .fade_out
+                            .as_ref()
+                            .map(|fade_out| fade_out.instances.clone())
+                            .unwrap_or_default(),
+                        fade_out_seconds: reframe.fading(),
+                    })
                 })
                 .collect(),
         });

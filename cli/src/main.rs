@@ -13,10 +13,13 @@ use svgoat::animation::parse_easing;
 use svgoat::manifest::Manifest;
 use svgoat::playlist::Playlist;
 use svgoat::render::{RenderError, Renderer};
+use svgoat::state::CameraState;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
+use svgoat::time::Easing;
 use svgoat::{
-    CameraMove, Composite, Diagnostic, Join, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec,
-    Sequence, SequenceBuilder, Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
+    CameraMove, Composite, Diagnostic, Fade, FadeOut, Join, Reframe, Registry, RenderCtx, Scene,
+    SceneBuilder, SceneSpec, Sequence, SequenceBuilder, Severity, StandardScene, SvgAsset, Theme,
+    ThemeSpec, Values,
 };
 
 /// Position and scale tolerance when deciding whether two states join.
@@ -97,7 +100,7 @@ struct PlaylistSpec {
     scenes: Vec<PlaylistItem>,
 }
 
-/// A playlist scene, as a bare id or as a table that can enter it by a cut.
+/// A playlist scene, as a bare id or as a table that can enter it by a cut or a camera move.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum PlaylistItem {
@@ -106,7 +109,7 @@ enum PlaylistItem {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct PlaylistEntry {
     scene: String,
     #[serde(default)]
@@ -114,6 +117,19 @@ struct PlaylistEntry {
     /// Seconds of the camera move into the scene.
     camera: Option<f64>,
     /// Curve of the camera move, `quad-in-out` when absent.
+    easing: Option<String>,
+    /// Framing of the scene at the switch, from which the camera moves onto its entry framing.
+    from: Option<CameraState>,
+    /// Instances of the scene before faded out ahead of the switch.
+    fade_out: Option<FadeOutEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FadeOutEntry {
+    instances: Vec<String>,
+    seconds: f64,
+    /// Opacity curve, `quad-in-out` when absent.
     easing: Option<String>,
 }
 
@@ -131,46 +147,79 @@ impl PlaylistItem {
         scene: Arc<dyn Scene>,
         playlist: &str,
     ) -> Result<SequenceBuilder, CliError> {
-        match self {
-            Self::Scene(_)
-            | Self::Entry(PlaylistEntry {
-                cut: false,
-                camera: None,
-                easing: None,
-                ..
-            }) => Ok(builder.scene(scene)),
-            Self::Entry(PlaylistEntry {
-                cut: true,
-                camera: None,
-                easing: None,
-                ..
-            }) => Ok(builder.cut(scene)),
-            Self::Entry(PlaylistEntry {
-                cut: false,
-                camera: Some(seconds),
-                easing,
-                scene: name,
-            }) if seconds.is_finite() && *seconds > 0.0 => {
-                let mut moved =
-                    CameraMove::new(Duration::try_from_secs_f64(*seconds).map_err(|_| {
-                        CliError::Entrance {
-                            playlist: playlist.to_owned(),
-                            scene: name.clone(),
-                        }
-                    })?);
-                if let Some(text) = easing {
-                    moved.easing = parse_easing(text).ok_or_else(|| CliError::UnknownEasing {
-                        playlist: playlist.to_owned(),
-                        scene: name.clone(),
-                        easing: text.clone(),
-                    })?;
-                }
-                Ok(builder.camera(scene, moved))
+        let Self::Entry(entry) = self else {
+            return Ok(builder.scene(scene));
+        };
+        let invalid = || CliError::Entrance {
+            playlist: playlist.to_owned(),
+            scene: entry.scene.clone(),
+        };
+        let duration = |seconds: f64| {
+            if seconds.is_finite() && seconds > 0.0 {
+                Duration::try_from_secs_f64(seconds).map_err(|_| invalid())
+            } else {
+                Err(invalid())
             }
-            Self::Entry(entry) => Err(CliError::Entrance {
+        };
+        let easing = |text: &Option<String>| match text {
+            Some(text) => parse_easing(text).ok_or_else(|| CliError::UnknownEasing {
                 playlist: playlist.to_owned(),
                 scene: entry.scene.clone(),
+                easing: text.clone(),
             }),
+            None => Ok(Easing::SMOOTH),
+        };
+        match entry {
+            PlaylistEntry {
+                cut,
+                camera: None,
+                easing: None,
+                from: None,
+                fade_out: None,
+                ..
+            } => Ok(if *cut {
+                builder.cut(scene)
+            } else {
+                builder.scene(scene)
+            }),
+            PlaylistEntry {
+                cut: false,
+                camera: Some(seconds),
+                easing: curve,
+                from,
+                fade_out,
+                ..
+            } => {
+                let moved = CameraMove {
+                    duration: duration(*seconds)?,
+                    easing: easing(curve)?,
+                };
+                match (from, fade_out) {
+                    (None, None) => Ok(builder.camera(scene, moved)),
+                    (None, Some(_)) => Err(invalid()),
+                    (Some(from), fade_out) => {
+                        let fade_out = match fade_out {
+                            Some(fade_out) => Some(FadeOut {
+                                instances: fade_out.instances.clone(),
+                                fade: Fade {
+                                    duration: duration(fade_out.seconds)?,
+                                    easing: easing(&fade_out.easing)?,
+                                },
+                            }),
+                            None => None,
+                        };
+                        Ok(builder.reframe(
+                            scene,
+                            Reframe {
+                                from: *from,
+                                camera: moved,
+                                fade_out,
+                            },
+                        ))
+                    }
+                }
+            }
+            PlaylistEntry { .. } => Err(invalid()),
         }
     }
 }
@@ -197,7 +246,7 @@ enum CliError {
     #[error("playlist `{playlist}` names unknown scene `{scene}`")]
     UnknownScene { playlist: String, scene: String },
     #[error(
-        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds with an optional easing"
+        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds with an optional easing, `from` framing and, after `from`, `fade-out` of positive seconds"
     )]
     Entrance { playlist: String, scene: String },
     #[error("playlist `{playlist}`: scene `{scene}` names unknown easing `{easing}`")]
@@ -458,16 +507,20 @@ fn compile(project_path: &Path, deny_warnings: bool) -> Result<Compiled, CliErro
     })
 }
 
-/// Rasterises the seam of every join whose states match and warns where the frames differ.
+/// Rasterises the seam of every join whose states match and of every reframe, and warns where the
+/// frames differ.
 fn check_seams(compiled: &Compiled, renderer: &Renderer) -> Result<usize, CliError> {
     let mut warnings = 0;
     for (sequence, members) in &compiled.sequences {
         for (pair, join) in members.windows(2).zip(sequence.joins()) {
             let (outgoing, incoming) = (pair[0].as_ref(), pair[1].as_ref());
-            if *join != Join::Matched {
-                continue;
-            }
-            let difference = renderer.seam_difference(outgoing, incoming, SEAM_WIDTH)?;
+            let difference = match join {
+                Join::Matched => renderer.seam_difference(outgoing, incoming, SEAM_WIDTH)?,
+                Join::Reframe(reframe) => {
+                    renderer.reframe_difference(outgoing, incoming, reframe, SEAM_WIDTH)?
+                }
+                Join::Cut | Join::Fade(_) | Join::Camera(_) => continue,
+            };
             if difference > SEAM_TOLERANCE {
                 eprintln!(
                     "warning[SeamDifference] {}: `{}` → `{}` last and first frames differ by {difference:.4}",

@@ -146,13 +146,8 @@ fn value(prop: Prop, camera: CameraState, view: ViewBox) -> f64 {
     }
 }
 
-/// Appends to camera `track` the move from `from` to `to` that `camera` makes from `start`.
-pub(crate) fn extend(
-    track: &mut Track,
-    view: ViewBox,
-    (from, to): (CameraState, CameraState),
-    (start, camera): (f64, &CameraMove),
-) {
+/// Framings from `from` at `start` to `to` when `camera` ends.
+fn moving((from, to): (CameraState, CameraState), (start, camera): (f64, &CameraMove)) -> Shots {
     let mut shots = Shots::new(from);
     shots.samples[0].0 = start;
     shots.record(
@@ -161,8 +156,40 @@ pub(crate) fn extend(
         &camera.easing,
         &mut |_, progress| between(from, to, progress),
     );
+    shots
+}
+
+/// Appends to camera `track` the move from `from` to `to` that `camera` makes from `start`.
+pub(crate) fn extend(
+    track: &mut Track,
+    view: ViewBox,
+    moved: (CameraState, CameraState),
+    timing: (f64, &CameraMove),
+) {
+    let shots = moving(moved, timing);
     for channel in &mut track.channels {
         channel.keys.extend(
+            shots
+                .samples
+                .iter()
+                .map(|(time, camera)| Key::new(*time, value(channel.prop, *camera, view))),
+        );
+    }
+}
+
+/// Prepends to camera `track`, whose keys start when `camera` ends, the move from `from` at
+/// `start` to the framing the track opens on.
+pub(crate) fn lead(
+    track: &mut Track,
+    view: ViewBox,
+    from: CameraState,
+    (start, camera): (f64, &CameraMove),
+) {
+    let to = framing(track, view, start + camera.duration.as_secs_f64());
+    let shots = moving((from, to), (start, camera));
+    for channel in &mut track.channels {
+        channel.keys.splice(
+            0..0,
             shots
                 .samples
                 .iter()
@@ -202,12 +229,17 @@ pub(crate) fn clip(
             }
             extend(track, timeline.view_box, (from, to), (0.0, camera));
         } else {
-            let pose = track.pose_at(0.0);
-            track.poster.clear();
-            track.channels = still(&pose).collect();
+            freeze(track, 0.0);
         }
     }
     clip
+}
+
+/// Holds `track` still at its pose at `time`.
+pub(crate) fn freeze(track: &mut Track, time: f64) {
+    let pose = track.pose_at(time);
+    track.poster.clear();
+    track.channels = still(&pose).collect();
 }
 
 /// Constant channels holding `pose`.
