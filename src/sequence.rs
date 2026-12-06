@@ -99,7 +99,7 @@ pub struct MoveFadeOut {
 pub struct Dissolve {
     /// The next scene fading in at its first frame over the outgoing one, drawn through the framing
     /// that follows the move, so that it stands where the outgoing scene shows the same place
-    /// through [`Reframe::to`] at the switch.
+    /// through [`Reframe::to`] at the switch, and cut at its own frame.
     pub fade_in: Option<MoveFade>,
     /// Instances of the outgoing scene faded out.
     pub fade_out: Vec<MoveFadeOut>,
@@ -316,7 +316,8 @@ impl Reframe {
 
     /// The last frame of `outgoing` held until [`Self::switch`] while the named instances fade out
     /// and the camera then moves onto [`Self::to`], with the first frame of `incoming` fading in
-    /// over it through the framing that follows that move, its caption held until the switch.
+    /// over it through the framing that follows that move and cut at its own frame, its caption
+    /// held until the switch.
     #[must_use]
     pub fn outgoing(&self, outgoing: &dyn Scene, incoming: &dyn Scene) -> Timeline {
         let end = outgoing.duration().as_secs_f64();
@@ -328,8 +329,9 @@ impl Reframe {
                     incoming,
                     (0.0, switch),
                     &incoming.entry_camera_track(),
-                    |framing| camera::following(&closing, to, self.from.unwrap_or(framing)),
+                    |framing| camera::Shots::new(self.from.unwrap_or(framing)),
                 );
+                camera::follow(&mut entering, "", &closing, to);
                 hold_captions(&mut entering, "", switch);
                 Some((keys, entering))
             }
@@ -810,12 +812,10 @@ fn hand_over(
     {
         camera::lead(track, view_box, from, (shown_from, &reframe.camera));
     }
-    if let (Some(to), Some(_)) = (reframe.to, &reframe.dissolve.fade_in)
-        && let Some(track) = timeline.tracks.get_mut(&entry)
-    {
+    if let (Some(to), Some(_)) = (reframe.to, &reframe.dissolve.fade_in) {
         let previous = scenes[index - 1].as_ref();
         let closing = reframe.closing_shots(previous, start - reframe.duration());
-        camera::follow(track, view_box, &closing, to, shown_from);
+        camera::follow(timeline, &prefix, &closing, to);
         hold_captions(timeline, &prefix, shown_from);
     }
     (shown_from, shown_until)

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use svgoat::camera::CAMERA_ID;
+use svgoat::camera::{CAMERA_ID, FOLLOW_ID};
 use svgoat::compile::{self, CAPTION_CLASS};
 use svgoat::gallery::{Gallery, GalleryConfig};
 use svgoat::manifest::Manifest;
@@ -1220,19 +1220,32 @@ fn a_dissolve_fades_the_next_scene_in_where_the_closing_camera_shows_it() {
     assert_eq!(opacity("s0-item", 2.6), 1.0);
     assert!((opacity("s0-item", 2.8) - 0.5).abs() < 1e-9);
     assert_eq!(opacity("s0-item", 3.0), 0.0);
-    let (outgoing, entering) = (format!("s0-{CAMERA_ID}"), format!("s1-{CAMERA_ID}"));
+    let (outgoing, entering, carrier) = (
+        format!("s0-{CAMERA_ID}"),
+        format!("s1-{CAMERA_ID}"),
+        format!("s1-{FOLLOW_ID}"),
+    );
+    let middle = VIEW.center();
+    let entering_on_screen = |point: Point, time: f64| {
+        let framed = on_screen(sequence, &entering, point, time);
+        let pose = tracks[&carrier].pose_at(time);
+        Point::new(
+            middle.x + pose.scale_x * (framed.x - middle.x) + pose.translate_x,
+            middle.y + pose.scale_y * (framed.y - middle.y) + pose.translate_y,
+        )
+    };
     for time in [2.0, 2.5, 3.0] {
         let item = on_screen(sequence, &outgoing, ITEM, time);
-        let large = on_screen(sequence, &entering, VIEW.center(), time);
+        let large = entering_on_screen(middle, time);
         assert!(near(large, item, 1e-6), "{time}: {large:?} {item:?}");
     }
     let (_, zoom, _) = shown(sequence, &entering, 2.0);
-    assert!((zoom - 0.5).abs() < 1e-9, "{zoom}");
-    let (centre, zoom, _) = shown(sequence, &entering, 3.0);
-    assert!(
-        near(centre, VIEW.center(), 1e-9) && (zoom - 1.0).abs() < 1e-9,
-        "{centre:?} {zoom}"
-    );
+    let scale = zoom * tracks[&carrier].pose_at(2.0).scale_x;
+    assert!((scale - 0.5).abs() < 1e-9, "{scale}");
+    for point in [ITEM, FOCUS, Point::new(0.0, 0.0)] {
+        let placed = entering_on_screen(point, 3.0);
+        assert!(near(placed, point, 1e-9), "{point:?} {placed:?}");
+    }
 
     let mut manifest = Manifest::default();
     manifest.add_playlist(sequence);
@@ -1440,4 +1453,52 @@ fn a_dissolve_seam_compares_the_next_scene_over_what_remains_of_the_outgoing_one
     let left = difference(dissolving(2.5, &[("pin", 0.0, 0.4)]));
     assert!(faded < 1e-3, "{faded}");
     assert!(left > 1e-3, "{left}");
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn a_dissolve_cuts_the_next_scene_at_its_frame_while_it_fades_in() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, big) = closing_pair(&registry, &theme);
+    let parked = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
+        .instance_spec(svgoat::InstanceSpec::new("waiting", "pin", [470.0, 150.0]).scale(2.0))
+        .build()
+        .unwrap()
+        .output;
+    let parked = Arc::new(parked);
+    let joined = dissolving(2.0, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]);
+    let renderer = svgoat::render::Renderer::new();
+    let pixels = |timeline: &svgoat::timeline::Timeline, time: f64| {
+        renderer
+            .rasterise(&compile::frame(timeline, time, &RenderCtx::default()), 400)
+            .unwrap()
+    };
+    let playlist = |next: Arc<StandardScene>| {
+        SequenceBuilder::new("dissolve")
+            .scene(wide.clone())
+            .reframe(next, joined.clone())
+            .build()
+            .unwrap()
+            .output
+    };
+    let (plain_clip, waiting_clip) = (
+        joined.outgoing(wide.as_ref(), big.as_ref()),
+        joined.outgoing(wide.as_ref(), parked.as_ref()),
+    );
+    let (plain, waiting) = (playlist(big), playlist(parked));
+    for into in [0.1, 0.2, 0.3, 0.5] {
+        let shown = svgoat::render::pixel_difference(
+            &pixels(plain.timeline(), 2.0 + into),
+            &pixels(waiting.timeline(), 2.0 + into),
+        )
+        .unwrap();
+        assert!(shown < 1e-9, "playlist at {into} s into the move: {shown}");
+        let shown = svgoat::render::pixel_difference(
+            &pixels(&plain_clip, into),
+            &pixels(&waiting_clip, into),
+        )
+        .unwrap();
+        assert!(shown < 1e-9, "clip at {into} s into the move: {shown}");
+    }
 }

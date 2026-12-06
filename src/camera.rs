@@ -8,12 +8,17 @@ use crate::sequence::CameraMove;
 use crate::state::CameraState;
 use crate::time::Easing;
 use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
+use crate::xml::Element;
 
 /// Id of the group the camera moves, which no instance, part or overlay can take.
 pub const CAMERA_ID: &str = "camera--frame";
 
 /// Id of the clip path cutting the content at the frame.
 pub(crate) const CLIP_ID: &str = "camera--clip";
+
+/// Id of the group that carries a scene fading in through a dissolve, which no instance, part or
+/// overlay can take.
+pub const FOLLOW_ID: &str = "camera--follow";
 
 /// Camera samples per second of a move.
 const RATE: f64 = 30.0;
@@ -200,40 +205,36 @@ pub(crate) fn lead(
     prepend(track, view, &moving((from, to), (start, camera)));
 }
 
-/// Prepends to camera `track` of the next scene, whose keys start at `switch`, the framings that
-/// follow `closing`, the move over the scene before onto `to`, so that the next scene stands
-/// wherever that move shows the place `to` shows at the switch.
-pub(crate) fn follow(
-    track: &mut Track,
-    view: ViewBox,
-    closing: &Shots,
-    to: CameraState,
-    switch: f64,
-) {
-    let at = framing(track, view, switch);
-    prepend(track, view, &following(closing, to, at));
-}
-
-/// Framings of a scene shown through `at` at the end of `shots`, each placing it where the framing
-/// of `shots` at that time shows the place framing `to` shows when `shots` end.
-pub(crate) fn following(shots: &Shots, to: CameraState, at: CameraState) -> Shots {
-    let ratio = to.zoom / at.zoom;
-    Shots {
-        samples: shots
+/// Makes `timeline` of the next scene stand wherever `closing`, the move over the scene before onto
+/// `to`, shows the place `to` shows when it ends. A group around its root, its id carrying
+/// `prefix`, moves and scales the picture it shows when `closing` ends there, cut at its frame.
+pub(crate) fn follow(timeline: &mut Timeline, prefix: &str, closing: &Shots, to: CameraState) {
+    let view = timeline.view_box;
+    let centre = view.center();
+    let carried = Shots {
+        samples: closing
             .samples
             .iter()
             .map(|(time, framing)| {
                 (
                     *time,
                     CameraState {
-                        x: at.x + ratio * (framing.x - to.x),
-                        y: at.y + ratio * (framing.y - to.y),
-                        zoom: framing.zoom / ratio,
+                        x: centre.x + to.zoom * (framing.x - to.x),
+                        y: centre.y + to.zoom * (framing.y - to.y),
+                        zoom: framing.zoom / to.zoom,
                     },
                 )
             })
             .collect(),
-    }
+    };
+    let mut track = carried.track(view);
+    track
+        .channels
+        .retain(|channel| channel.prop != Prop::Stroke);
+    let id = format!("{prefix}{FOLLOW_ID}");
+    let root = std::mem::replace(&mut timeline.root, Element::new("g").with("id", id.clone()));
+    timeline.root.push(root);
+    timeline.tracks.insert(id, track);
 }
 
 /// The framing `progress` of the way from `from` to `to`.
