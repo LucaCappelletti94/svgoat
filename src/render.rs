@@ -163,7 +163,8 @@ impl Renderer {
     }
 
     /// Compares the frames on both sides of the switch of `reframe` without captions, the outgoing
-    /// one without the instances it fades out and the incoming one through its stated framing.
+    /// one without the instances it fades out and through [`Reframe::to`], the incoming one through
+    /// [`Reframe::from`].
     ///
     /// # Errors
     /// Returns rendering errors or an error for different raster dimensions.
@@ -175,7 +176,7 @@ impl Renderer {
         width: u32,
     ) -> Result<f64, RenderError> {
         self.frame_difference(
-            (&reframe.outgoing(first), reframe.fading()),
+            (&reframe.outgoing(first), reframe.switch()),
             (&reframe.incoming(second), 0.0),
             width,
         )

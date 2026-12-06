@@ -633,7 +633,7 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
         );
         assert_failure(
             &project.run("build", &["output"]),
-            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds with an optional easing, `from` framing and, after `from`, `fade-out` of positive seconds",
+            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds with an optional easing, `to` and `from` framings and, after a framing, `fade-out` of positive seconds",
         );
         project.replace(
             "playlists.toml",
@@ -654,7 +654,7 @@ fn reframe_entries_switch_through_their_framing_and_compare_the_pixels() {
         serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
     assert_eq!(
         manifest["playlists"][0]["reframes"],
-        json!([{ "from": { "x": 240.0, "y": 135.0, "zoom": 1.0 }, "camera": 0.5, "fade_out": [], "fade_out_seconds": 0.0 }])
+        json!([{ "to": null, "from": { "x": 240.0, "y": 135.0, "zoom": 1.0 }, "camera": 0.5, "fade_out": [], "fade_out_seconds": 0.0 }])
     );
     assert_eq!(manifest["playlists"][0]["cameras"], json!([null]));
     let playlist: Value =
@@ -728,4 +728,61 @@ fn reframe_entries_switch_through_their_framing_and_compare_the_pixels() {
         &project.run("check", &[]),
         "`s1-pour` → `s2-mix`: framing (240.0, 135.0) ×0.00 needs a finite centre and a positive zoom",
     );
+}
+
+#[test]
+fn closing_reframe_entries_move_over_the_outgoing_scene_and_compare_the_pixels() {
+    let project = ProjectDirectory::new();
+    let whole = "{ scene = \"s2-mix\", camera = 0.5, to = { x = 240.0, y = 135.0, zoom = 1.0 } }";
+    project.replace("playlists.toml", "\"s2-mix\"", whole);
+    let output = project.run("build", &["output", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["playlists"][0]["reframes"],
+        json!([{ "to": { "x": 240.0, "y": 135.0, "zoom": 1.0 }, "from": null, "camera": 0.5, "fade_out": [], "fade_out_seconds": 0.0 }])
+    );
+    let playlist: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
+            .unwrap();
+    assert_eq!(playlist["scenes"][1]["entrance"]["kind"], "reframe");
+    assert_eq!(playlist["scenes"][1]["entrance"]["duration"], 0.5);
+
+    let closer = whole.replace("zoom = 1.0", "zoom = 1.2");
+    project.replace("playlists.toml", whole, &closer);
+    let output = project.run("check", &[]);
+    assert!(
+        diagnostics(&output).contains(
+            "warning[SeamDifference] demo: `s1-pour` → `s2-mix` last and first frames differ by"
+        ),
+        "{}",
+        diagnostics(&output)
+    );
+    project.replace("playlists.toml", &closer, whole);
+
+    let both = format!(
+        "{}, from = {{ x = 240.0, y = 135.0, zoom = 1.0 }} }}",
+        whole.strip_suffix(" }").unwrap()
+    );
+    project.replace("playlists.toml", whole, &both);
+    let output = project.run("build", &["output", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let playlist: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
+            .unwrap();
+    assert_eq!(playlist["scenes"][1]["entrance"]["duration"], 1.0);
+    project.replace("playlists.toml", &both, whole);
+
+    for entry in [
+        "{ scene = \"s2-mix\", cut = true, to = { x = 240.0, y = 135.0, zoom = 1.0 } }",
+        "{ scene = \"s2-mix\", to = { x = 240.0, y = 135.0, zoom = 1.0 } }",
+    ] {
+        project.replace("playlists.toml", whole, entry);
+        assert_failure(
+            &project.run("check", &[]),
+            "playlist `demo`: scene `s2-mix` takes a cut or a camera move",
+        );
+        project.replace("playlists.toml", entry, whole);
+    }
 }

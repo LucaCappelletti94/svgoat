@@ -42,7 +42,7 @@ pub enum Entrance {
     /// The camera moves from the framing the scene before ends on, states compared but for the
     /// camera.
     Camera(CameraClip),
-    /// A switch through a stated framing, compared on the pixels when the playlist was built.
+    /// A switch through stated framings, compared on the pixels when the playlist was built.
     Reframe(CameraClip),
 }
 
@@ -63,7 +63,7 @@ impl Entrance {
     }
 }
 
-/// A clip played before a scene that ends on its first frame at its entry framing.
+/// A clip played before a scene that ends on the frame the scene opens on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CameraClip {
     /// Length in seconds.

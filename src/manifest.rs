@@ -86,12 +86,14 @@ pub struct PlaylistEntry {
     pub reframes: Vec<Option<ReframeEntry>>,
 }
 
-/// A switch through a stated framing of the next scene.
+/// A switch between two scenes through stated framings.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReframeEntry {
-    /// Framing of the next scene at the switch.
-    pub from: CameraState,
-    /// Seconds of the camera move onto the entry framing of the next scene.
+    /// Framing of the outgoing scene at the switch, `null` where the camera holds its exit framing.
+    pub to: Option<CameraState>,
+    /// Framing of the next scene at the switch, `null` where the camera holds its entry framing.
+    pub from: Option<CameraState>,
+    /// Seconds of each camera move.
     pub camera: f64,
     /// Instances faded out before the switch.
     pub fade_out: Vec<String>,
@@ -195,6 +197,7 @@ impl Manifest {
                 .iter()
                 .map(|join| {
                     join.reframe().map(|reframe| ReframeEntry {
+                        to: reframe.to,
                         from: reframe.from,
                         camera: reframe.camera.duration.as_secs_f64(),
                         fade_out: reframe

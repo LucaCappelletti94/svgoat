@@ -245,12 +245,17 @@ impl Gallery {
                     let _ = write!(body, " · camera {} s", camera.duration.as_secs_f64());
                 }
                 Some(Join::Reframe(reframe)) => {
-                    let _ = write!(
-                        body,
-                        " · reframe from {} in {} s",
-                        reframe.from,
-                        reframe.camera.duration.as_secs_f64()
-                    );
+                    body.push_str(" · reframe");
+                    let seconds = reframe.camera.duration.as_secs_f64();
+                    let moves = [("to", reframe.to), ("from", reframe.from)];
+                    for (index, (word, framing)) in moves
+                        .into_iter()
+                        .filter_map(|(word, framing)| Some((word, framing?)))
+                        .enumerate()
+                    {
+                        let separator = if index == 0 { "" } else { "," };
+                        let _ = write!(body, "{separator} {word} {framing} in {seconds} s");
+                    }
                     if let Some(fade_out) = &reframe.fade_out {
                         let _ = write!(
                             body,

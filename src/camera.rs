@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Point, ViewBox};
+use crate::scene::Scene;
 use crate::sequence::CameraMove;
 use crate::state::CameraState;
 use crate::time::Easing;
@@ -147,7 +148,10 @@ fn value(prop: Prop, camera: CameraState, view: ViewBox) -> f64 {
 }
 
 /// Framings from `from` at `start` to `to` when `camera` ends.
-fn moving((from, to): (CameraState, CameraState), (start, camera): (f64, &CameraMove)) -> Shots {
+pub(crate) fn moving(
+    (from, to): (CameraState, CameraState),
+    (start, camera): (f64, &CameraMove),
+) -> Shots {
     let mut shots = Shots::new(from);
     shots.samples[0].0 = start;
     shots.record(
@@ -198,6 +202,18 @@ pub(crate) fn lead(
     }
 }
 
+/// Appends to camera `track` the move from the framing it shows at `start` onto `to` that `camera`
+/// makes from `start`.
+pub(crate) fn onto(
+    track: &mut Track,
+    view: ViewBox,
+    to: CameraState,
+    (start, camera): (f64, &CameraMove),
+) {
+    let from = framing(track, view, start);
+    extend(track, view, (from, to), (start, camera));
+}
+
 /// The framing `progress` of the way from `from` to `to`.
 fn between(from: CameraState, to: CameraState, progress: f64) -> CameraState {
     CameraState {
@@ -208,28 +224,32 @@ fn between(from: CameraState, to: CameraState, progress: f64) -> CameraState {
 }
 
 /// Holds `scene`'s first frame while its entry camera moves from `from` to its framing there.
-pub(crate) fn clip(
-    scene: &dyn crate::scene::Scene,
-    from: CameraState,
-    camera: &CameraMove,
+pub(crate) fn clip(scene: &dyn Scene, from: CameraState, camera: &CameraMove) -> Timeline {
+    hold(
+        scene,
+        (0.0, camera.duration.as_secs_f64()),
+        &scene.entry_camera_track(),
+        |to| moving((from, to), (0.0, camera)),
+    )
+}
+
+/// Holds `scene`'s frame at `time` for `duration` seconds, its camera track `camera` taking the
+/// shots `shots` makes from the framing that track shows at `time`.
+pub(crate) fn hold(
+    scene: &dyn Scene,
+    (time, duration): (f64, f64),
+    camera: &str,
+    shots: impl FnOnce(CameraState) -> Shots,
 ) -> Timeline {
-    let timeline = scene.timeline();
-    let entry = scene.entry_camera_track();
-    let mut clip = timeline.clone();
-    clip.duration = camera.duration.as_secs_f64();
+    let mut clip = scene.timeline().clone();
+    let view = clip.view_box;
+    clip.duration = duration;
+    let mut shots = Some(shots);
     for (id, track) in &mut clip.tracks {
-        if id == entry.as_ref() {
-            let to = framing(track, timeline.view_box, 0.0);
-            *track = Track::new(timeline.view_box.center());
-            for prop in PROPS {
-                track.channels.push(Channel::constant(
-                    prop,
-                    value(prop, from, timeline.view_box),
-                ));
-            }
-            extend(track, timeline.view_box, (from, to), (0.0, camera));
+        if let Some(shots) = shots.take_if(|_| id == camera) {
+            *track = shots(framing(track, view, time)).track(view);
         } else {
-            freeze(track, 0.0);
+            freeze(track, time);
         }
     }
     clip
