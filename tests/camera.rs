@@ -14,9 +14,9 @@ use svgoat::theme::{Role, ThemeSpec};
 use svgoat::time::Easing;
 use svgoat::timeline::Pose;
 use svgoat::{
-    BuildError, CameraError, CameraMove, Fade, FadeOut, Join, ParamValue, Params, Point, Rect,
-    Reframe, Registry, RenderCtx, Scene, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset,
-    Theme,
+    BuildError, CameraError, CameraMove, DiagnosticCode, Dissolve, Fade, FadeOut, Join, MoveFade,
+    MoveFadeOut, ParamValue, Params, Point, Rect, Reframe, Registry, RenderCtx, Scene,
+    SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
 };
 
 /// A box whose origin is its bottom centre, so its box centre sits 10 units above it.
@@ -737,6 +737,7 @@ fn reframe(zoom: f64, fading: &[&str]) -> Reframe {
                 easing: Easing::Linear,
             },
         }),
+        dissolve: Dissolve::default(),
     }
 }
 
@@ -752,7 +753,7 @@ fn a_reframe_fades_out_switches_and_moves_from_its_framing() {
         .build()
         .unwrap();
     let sequence = &built.output;
-    assert_eq!(sequence.joins(), [Join::Reframe(joined)]);
+    assert_eq!(sequence.joins(), [Join::Reframe(Box::new(joined))]);
     assert_eq!(sequence.offsets(), [0.0, 3.5]);
     let tracks = &sequence.timeline().tracks;
     let opacity = |id: &str, time: f64| tracks[id].pose_at(time).opacity;
@@ -800,7 +801,8 @@ fn a_reframe_fades_out_switches_and_moves_from_its_framing() {
             "from": { "x": 250.0, "y": 125.0, "zoom": 2.0 },
             "camera": 1.0,
             "fade_out": ["pin"],
-            "fade_out_seconds": 0.5
+            "fade_out_seconds": 0.5,
+            "dissolve": { "fade_in": null, "fade_out": [] }
         }])
     );
     let playlist = Playlist::from_sequence(sequence);
@@ -1020,7 +1022,7 @@ fn a_closing_reframe_fades_out_moves_over_the_outgoing_scene_and_switches() {
         .build()
         .unwrap();
     let sequence = &built.output;
-    assert_eq!(sequence.joins(), [Join::Reframe(joined)]);
+    assert_eq!(sequence.joins(), [Join::Reframe(Box::new(joined))]);
     assert_eq!(sequence.offsets(), [0.0, 3.5]);
     let tracks = &sequence.timeline().tracks;
     let opacity = |id: &str, time: f64| tracks[id].pose_at(time).opacity;
@@ -1059,7 +1061,8 @@ fn a_closing_reframe_fades_out_moves_over_the_outgoing_scene_and_switches() {
             "from": null,
             "camera": 1.0,
             "fade_out": ["pin"],
-            "fade_out_seconds": 0.5
+            "fade_out_seconds": 0.5,
+            "dissolve": { "fade_in": null, "fade_out": [] }
         }])
     );
     let playlist = Playlist::from_sequence(sequence);
@@ -1151,4 +1154,290 @@ fn a_closing_reframe_seam_compares_the_closed_in_last_frame_with_the_next_first_
     assert!(matched < 1e-3, "{matched}");
     assert!(off > 1e-3, "{off}");
     assert!(wide_open > 1e-3, "{wide_open}");
+}
+
+/// A fade over `start` to `end` seconds of a camera move, on a linear curve.
+fn span(start: f64, end: f64) -> MoveFade {
+    MoveFade {
+        start: Duration::from_secs_f64(start),
+        end: Duration::from_secs_f64(end),
+        easing: Easing::Linear,
+    }
+}
+
+/// A reframe into `big` that closes in on a framing of `shot` at `zoom` centred on (100, 190),
+/// fading `big` in over the first 0.4 s of the move and each instance of `fading` out over its
+/// span.
+fn dissolving(zoom: f64, fading: &[(&str, f64, f64)]) -> Reframe {
+    Reframe {
+        dissolve: Dissolve {
+            fade_in: Some(span(0.0, 0.4)),
+            fade_out: fading
+                .iter()
+                .map(|(instance, start, end)| MoveFadeOut {
+                    instances: vec![(*instance).to_owned()],
+                    fade: span(*start, *end),
+                })
+                .collect(),
+        },
+        ..closing(zoom, &[])
+    }
+}
+
+/// Point of the frame where camera track `id` of `scene` shows scene point `point` at `time`.
+fn on_screen(scene: &dyn Scene, id: &str, point: Point, time: f64) -> Point {
+    let (centre, zoom, _) = shown(scene, id, time);
+    let middle = VIEW.center();
+    Point::new(
+        middle.x + zoom * (point.x - centre.x),
+        middle.y + zoom * (point.y - centre.y),
+    )
+}
+
+#[test]
+fn a_dissolve_fades_the_next_scene_in_where_the_closing_camera_shows_it() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, big) = closing_pair(&registry, &theme);
+    let joined = dissolving(2.0, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]);
+    let built = SequenceBuilder::new("dissolve")
+        .scene(wide)
+        .reframe(big, joined.clone())
+        .deny_warnings()
+        .build()
+        .unwrap();
+    let sequence = &built.output;
+    assert_eq!(sequence.joins(), [Join::Reframe(Box::new(joined))]);
+    assert_eq!(sequence.offsets(), [0.0, 3.0]);
+    let tracks = &sequence.timeline().tracks;
+    let opacity = |id: &str, time: f64| tracks[id].pose_at(time).opacity;
+    assert_eq!(opacity("s1", 1.99), 0.0);
+    assert!((opacity("s1", 2.2) - 0.5).abs() < 1e-9);
+    assert_eq!(opacity("s1", 2.4), 1.0);
+    assert_eq!((opacity("s0", 2.99), opacity("s1", 2.99)), (1.0, 1.0));
+    assert_eq!((opacity("s0", 3.01), opacity("s1", 3.01)), (0.0, 1.0));
+    assert!((opacity("s0-pin", 2.2) - 0.5).abs() < 1e-9);
+    assert_eq!(opacity("s0-pin", 2.4), 0.0);
+    assert_eq!(opacity("s0-item", 2.6), 1.0);
+    assert!((opacity("s0-item", 2.8) - 0.5).abs() < 1e-9);
+    assert_eq!(opacity("s0-item", 3.0), 0.0);
+    let (outgoing, entering) = (format!("s0-{CAMERA_ID}"), format!("s1-{CAMERA_ID}"));
+    for time in [2.0, 2.5, 3.0] {
+        let item = on_screen(sequence, &outgoing, ITEM, time);
+        let large = on_screen(sequence, &entering, VIEW.center(), time);
+        assert!(near(large, item, 1e-6), "{time}: {large:?} {item:?}");
+    }
+    let (_, zoom, _) = shown(sequence, &entering, 2.0);
+    assert!((zoom - 0.5).abs() < 1e-9, "{zoom}");
+    let (centre, zoom, _) = shown(sequence, &entering, 3.0);
+    assert!(
+        near(centre, VIEW.center(), 1e-9) && (zoom - 1.0).abs() < 1e-9,
+        "{centre:?} {zoom}"
+    );
+
+    let mut manifest = Manifest::default();
+    manifest.add_playlist(sequence);
+    let value = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(
+        value["playlists"][0]["reframes"][0]["dissolve"],
+        serde_json::json!({
+            "fade_in": { "start": 0.0, "end": 0.4 },
+            "fade_out": [
+                { "instances": ["pin"], "start": 0.0, "end": 0.4 },
+                { "instances": ["item"], "start": 0.6, "end": 1.0 }
+            ]
+        })
+    );
+    let playlist = Playlist::from_sequence(sequence);
+    let Entrance::Reframe(clip) = &playlist.scenes[1].entrance else {
+        panic!("{:?}", playlist.scenes[1].entrance);
+    };
+    assert!((clip.duration - 1.0).abs() < 1e-9);
+    for id in ["s0-pin", "s1-large", &entering] {
+        assert!(
+            clip.svg.contains(&format!(r#"id="big-move-{id}""#)),
+            "{id} {}",
+            clip.svg
+        );
+    }
+    assert_eq!(
+        gallery_item(&built, "shot"),
+        "<li>shot · reframe to (100.0, 190.0) ×2.00 in 1 s, fading in over 0–0.4 s, fading out pin over 0–0.4 s, fading out item over 0.6–1 s</li>"
+    );
+}
+
+#[test]
+fn a_dissolve_holds_the_caption_of_the_next_scene_until_the_switch() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, _) = closing_pair(&registry, &theme);
+    let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
+        .caption("S2", "Closer")
+        .build()
+        .unwrap()
+        .output;
+    let sequence = SequenceBuilder::new("dissolve")
+        .scene(wide)
+        .reframe(
+            Arc::new(big),
+            dissolving(2.0, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let tracks = &sequence.timeline().tracks;
+    let held: Vec<&String> = tracks
+        .keys()
+        .filter(|id| id.starts_with("s1-") && id.contains("caption"))
+        .collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    let opacity = |time: f64| tracks[held[0]].pose_at(time).opacity;
+    assert_eq!(
+        (opacity(2.5), opacity(2.99), opacity(3.01)),
+        (0.0, 0.0, 1.0)
+    );
+    let mut caption = String::new();
+    sequence
+        .timeline()
+        .root
+        .find(held[0])
+        .unwrap()
+        .write(&mut caption);
+    assert!(caption.contains("Closer"), "{caption}");
+}
+
+#[test]
+fn a_dissolve_needs_a_to_framing_spans_inside_the_move_and_instances_faded_once() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, big) = closing_pair(&registry, &theme);
+    let attempt = |reframe: Reframe| {
+        SequenceBuilder::new("dissolve")
+            .scene(wide.clone())
+            .reframe(big.clone(), reframe)
+            .build()
+            .err()
+    };
+    let pair = || ("shot".to_owned(), "big".to_owned());
+    let (from, to) = pair();
+    assert_eq!(
+        attempt(Reframe {
+            to: None,
+            from: Some(camera(200.0, 150.0, 1.0)),
+            ..dissolving(2.0, &[])
+        }),
+        Some(BuildError::DissolveWithoutTo { from, to })
+    );
+    for (span_start, span_end) in [(0.5, 1.2), (0.5, 0.5), (0.6, 0.4)] {
+        let (from, to) = pair();
+        assert_eq!(
+            attempt(dissolving(2.0, &[("pin", span_start, span_end)])),
+            Some(BuildError::DissolveSpan {
+                from,
+                to,
+                start: span_start,
+                end: span_end,
+                camera: 1.0,
+            })
+        );
+    }
+    let mut late = dissolving(2.0, &[]);
+    late.dissolve.fade_in = Some(span(0.4, 1.5));
+    assert!(matches!(
+        attempt(late),
+        Some(BuildError::DissolveSpan { end, .. }) if (end - 1.5).abs() < 1e-9
+    ));
+    let (from, to) = pair();
+    assert_eq!(
+        attempt(dissolving(2.0, &[("ghost", 0.0, 0.4)])),
+        Some(BuildError::UnknownFadeOut {
+            from,
+            to,
+            instance: "ghost".into(),
+        })
+    );
+    let (from, to) = pair();
+    assert_eq!(
+        attempt(dissolving(2.0, &[("pin", 0.0, 0.4), ("pin", 0.5, 0.9)])),
+        Some(BuildError::RepeatedFadeOut {
+            from,
+            to,
+            instance: "pin".into(),
+        })
+    );
+    let (from, to) = pair();
+    assert_eq!(
+        attempt(Reframe {
+            fade_out: closing(2.0, &["pin"]).fade_out,
+            ..dissolving(2.0, &[("pin", 0.0, 0.4)])
+        }),
+        Some(BuildError::RepeatedFadeOut {
+            from,
+            to,
+            instance: "pin".into(),
+        })
+    );
+}
+
+#[test]
+fn a_dissolve_warns_of_outgoing_instances_left_painting_in_the_closing_frame() {
+    let (registry, theme) = (registry(), theme());
+    let (_, big) = closing_pair(&registry, &theme);
+    let wide = builder(&registry, &theme)
+        .instance("glint", "box", [120.0, 200.0])
+        .step(
+            "tween",
+            &["glint"],
+            0.0,
+            0.5,
+            Params::new().with("scale", ParamValue::Pair([0.001, 0.001])),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let wide = Arc::new(wide);
+    let build = |reframe: Reframe| {
+        SequenceBuilder::new("dissolve")
+            .scene(wide.clone())
+            .reframe(big.clone(), reframe)
+    };
+    let left = build(dissolving(2.0, &[])).build().unwrap();
+    let found: Vec<(DiagnosticCode, Option<&str>)> = left
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code, diagnostic.location.instance.as_deref()))
+        .collect();
+    assert_eq!(found, [(DiagnosticCode::StillOnScreen, Some("item"))]);
+    assert!(matches!(
+        build(dissolving(2.0, &[])).deny_warnings().build().err(),
+        Some(BuildError::DeniedWarnings(_))
+    ));
+    let faded = build(dissolving(2.0, &[("item", 0.6, 1.0)]))
+        .build()
+        .unwrap();
+    assert!(faded.diagnostics.is_empty(), "{:?}", faded.diagnostics);
+    let ahead = build(Reframe {
+        fade_out: closing(2.0, &["item"]).fade_out,
+        ..dissolving(2.0, &[])
+    })
+    .build()
+    .unwrap();
+    assert!(ahead.diagnostics.is_empty(), "{:?}", ahead.diagnostics);
+    let unfaded = build(closing(2.0, &[])).build().unwrap();
+    assert!(unfaded.diagnostics.is_empty(), "{:?}", unfaded.diagnostics);
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn a_dissolve_seam_compares_the_next_scene_over_what_remains_of_the_outgoing_one() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, big) = closing_pair(&registry, &theme);
+    let renderer = svgoat::render::Renderer::new();
+    let difference = |reframe: Reframe| {
+        renderer
+            .reframe_difference(wide.as_ref(), big.as_ref(), &reframe, 400)
+            .unwrap()
+    };
+    let faded = difference(dissolving(2.5, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]));
+    let left = difference(dissolving(2.5, &[("pin", 0.0, 0.4)]));
+    assert!(faded < 1e-3, "{faded}");
+    assert!(left > 1e-3, "{left}");
 }

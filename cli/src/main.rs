@@ -17,9 +17,9 @@ use svgoat::state::CameraState;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::time::Easing;
 use svgoat::{
-    CameraMove, Composite, Diagnostic, Fade, FadeOut, Join, Reframe, Registry, RenderCtx, Scene,
-    SceneBuilder, SceneSpec, Sequence, SequenceBuilder, Severity, StandardScene, SvgAsset, Theme,
-    ThemeSpec, Values,
+    CameraMove, Composite, Diagnostic, Dissolve, Fade, FadeOut, Join, MoveFade, MoveFadeOut,
+    Reframe, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence, SequenceBuilder,
+    Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
 };
 
 /// Position and scale tolerance when deciding whether two states join.
@@ -105,7 +105,7 @@ struct PlaylistSpec {
 #[serde(untagged)]
 enum PlaylistItem {
     Scene(String),
-    Entry(PlaylistEntry),
+    Entry(Box<PlaylistEntry>),
 }
 
 #[derive(Deserialize)]
@@ -124,6 +124,8 @@ struct PlaylistEntry {
     from: Option<CameraState>,
     /// Instances of the scene before faded out ahead of the switch.
     fade_out: Option<FadeOutEntry>,
+    /// Fades while the camera moves onto `to`.
+    dissolve: Option<DissolveEntry>,
 }
 
 #[derive(Deserialize)]
@@ -135,10 +137,67 @@ struct FadeOutEntry {
     easing: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct DissolveEntry {
+    /// The scene fading in over the scene before.
+    fade_in: Option<SpanEntry>,
+    /// Instances of the scene before faded out.
+    #[serde(default)]
+    fade_out: Vec<DissolveOutEntry>,
+}
+
+/// A fade over seconds into the camera move.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpanEntry {
+    start: f64,
+    end: f64,
+    /// Opacity curve, `quad-in-out` when absent.
+    easing: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DissolveOutEntry {
+    instances: Vec<String>,
+    start: f64,
+    end: f64,
+    /// Opacity curve, `quad-in-out` when absent.
+    easing: Option<String>,
+}
+
+impl DissolveEntry {
+    /// The dissolve, each fade read through `span` from its start, end and curve.
+    fn dissolve(
+        &self,
+        span: impl Fn(f64, f64, &Option<String>) -> Result<MoveFade, CliError>,
+    ) -> Result<Dissolve, CliError> {
+        Ok(Dissolve {
+            fade_in: self
+                .fade_in
+                .as_ref()
+                .map(|fade_in| span(fade_in.start, fade_in.end, &fade_in.easing))
+                .transpose()?,
+            fade_out: self
+                .fade_out
+                .iter()
+                .map(|fade_out| {
+                    Ok(MoveFadeOut {
+                        instances: fade_out.instances.clone(),
+                        fade: span(fade_out.start, fade_out.end, &fade_out.easing)?,
+                    })
+                })
+                .collect::<Result<_, CliError>>()?,
+        })
+    }
+}
+
 impl PlaylistItem {
     fn scene(&self) -> &str {
         match self {
-            Self::Scene(scene) | Self::Entry(PlaylistEntry { scene, .. }) => scene,
+            Self::Scene(scene) => scene,
+            Self::Entry(entry) => &entry.scene,
         }
     }
 
@@ -171,7 +230,15 @@ impl PlaylistItem {
             }),
             None => Ok(Easing::SMOOTH),
         };
-        match entry {
+        let span = |start: f64, end: f64, curve: &Option<String>| -> Result<MoveFade, CliError> {
+            let offset = |seconds: f64| Duration::try_from_secs_f64(seconds).map_err(|_| invalid());
+            Ok(MoveFade {
+                start: offset(start)?,
+                end: offset(end)?,
+                easing: easing(curve)?,
+            })
+        };
+        match entry.as_ref() {
             PlaylistEntry {
                 cut,
                 camera: None,
@@ -179,6 +246,7 @@ impl PlaylistItem {
                 to: None,
                 from: None,
                 fade_out: None,
+                dissolve: None,
                 ..
             } => Ok(if *cut {
                 builder.cut(scene)
@@ -192,16 +260,17 @@ impl PlaylistItem {
                 to,
                 from,
                 fade_out,
+                dissolve,
                 ..
             } => {
                 let moved = CameraMove {
                     duration: duration(*seconds)?,
                     easing: easing(curve)?,
                 };
-                match (to, from, fade_out) {
-                    (None, None, None) => Ok(builder.camera(scene, moved)),
-                    (None, None, Some(_)) => Err(invalid()),
-                    (to, from, fade_out) => {
+                match (to, from, fade_out, dissolve) {
+                    (None, None, None, None) => Ok(builder.camera(scene, moved)),
+                    (None, None, Some(_), None) => Err(invalid()),
+                    (to, from, fade_out, dissolve) => {
                         let fade_out = match fade_out {
                             Some(fade_out) => Some(FadeOut {
                                 instances: fade_out.instances.clone(),
@@ -212,6 +281,11 @@ impl PlaylistItem {
                             }),
                             None => None,
                         };
+                        let dissolve = dissolve
+                            .as_ref()
+                            .map(|dissolve| dissolve.dissolve(span))
+                            .transpose()?
+                            .unwrap_or_default();
                         Ok(builder.reframe(
                             scene,
                             Reframe {
@@ -219,6 +293,7 @@ impl PlaylistItem {
                                 from: *from,
                                 camera: moved,
                                 fade_out,
+                                dissolve,
                             },
                         ))
                     }
@@ -251,7 +326,7 @@ enum CliError {
     #[error("playlist `{playlist}` names unknown scene `{scene}`")]
     UnknownScene { playlist: String, scene: String },
     #[error(
-        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds with an optional easing, `to` and `from` framings and, after a framing, `fade-out` of positive seconds"
+        "playlist `{playlist}`: scene `{scene}` takes a cut or a camera move of positive seconds with an optional easing, `to` and `from` framings and, after a framing, `fade-out` of positive seconds and, after `to`, a `dissolve`"
     )]
     Entrance { playlist: String, scene: String },
     #[error("playlist `{playlist}`: scene `{scene}` names unknown easing `{easing}`")]

@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::{
-    Animation, Asset, Diagnostic, Join, RenderCtx, Scene, Sequence, Svg, Theme,
+    Animation, Asset, Diagnostic, Join, MoveFade, RenderCtx, Scene, Sequence, Svg, Theme,
     playlist::Playlist,
     state::SceneState,
     theme::{Paint, PaintError},
@@ -255,6 +255,20 @@ impl Gallery {
                     {
                         let separator = if index == 0 { "" } else { "," };
                         let _ = write!(body, "{separator} {word} {framing} in {seconds} s");
+                    }
+                    let span = |fade: &MoveFade| {
+                        format!("{}–{} s", fade.start.as_secs_f64(), fade.end.as_secs_f64())
+                    };
+                    if let Some(fade_in) = &reframe.dissolve.fade_in {
+                        let _ = write!(body, ", fading in over {}", span(fade_in));
+                    }
+                    for fade_out in &reframe.dissolve.fade_out {
+                        let _ = write!(
+                            body,
+                            ", fading out {} over {}",
+                            escape(&fade_out.instances.join(", ")),
+                            span(&fade_out.fade)
+                        );
                     }
                     if let Some(fade_out) = &reframe.fade_out {
                         let _ = write!(

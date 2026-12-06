@@ -633,7 +633,7 @@ fn camera_entries_move_the_framing_between_playlist_scenes() {
         );
         assert_failure(
             &project.run("build", &["output"]),
-            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds with an optional easing, `to` and `from` framings and, after a framing, `fade-out` of positive seconds",
+            "playlist `demo`: scene `s2-mix` takes a cut or a camera move of positive seconds with an optional easing, `to` and `from` framings and, after a framing, `fade-out` of positive seconds and, after `to`, a `dissolve`",
         );
         project.replace(
             "playlists.toml",
@@ -654,7 +654,7 @@ fn reframe_entries_switch_through_their_framing_and_compare_the_pixels() {
         serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
     assert_eq!(
         manifest["playlists"][0]["reframes"],
-        json!([{ "to": null, "from": { "x": 240.0, "y": 135.0, "zoom": 1.0 }, "camera": 0.5, "fade_out": [], "fade_out_seconds": 0.0 }])
+        json!([{ "to": null, "from": { "x": 240.0, "y": 135.0, "zoom": 1.0 }, "camera": 0.5, "fade_out": [], "fade_out_seconds": 0.0, "dissolve": { "fade_in": null, "fade_out": [] } }])
     );
     assert_eq!(manifest["playlists"][0]["cameras"], json!([null]));
     let playlist: Value =
@@ -741,7 +741,7 @@ fn closing_reframe_entries_move_over_the_outgoing_scene_and_compare_the_pixels()
         serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
     assert_eq!(
         manifest["playlists"][0]["reframes"],
-        json!([{ "to": { "x": 240.0, "y": 135.0, "zoom": 1.0 }, "from": null, "camera": 0.5, "fade_out": [], "fade_out_seconds": 0.0 }])
+        json!([{ "to": { "x": 240.0, "y": 135.0, "zoom": 1.0 }, "from": null, "camera": 0.5, "fade_out": [], "fade_out_seconds": 0.0, "dissolve": { "fade_in": null, "fade_out": [] } }])
     );
     let playlist: Value =
         serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
@@ -785,4 +785,53 @@ fn closing_reframe_entries_move_over_the_outgoing_scene_and_compare_the_pixels()
         );
         project.replace("playlists.toml", entry, whole);
     }
+}
+
+#[test]
+fn dissolve_entries_fade_while_the_camera_moves_and_warn_of_what_they_leave_on_screen() {
+    let project = ProjectDirectory::new();
+    let framing = "camera = 0.5, to = { x = 240.0, y = 135.0, zoom = 1.0 }";
+    let fades = "fade-in = { start = 0.0, end = 0.25, easing = \"linear\" }, fade-out = [{ instances = [\"bottle\", \"flask\"], start = 0.25, end = 0.5 }]";
+    let entry = format!("{{ scene = \"s2-mix\", {framing}, dissolve = {{ {fades} }} }}");
+    project.replace("playlists.toml", "\"s2-mix\"", &entry);
+    let output = project.run("build", &["output", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["playlists"][0]["reframes"][0]["dissolve"],
+        json!({
+            "fade_in": { "start": 0.0, "end": 0.25 },
+            "fade_out": [{ "instances": ["bottle", "flask"], "start": 0.25, "end": 0.5 }]
+        })
+    );
+    let playlist: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/playlists/demo.json")).unwrap())
+            .unwrap();
+    assert_eq!(playlist["scenes"][1]["entrance"]["duration"], 0.5);
+
+    let leaving = entry.replace("[\"bottle\", \"flask\"]", "[\"bottle\"]");
+    project.replace("playlists.toml", &entry, &leaving);
+    let output = project.run("check", &[]);
+    assert!(
+        diagnostics(&output).contains("warning[StillOnScreen] s1-pour→s2-mix flask:"),
+        "{}",
+        diagnostics(&output)
+    );
+    project.replace("playlists.toml", &leaving, &entry);
+
+    let unframed = entry.replace("to = {", "from = {");
+    project.replace("playlists.toml", &entry, &unframed);
+    assert_failure(
+        &project.run("check", &[]),
+        "`s1-pour` → `s2-mix`: a dissolve needs a `to` framing",
+    );
+    project.replace("playlists.toml", &unframed, &entry);
+
+    let early = entry.replace("start = 0.25", "start = -0.25");
+    project.replace("playlists.toml", &entry, &early);
+    assert_failure(
+        &project.run("check", &[]),
+        "playlist `demo`: scene `s2-mix` takes a cut or a camera move",
+    );
 }

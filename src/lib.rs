@@ -45,7 +45,8 @@ pub use scene::{
     StepSpec,
 };
 pub use sequence::{
-    CameraMove, Fade, FadeOut, Join, MismatchPolicy, Reframe, Sequence, SequenceBuilder,
+    CameraMove, Dissolve, Fade, FadeOut, Join, MismatchPolicy, MoveFade, MoveFadeOut, Reframe,
+    Sequence, SequenceBuilder,
 };
 pub use state::SceneState;
 pub use theme::{Theme, ThemeSpec};

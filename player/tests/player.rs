@@ -8,8 +8,8 @@ use svgoat::playlist::Playlist;
 use svgoat::state::CameraState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    CameraMove, Params, Rect, Reframe, Registry, SceneBuilder, SequenceBuilder, StandardScene,
-    SvgAsset, Theme,
+    CameraMove, Dissolve, Params, Rect, Reframe, Registry, SceneBuilder, SequenceBuilder,
+    StandardScene, SvgAsset, Theme,
 };
 use svgoat_player::Player;
 
@@ -164,6 +164,7 @@ fn reframes_report_no_state_differences_into_the_scene_they_enter() {
                 }),
                 camera: CameraMove::new(Duration::from_millis(500)),
                 fade_out: None,
+                dissolve: Dissolve::default(),
             },
         )
         .deny_warnings()

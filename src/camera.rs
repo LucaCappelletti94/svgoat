@@ -163,16 +163,23 @@ pub(crate) fn moving(
     shots
 }
 
-/// Appends to camera `track` the move from `from` to `to` that `camera` makes from `start`.
-pub(crate) fn extend(
-    track: &mut Track,
-    view: ViewBox,
-    moved: (CameraState, CameraState),
-    timing: (f64, &CameraMove),
-) {
-    let shots = moving(moved, timing);
+/// Appends `shots` to camera `track` in `view`, whose keys end when they start.
+pub(crate) fn append(track: &mut Track, view: ViewBox, shots: &Shots) {
     for channel in &mut track.channels {
         channel.keys.extend(
+            shots
+                .samples
+                .iter()
+                .map(|(time, camera)| Key::new(*time, value(channel.prop, *camera, view))),
+        );
+    }
+}
+
+/// Prepends `shots` to camera `track` in `view`, whose keys start when they end.
+fn prepend(track: &mut Track, view: ViewBox, shots: &Shots) {
+    for channel in &mut track.channels {
+        channel.keys.splice(
+            0..0,
             shots
                 .samples
                 .iter()
@@ -190,28 +197,55 @@ pub(crate) fn lead(
     (start, camera): (f64, &CameraMove),
 ) {
     let to = framing(track, view, start + camera.duration.as_secs_f64());
-    let shots = moving((from, to), (start, camera));
-    for channel in &mut track.channels {
-        channel.keys.splice(
-            0..0,
-            shots
-                .samples
-                .iter()
-                .map(|(time, camera)| Key::new(*time, value(channel.prop, *camera, view))),
-        );
+    prepend(track, view, &moving((from, to), (start, camera)));
+}
+
+/// Prepends to camera `track` of the next scene, whose keys start at `switch`, the framings that
+/// follow `closing`, the move over the scene before onto `to`, so that the next scene stands
+/// wherever that move shows the place `to` shows at the switch.
+pub(crate) fn follow(
+    track: &mut Track,
+    view: ViewBox,
+    closing: &Shots,
+    to: CameraState,
+    switch: f64,
+) {
+    let at = framing(track, view, switch);
+    prepend(track, view, &following(closing, to, at));
+}
+
+/// Framings of a scene shown through `at` at the end of `shots`, each placing it where the framing
+/// of `shots` at that time shows the place framing `to` shows when `shots` end.
+pub(crate) fn following(shots: &Shots, to: CameraState, at: CameraState) -> Shots {
+    let ratio = to.zoom / at.zoom;
+    Shots {
+        samples: shots
+            .samples
+            .iter()
+            .map(|(time, framing)| {
+                (
+                    *time,
+                    CameraState {
+                        x: at.x + ratio * (framing.x - to.x),
+                        y: at.y + ratio * (framing.y - to.y),
+                        zoom: framing.zoom / ratio,
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
-/// Appends to camera `track` the move from the framing it shows at `start` onto `to` that `camera`
-/// makes from `start`.
-pub(crate) fn onto(
-    track: &mut Track,
-    view: ViewBox,
-    to: CameraState,
-    (start, camera): (f64, &CameraMove),
-) {
-    let from = framing(track, view, start);
-    extend(track, view, (from, to), (start, camera));
+/// Framing `scene` ends on, read from its exit camera track.
+pub(crate) fn exit(scene: &dyn Scene) -> CameraState {
+    let timeline = scene.timeline();
+    timeline
+        .tracks
+        .get(scene.exit_camera_track().as_ref())
+        .map_or_else(
+            || whole(timeline.view_box),
+            |track| framing(track, timeline.view_box, timeline.duration),
+        )
 }
 
 /// The framing `progress` of the way from `from` to `to`.

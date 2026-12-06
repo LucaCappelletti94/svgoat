@@ -35,6 +35,8 @@ pub enum DiagnosticCode {
     NeverVisible,
     /// A colour slot has no role binding and falls back to a grey of ink.
     UnboundSlot,
+    /// An instance of the outgoing scene of a dissolve is still on screen when its camera move ends.
+    StillOnScreen,
     /// An animation reported something.
     Animation,
 }
@@ -391,6 +393,40 @@ pub enum BuildError {
         to: String,
         /// Named instance.
         instance: String,
+    },
+    /// A reframe join fades out an instance it already fades out.
+    #[error("`{from}` → `{to}`: `{instance}` is faded out more than once")]
+    RepeatedFadeOut {
+        /// Earlier scene.
+        from: String,
+        /// Later scene.
+        to: String,
+        /// Named instance.
+        instance: String,
+    },
+    /// A reframe join dissolves without a framing to move the earlier scene onto.
+    #[error("`{from}` → `{to}`: a dissolve needs a `to` framing")]
+    DissolveWithoutTo {
+        /// Earlier scene.
+        from: String,
+        /// Later scene.
+        to: String,
+    },
+    /// A dissolve fade does not end after it starts or ends after the camera move.
+    #[error(
+        "`{from}` → `{to}`: a dissolve fade from {start} s to {end} s needs to end after it starts and within the {camera} s camera move"
+    )]
+    DissolveSpan {
+        /// Earlier scene.
+        from: String,
+        /// Later scene.
+        to: String,
+        /// Seconds into the move the fade starts at.
+        start: f64,
+        /// Seconds into the move the fade ends at.
+        end: f64,
+        /// Seconds of the camera move.
+        camera: f64,
     },
     /// A sequence with no scenes.
     #[error("sequence `{0}` has no scenes")]

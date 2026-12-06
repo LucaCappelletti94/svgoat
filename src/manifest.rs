@@ -9,7 +9,7 @@ use crate::geom::ViewBox;
 use crate::params::Params;
 use crate::registry::Registry;
 use crate::scene::{Caption, Scene, StepSpec};
-use crate::sequence::{Join, Sequence};
+use crate::sequence::{Join, MoveFade, Sequence};
 use crate::state::{CameraState, SceneState};
 
 /// One registered asset.
@@ -99,6 +99,46 @@ pub struct ReframeEntry {
     pub fade_out: Vec<String>,
     /// Seconds of the fade-out.
     pub fade_out_seconds: f64,
+    /// Fades while the camera moves onto `to`.
+    pub dissolve: DissolveEntry,
+}
+
+/// Fades of a reframe while its camera moves over the outgoing scene, in seconds into the move.
+#[derive(Debug, Clone, Serialize)]
+pub struct DissolveEntry {
+    /// The next scene fading in, `null` where it does not.
+    pub fade_in: Option<SpanEntry>,
+    /// Instances of the outgoing scene faded out.
+    pub fade_out: Vec<DissolveOutEntry>,
+}
+
+/// Seconds into a camera move a fade starts and ends at.
+#[derive(Debug, Clone, Serialize)]
+pub struct SpanEntry {
+    /// Start.
+    pub start: f64,
+    /// End.
+    pub end: f64,
+}
+
+/// Instances faded out over seconds into a camera move.
+#[derive(Debug, Clone, Serialize)]
+pub struct DissolveOutEntry {
+    /// Instance ids.
+    pub instances: Vec<String>,
+    /// Start.
+    pub start: f64,
+    /// End.
+    pub end: f64,
+}
+
+impl From<&MoveFade> for SpanEntry {
+    fn from(fade: &MoveFade) -> Self {
+        Self {
+            start: fade.start.as_secs_f64(),
+            end: fade.end.as_secs_f64(),
+        }
+    }
 }
 
 /// The whole inventory, serialisable to `manifest.json`.
@@ -206,6 +246,22 @@ impl Manifest {
                             .map(|fade_out| fade_out.instances.clone())
                             .unwrap_or_default(),
                         fade_out_seconds: reframe.fading(),
+                        dissolve: DissolveEntry {
+                            fade_in: reframe.dissolve.fade_in.as_ref().map(SpanEntry::from),
+                            fade_out: reframe
+                                .dissolve
+                                .fade_out
+                                .iter()
+                                .map(|fade_out| {
+                                    let SpanEntry { start, end } = (&fade_out.fade).into();
+                                    DissolveOutEntry {
+                                        instances: fade_out.instances.clone(),
+                                        start,
+                                        end,
+                                    }
+                                })
+                                .collect(),
+                        },
                     })
                 })
                 .collect(),
