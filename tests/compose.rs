@@ -210,12 +210,28 @@ fn warnings_for_bounds_conflicts_slots_and_placeholders() {
     );
 }
 
-/// Whether a 3 second scene warns `OutOfBounds` for `jar` placed at `path[0]` and moved through
-/// the rest of `path`, one second per leg from 1 s.
+/// Whether a scene warns `OutOfBounds` for `jar` placed at `path[0]` and moved through the rest of
+/// `path`, one second per leg from 1 s, in at least 3 seconds.
 fn out_of_bounds(path: &[[f64; 2]], declare: fn(InstanceSpec) -> InstanceSpec) -> bool {
+    turning_out_of_bounds(path, declare, None)
+}
+
+/// [`out_of_bounds`] with the jar also turned by `turn.1` degrees over the second from `turn.0`.
+fn turning_out_of_bounds(
+    path: &[[f64; 2]],
+    declare: fn(InstanceSpec) -> InstanceSpec,
+    turn: Option<(f64, f64)>,
+) -> bool {
     let (registry, theme) = (registry(), theme());
-    let mut scene = SceneBuilder::new("bounds", VIEW, Duration::from_secs(3), &registry, &theme)
-        .instance_spec(declare(jar(path[0])));
+    let seconds = u64::try_from(path.len()).unwrap().max(3);
+    let mut scene = SceneBuilder::new(
+        "bounds",
+        VIEW,
+        Duration::from_secs(seconds),
+        &registry,
+        &theme,
+    )
+    .instance_spec(declare(jar(path[0])));
     for (leg, to) in path[1..].iter().enumerate() {
         let start = 1.0 + f64::from(u32::try_from(leg).unwrap());
         scene = scene.step(
@@ -224,6 +240,15 @@ fn out_of_bounds(path: &[[f64; 2]], declare: fn(InstanceSpec) -> InstanceSpec) -
             start,
             start + 1.0,
             Params::new().with("to", *to),
+        );
+    }
+    if let Some((start, degrees)) = turn {
+        scene = scene.step(
+            "tween",
+            &["jar"],
+            start,
+            start + 1.0,
+            Params::new().with("rotate", degrees),
         );
     }
     scene
@@ -237,6 +262,14 @@ fn out_of_bounds(path: &[[f64; 2]], declare: fn(InstanceSpec) -> InstanceSpec) -
 const PARKED: [f64; 2] = [560.0, -100.0];
 const CENTRE: [f64; 2] = [200.0, 150.0];
 const EDGE: [f64; 2] = [395.0, 150.0];
+/// Wholly above the frame.
+const ABOVE: [f64; 2] = [200.0, -100.0];
+/// Painted 19 units past the top edge.
+const STRADDLE: [f64; 2] = [200.0, 30.0];
+/// Painted 29 units past the top edge.
+const RAISED: [f64; 2] = [200.0, 20.0];
+/// Painted 9 units past the top edge.
+const LOWER: [f64; 2] = [200.0, 40.0];
 
 #[test]
 fn declared_entrances_and_exits_may_cross_the_frame_edge() {
@@ -255,6 +288,28 @@ fn declared_entrances_and_exits_may_cross_the_frame_edge() {
     assert!(out_of_bounds(&[CENTRE, PARKED, CENTRE], both));
     assert!(out_of_bounds(&[PARKED, EDGE, PARKED], both));
     assert!(out_of_bounds(&[PARKED], both));
+}
+
+#[test]
+fn entrances_and_exits_excuse_only_the_move_across_the_edge() {
+    let enters = |spec: InstanceSpec| spec.enters();
+    let exits = |spec: InstanceSpec| spec.exits();
+    assert!(!out_of_bounds(&[ABOVE, STRADDLE, CENTRE], enters));
+    assert!(!out_of_bounds(&[CENTRE, STRADDLE, ABOVE], exits));
+    assert!(out_of_bounds(&[ABOVE, STRADDLE, RAISED, CENTRE], enters));
+    assert!(out_of_bounds(&[CENTRE, RAISED, STRADDLE, ABOVE], exits));
+    assert!(out_of_bounds(&[ABOVE, STRADDLE, STRADDLE, CENTRE], enters));
+    assert!(out_of_bounds(&[CENTRE, STRADDLE, STRADDLE, ABOVE], exits));
+    assert!(!turning_out_of_bounds(
+        &[ABOVE, STRADDLE, LOWER, CENTRE],
+        enters,
+        None
+    ));
+    assert!(turning_out_of_bounds(
+        &[ABOVE, STRADDLE, LOWER, CENTRE],
+        enters,
+        Some((2.0, 90.0))
+    ));
 }
 
 #[test]

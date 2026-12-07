@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use crate::diagnostic::{
     BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError,
     Severity,
 };
-use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull};
+use crate::geom::{Affine, Ellipse, Point, ViewBox, clip_convex, convex_hull};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
@@ -198,10 +199,12 @@ pub struct InstanceSpec {
     /// Parts released in an earlier scene, hidden with their `stump-NAME` groups shown.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub released: BTreeSet<String>,
-    /// Comes into the frame, so it may lie outside the view box until it is first wholly inside.
+    /// Comes into the frame, so before it is first wholly inside it may lie past the view box while
+    /// wholly outside it or moving closer to fitting at every sample.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enters: bool,
-    /// Leaves the frame, so it may lie outside the view box after it is last wholly inside.
+    /// Leaves the frame, so after it is last wholly inside it may lie past the view box while
+    /// wholly outside it or moving further out at every sample.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exits: bool,
 }
@@ -246,14 +249,14 @@ impl InstanceSpec {
         }
     }
 
-    /// Lets it lie outside the view box until it is first wholly inside.
+    /// Lets it lie past the view box while it moves in, until it is first wholly inside.
     #[must_use]
     pub fn enters(mut self) -> Self {
         self.enters = true;
         self
     }
 
-    /// Lets it lie outside the view box after it is last wholly inside.
+    /// Lets it lie past the view box while it moves out, after it is last wholly inside.
     #[must_use]
     pub fn exits(mut self) -> Self {
         self.exits = true;
@@ -899,6 +902,61 @@ impl Frame {
             rotate: self.rotate + pose.rotate,
             opacity: self.opacity * pose.opacity,
         }
+    }
+}
+
+/// An instance at one bounds check instant.
+struct BoundsSample {
+    /// Furthest any painted point lies past an edge of the view box, zero inside.
+    overhang: f64,
+    /// Opaque enough to be seen.
+    shown: bool,
+    /// Its turned box misses the view box.
+    outside: bool,
+}
+
+impl BoundsSample {
+    /// Within the slack the bounds check allows past an edge.
+    fn inside(&self) -> bool {
+        self.overhang <= 0.5
+    }
+
+    /// Lies less far past the edge than `other`, beyond float noise.
+    fn closer_than(&self, other: &Self) -> bool {
+        self.overhang < other.overhang - 1e-6
+    }
+
+    /// Indices of `samples` the bounds check covers. An instance that `enters` is excused before
+    /// it first fits while each sample is wholly outside or followed by one closer to fitting, and
+    /// one that `exits` mirrors that after it last fits. One that never fits is checked throughout.
+    fn checked(samples: &[Self], enters: bool, exits: bool) -> RangeInclusive<usize> {
+        let every = 0..=samples.len() - 1;
+        let (Some(first), Some(last)) = (
+            samples.iter().position(Self::inside),
+            samples.iter().rposition(Self::inside),
+        ) else {
+            return every;
+        };
+        let start = if enters {
+            (0..first)
+                .find(|&sample| {
+                    !samples[sample].outside && !samples[sample + 1].closer_than(&samples[sample])
+                })
+                .unwrap_or(first)
+        } else {
+            0
+        };
+        let end = if exits {
+            (last + 1..samples.len())
+                .rev()
+                .find(|&sample| {
+                    !samples[sample].outside && !samples[sample - 1].closer_than(&samples[sample])
+                })
+                .unwrap_or(last)
+        } else {
+            *every.end()
+        };
+        start..=end
     }
 }
 
@@ -3887,80 +3945,82 @@ impl<'a> Compositor<'a> {
         region
     }
 
+    /// Instance `index` at `time` against the view box, `windows` its containers' openings in their
+    /// own units.
+    fn bounds_sample(
+        &self,
+        index: usize,
+        time: f64,
+        windows: &[(usize, Vec<Point>)],
+        static_scale: f64,
+        pose: &dyn Fn(&Slot, f64) -> Pose,
+    ) -> BoundsSample {
+        let view = self.view_box;
+        let overhang = |point: Point, (half_width, half_height): (f64, f64)| {
+            (view.x - point.x + half_width)
+                .max(point.x + half_width - view.right())
+                .max(view.y - point.y + half_height)
+                .max(point.y + half_height - view.bottom())
+                .max(0.0)
+        };
+        let info = self.instances[index].asset.info();
+        let frame = self.frame(index, time, pose);
+        let windows: Vec<Vec<Point>> = windows
+            .iter()
+            .map(|(child, shape)| {
+                let affine = self.parent_frame(*child, time, pose).affine;
+                shape.iter().map(|&point| affine.apply(point)).collect()
+            })
+            .collect();
+        let overhang = info
+            .painted_hulls
+            .iter()
+            .map(|hull| {
+                if hull.clips.is_empty() && windows.is_empty() {
+                    let (points, stroke) =
+                        self.hull_points(index, hull, frame, time, pose, static_scale);
+                    let reach = stroke.half_extents();
+                    return points
+                        .map(|point| overhang(point, reach))
+                        .fold(0.0, f64::max);
+                }
+                windows
+                    .iter()
+                    .fold(
+                        self.painted_region(index, hull, frame, time, pose, static_scale),
+                        |region, window| clip_convex(&region, window),
+                    )
+                    .into_iter()
+                    .map(|point| overhang(point, (0.0, 0.0)))
+                    .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max);
+        BoundsSample {
+            overhang,
+            shown: frame.opacity > 0.01,
+            outside: !frame.affine.apply_rect(&info.view_box).intersects(&view),
+        }
+    }
+
     fn check_bounds(&mut self) {
         let times = self.sample_times();
         let mut found = Vec::new();
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
-        let within = |point: Point, (half_width, half_height): (f64, f64)| {
-            self.view_box.contains_rect(
-                &Rect::new(
-                    point.x - half_width,
-                    point.y - half_height,
-                    2.0 * half_width,
-                    2.0 * half_height,
-                ),
-                0.5,
-            )
-        };
         for (index, placed) in self.instances.iter().enumerate() {
             if self.undrawn(index) {
                 continue;
             }
             let static_scale = self.total_scale(index);
             let windows = self.windows(index);
-            let mut ever_visible = false;
-            let samples: Vec<(bool, bool)> = times
+            let samples: Vec<BoundsSample> = times
                 .iter()
-                .map(|&time| {
-                    let frame = self.frame(index, time, &pose);
-                    let bounds: Rect = frame.affine.apply_rect(&placed.asset.info().view_box);
-                    let shown = frame.opacity > 0.01;
-                    if shown && bounds.intersects(&self.view_box) {
-                        ever_visible = true;
-                    }
-                    let windows: Vec<Vec<Point>> = windows
-                        .iter()
-                        .map(|(child, shape)| {
-                            let affine = self.parent_frame(*child, time, &pose).affine;
-                            shape.iter().map(|&point| affine.apply(point)).collect()
-                        })
-                        .collect();
-                    let inside = placed.asset.info().painted_hulls.iter().all(|hull| {
-                        if hull.clips.is_empty() && windows.is_empty() {
-                            let (mut points, stroke) =
-                                self.hull_points(index, hull, frame, time, &pose, static_scale);
-                            let reach = stroke.half_extents();
-                            return points.all(|point| within(point, reach));
-                        }
-                        windows
-                            .iter()
-                            .fold(
-                                self.painted_region(index, hull, frame, time, &pose, static_scale),
-                                |region, window| clip_convex(&region, window),
-                            )
-                            .into_iter()
-                            .all(|point| within(point, (0.0, 0.0)))
-                    });
-                    (inside, shown)
-                })
+                .map(|&time| self.bounds_sample(index, time, &windows, static_scale, &pose))
                 .collect();
-            let checked = match (
-                samples.iter().position(|&(whole, _)| whole),
-                samples.iter().rposition(|&(whole, _)| whole),
-            ) {
-                (Some(first), Some(last)) => {
-                    (if placed.spec.enters { first } else { 0 })..=(if placed.spec.exits {
-                        last
-                    } else {
-                        samples.len() - 1
-                    })
-                }
-                _ => 0..=samples.len() - 1,
-            };
-            let outside = checked
+            let ever_visible = samples.iter().any(|sample| sample.shown && !sample.outside);
+            let outside = BoundsSample::checked(&samples, placed.spec.enters, placed.spec.exits)
                 .filter(|&sample| {
-                    let (inside, shown) = samples[sample];
-                    shown && !inside
+                    let sample = &samples[sample];
+                    sample.shown && !sample.inside()
                 })
                 .map(|sample| times[sample])
                 .fold(None, |span: Option<(f64, f64)>, time| {
