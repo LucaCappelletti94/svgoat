@@ -1,7 +1,7 @@
 //! Turns a [`Timeline`] into an animated SVG with CSS `@keyframes`, or into a static frame.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::geom::Affine;
@@ -544,7 +544,84 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         root.push(defs);
     }
     root.push(content);
+    prune(&mut root, &timeline.tracks);
     Svg::from_root(root)
+}
+
+/// Drops what changes nothing in a render: ids neither tracked nor pointed to from `root`,
+/// identity transforms, `stroke-width` attributes repeating the width inherited from an ancestor,
+/// and the groups this leaves without attributes.
+fn prune(root: &mut Element, tracks: &BTreeMap<String, Track>) {
+    let mut referenced: BTreeSet<String> = tracks.keys().cloned().collect();
+    root.walk(&mut |element| {
+        for (key, value) in &element.attrs {
+            if key == "href" || key == "xlink:href" {
+                referenced.extend(value.strip_prefix('#').map(str::to_owned));
+            }
+            let mut rest = value.as_str();
+            while let Some(start) = rest.find("url(#") {
+                rest = &rest[start + 5..];
+                let end = rest.find(')').unwrap_or(rest.len());
+                referenced.insert(rest[..end].to_owned());
+                rest = &rest[end..];
+            }
+        }
+    });
+    prune_element(root, &referenced, None);
+}
+
+/// [`prune`] below `element`, whose ancestors set `stroke-width` to `inherited` by attribute
+/// alone, or set it otherwise or not at all when `None`.
+fn prune_element(element: &mut Element, referenced: &BTreeSet<String>, inherited: Option<&str>) {
+    if element.id().is_some_and(|id| !referenced.contains(id)) {
+        element.remove("id");
+    }
+    if element.get("transform").and_then(Affine::parse) == Some(Affine::default()) {
+        element.remove("transform");
+    }
+    let styled = element.get("style").is_some_and(|style| {
+        style
+            .split(';')
+            .any(|declaration| declaration.trim_start().starts_with("stroke-width"))
+    });
+    if !styled && inherited.is_some() && element.get("stroke-width") == inherited {
+        element.remove("stroke-width");
+    }
+    let passed = if styled {
+        None
+    } else {
+        element
+            .attrs
+            .iter()
+            .find(|(key, _)| key == "stroke-width")
+            .map(|(_, width)| width.as_str())
+            .or(inherited)
+    };
+    for child in &mut element.children {
+        if let Node::Element(child) = child {
+            prune_element(child, referenced, passed);
+        }
+    }
+    let bare = |node: &Node| matches!(node, Node::Element(group) if is_bare_group(group));
+    if element.children.iter().any(bare) {
+        for child in std::mem::take(&mut element.children) {
+            match child {
+                Node::Element(group) if is_bare_group(&group) => {
+                    element.children.extend(group.children);
+                }
+                other => element.children.push(other),
+            }
+        }
+    }
+}
+
+/// Whether `group` is a `<g>` with no attributes and no title or description it would name.
+fn is_bare_group(group: &Element) -> bool {
+    group.name == "g"
+        && group.attrs.is_empty()
+        && !group
+            .elements()
+            .any(|child| matches!(child.name.as_str(), "title" | "desc"))
 }
 
 /// The timeline with every id, track key and internal reference starting with `prefix`.
@@ -588,6 +665,7 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
         root.push(defs);
     }
     root.push(content);
+    prune(&mut root, &timeline.tracks);
     root
 }
 

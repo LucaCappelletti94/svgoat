@@ -350,7 +350,9 @@ fn timer_colors_face_and_hand_slots_and_preserves_definitions() {
     });
     assert!(face_colored);
     assert!(hand_colored);
-    assert!(hand.find("svgoat-subject--ov1-shade").is_some());
+    let mut gradients = 0;
+    hand.walk(&mut |element| gradients += usize::from(element.name == "linearGradient"));
+    assert_eq!(gradients, 1);
     assert!(
         (built.output.timeline().tracks["subject--ov1"]
             .pose_at(2.5)

@@ -642,6 +642,15 @@ fn styled_width(svg: &str, style: &str, frame: &str) -> f64 {
         .product()
 }
 
+/// The shape drawn in the group `svgoat-inner` of `root`.
+fn inner_shape(root: &Element) -> &Element {
+    root.find("svgoat-inner")
+        .unwrap()
+        .elements()
+        .next()
+        .unwrap()
+}
+
 #[test]
 fn nested_stroke_factors_multiply_in_animated_and_still_frames() {
     let stroke = |channel: Channel| {
@@ -686,7 +695,7 @@ fn nested_stroke_factors_multiply_in_animated_and_still_frames() {
     let options = RenderCtx::default();
     let svg = compile::animated(&timeline, &options);
     let root = Element::parse(svg.as_str()).unwrap();
-    let style = root.find("svgoat-shape").unwrap().get("style").unwrap();
+    let style = inner_shape(&root).get("style").unwrap();
     for (frame, time, expected) in [("{0%", 0.0, 1.0), ("}100%", 2.0, 0.75)] {
         let animated = styled_width(svg.as_str(), style, frame);
         assert!(
@@ -694,9 +703,7 @@ fn nested_stroke_factors_multiply_in_animated_and_still_frames() {
             "{frame}: {animated} {svg}"
         );
         let still = compile::frame_element(&timeline, time, &options);
-        let width: f64 = still
-            .find("svgoat-shape")
-            .unwrap()
+        let width: f64 = inner_shape(&still)
             .get("stroke-width")
             .unwrap()
             .parse()
@@ -870,7 +877,7 @@ fn anchored_dials_report_placement_and_clamp_their_needles() {
         ),
     );
     registry.register_asset("dial", asset("<g id=\"part-needle\"><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"0\"/></g><text>{value}{unit}</text>"));
-    for (value, angle) in [(-10.0, "-120"), (50.0, "0"), (150.0, "120")] {
+    for (value, angle) in [(-10.0, "-120"), (75.0, "60"), (150.0, "120")] {
         let values = svgoat::Values::new().with("temperature", svgoat::Value::Number(value));
         let built = scene(&registry, &palette)
             .instance_spec(InstanceSpec::new("item", "box", [30.0, 30.0]).scale(2.0))
@@ -1129,6 +1136,18 @@ impl Animation for AssetOverlay {
     }
 }
 
+/// Whether the first element named `name` below `element` is drawn under `display="none"`, set on
+/// it or on an ancestor when `hidden`.
+fn hidden_named(element: &Element, name: &str, hidden: bool) -> Option<bool> {
+    let hidden = hidden || element.get("display") == Some("none");
+    if element.name == name {
+        return Some(hidden);
+    }
+    element
+        .elements()
+        .find_map(|child| hidden_named(child, name, hidden))
+}
+
 #[test]
 fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
     let palette = theme();
@@ -1162,25 +1181,14 @@ fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
         .elements()
         .collect();
     assert_eq!(children[0].id(), Some("item--ov0"));
-    assert!(children[1].find("item-body").is_some());
-    assert_eq!(
-        root.find("item--ov0--state-on")
-            .unwrap()
-            .elements()
-            .next()
-            .unwrap()
-            .get("display"),
-        Some("none")
-    );
-    assert_eq!(
-        root.find("item--ov0--state-off")
-            .unwrap()
-            .elements()
-            .next()
-            .unwrap()
-            .get("display"),
-        None
-    );
+    let mut holds_body = false;
+    children[1].walk(&mut |element| {
+        holds_body |= element.name == "rect" && element.get("width") == Some("20");
+    });
+    assert!(holds_body, "{}", children[1]);
+    let overlay = root.find("item--ov0").unwrap();
+    assert_eq!(hidden_named(overlay, "circle", false), Some(true));
+    assert_eq!(hidden_named(overlay, "rect", false), Some(false));
     registry.register_animation(
         "cue",
         AssetOverlay(svgoat::Overlay::asset("missing", Point::default())),

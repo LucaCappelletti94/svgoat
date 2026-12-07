@@ -1753,15 +1753,9 @@ fn infinite_renders_hold_the_last_frame_then_fade_through_the_loop() {
         .render(&RenderCtx::default())
         .into_string();
     assert!(held.contains("animation-duration:3s"), "{held}");
-    let document = roxmltree::Document::parse(&held).unwrap();
-    let group = document
-        .descendants()
-        .find(|node| node.attribute("id") == Some("svgoat-held--scene--seam"))
-        .unwrap();
-    assert_eq!(
-        group.attribute("class"),
-        None,
-        "a seam without fade only holds"
+    assert!(
+        !held.contains("scene--seam"),
+        "a seam without fade only holds, so nothing names it: {held}"
     );
 }
 
@@ -1835,30 +1829,42 @@ const RIDER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 1
   <circle id="anchor-origin" cx="5" cy="5" r="1"/>
 </svg>"#;
 
-/// Transform from `element`'s parent units to the units of the descendant with id `target`.
-fn transform_to(element: &svgoat::xml::Element, target: &str) -> Option<svgoat::geom::Affine> {
+/// Transform from `element`'s parent units to the units of the first element `target` accepts,
+/// searched inside the descendant with id `within` when given.
+fn transform_to(
+    element: &svgoat::xml::Element,
+    within: Option<&str>,
+    target: &dyn Fn(&svgoat::xml::Element) -> bool,
+) -> Option<svgoat::geom::Affine> {
     let transform = element
         .get("transform")
         .and_then(svgoat::geom::Affine::parse)
         .unwrap_or_default();
-    if element.id() == Some(target) {
+    let within = within.filter(|id| element.id() != Some(*id));
+    if within.is_none() && target(element) {
         return Some(transform);
     }
     element
         .elements()
-        .find_map(|child| transform_to(child, target).map(|inner| transform.then(&inner)))
+        .find_map(|child| transform_to(child, within, target).map(|inner| transform.then(&inner)))
 }
 
-/// Asserts the element `in_group` is drawn where `at_root` is drawn moved by `shift`, to the
-/// hundredth of a unit the four-decimal output allows across the corners of a 40 by 60 box.
+/// Whether `element` is the `cover` rect of a lid.
+fn is_cover(element: &svgoat::xml::Element) -> bool {
+    element.name == "rect" && element.get("height") == Some("20")
+}
+
+/// Asserts what `target` accepts inside the element with id `in_group` is drawn where it is drawn
+/// inside `at_root` moved by `shift`, to the hundredth of a unit the four-decimal output allows
+/// across the corners of a 40 by 60 box.
 fn assert_shifted(
     frame: &svgoat::xml::Element,
-    at_root: &str,
-    in_group: &str,
+    (at_root, in_group): (&str, &str),
+    target: &dyn Fn(&svgoat::xml::Element) -> bool,
     shift: svgoat::geom::Affine,
 ) {
-    let expected = shift.then(&transform_to(frame, at_root).unwrap());
-    let actual = transform_to(frame, in_group).unwrap();
+    let expected = shift.then(&transform_to(frame, Some(at_root), target).unwrap());
+    let actual = transform_to(frame, Some(in_group), target).unwrap();
     for (x, y) in [(0.0, 0.0), (40.0, 0.0), (0.0, 60.0), (40.0, 60.0)] {
         let (expected, actual) = (
             expected.apply(Point::new(x, y)),
@@ -1915,8 +1921,8 @@ fn parts_under_transformed_groups_pose_and_carry_in_asset_units() {
     };
     for time in [0.0, 0.5, 1.0] {
         let frame = svgoat::compile::frame_element(scene.timeline(), time, &unprefixed);
-        assert_shifted(&frame, "plain-cover", "grouped-cover", shift);
-        assert_shifted(&frame, "rider-a", "rider-b", shift);
+        assert_shifted(&frame, ("plain", "grouped"), &is_cover, shift);
+        assert_shifted(&frame, ("rider-a", "rider-b"), &|_| true, shift);
     }
 
     let svg = scene.render(&RenderCtx::default()).into_string();
@@ -1933,8 +1939,8 @@ fn parts_under_transformed_groups_pose_and_carry_in_asset_units() {
         }
         assert_shifted(
             &animated,
-            "svgoat-lids--plain-cover",
-            "svgoat-lids--grouped-cover",
+            ("svgoat-lids--plain", "svgoat-lids--grouped"),
+            &is_cover,
             shift,
         );
     }
