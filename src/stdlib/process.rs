@@ -27,8 +27,6 @@ pub fn register(registry: &mut Registry) {
         ("pulse", Motion::Pulse),
         ("scan", Motion::Scan),
         ("snap", Motion::Snap),
-        ("cap-on", Motion::CapOn),
-        ("cap-off", Motion::CapOff),
     ] {
         registry.register_animation(name, motion);
     }
@@ -49,8 +47,6 @@ enum Motion {
     Pulse,
     Scan,
     Snap,
-    CapOn,
-    CapOff,
 }
 
 fn text_parameter(name: &'static str, default: &'static str, doc: &'static str) -> ParamSpec {
@@ -78,7 +74,6 @@ impl Animation for Motion {
             }
             Self::Separate => TargetReq::new("container").part("liquid"),
             Self::Fragment | Self::Wither => TargetReq::new("subject").part("solid"),
-            Self::CapOn | Self::CapOff => TargetReq::new("closure"),
             Self::Scan => {
                 return Requirements::exactly(vec![
                     TargetReq::new("subject"),
@@ -147,12 +142,7 @@ impl Animation for Motion {
                 "bottom-right",
                 "Thumbnail destination corner.",
             )],
-            Self::Fragment
-            | Self::Wither
-            | Self::Pulse
-            | Self::Scan
-            | Self::CapOn
-            | Self::CapOff => Vec::new(),
+            Self::Fragment | Self::Wither | Self::Pulse | Self::Scan => Vec::new(),
         }
     }
 
@@ -200,7 +190,6 @@ impl Animation for Motion {
             Self::Pulse => pulse(context),
             Self::Scan => scan(context),
             Self::Snap => snap(context),
-            Self::CapOn | Self::CapOff => cap(context, matches!(self, Self::CapOn)),
         }
     }
 }
@@ -788,57 +777,5 @@ fn snap(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         ],
     );
     window(context, TargetPath::Overlay(thumbnail), 0.5, 1.0);
-    Ok(())
-}
-
-/// Seats closure target 0 on its parent's mouth or lifts it off, turning it unless its asset is a
-/// plug. A closure already on its seat when `closing` starts lifted above it.
-fn cap(context: &mut AnimationContext<'_>, closing: bool) -> Result<(), AnimError> {
-    let info = context.target(0)?.asset.info();
-    let lift = info.view_box.height * 1.5;
-    let before = context.pose_before(&TargetPath::Root(0), context.start());
-    let (from, to) = if !closing {
-        (Point::default(), Point::new(0.0, -lift))
-    } else if before.translate_x.hypot(before.translate_y) < 1e-6 {
-        (Point::new(0.0, -lift), Point::default())
-    } else {
-        (
-            Point::default(),
-            Point::new(-before.translate_x, -before.translate_y),
-        )
-    };
-    let (moving, still) = match (info.plug, closing) {
-        (true, _) => (0.0, 1.0),
-        (false, true) => (0.0, 0.3),
-        (false, false) => (0.7, 1.0),
-    };
-    for (prop, from, to) in [
-        (Prop::TranslateX, from.x, to.x),
-        (Prop::TranslateY, from.y, to.y),
-    ] {
-        if (to - from).abs() > 1e-9 {
-            keys(
-                context,
-                TargetPath::Root(0),
-                prop,
-                &[(moving, from), (still, to)],
-            );
-        }
-    }
-    if !info.plug {
-        keys(
-            context,
-            TargetPath::Root(0),
-            Prop::Rotate,
-            &[
-                (0.0, 0.0),
-                (0.25, 12.0),
-                (0.4, -10.0),
-                (0.55, 10.0),
-                (0.7, -8.0),
-                (1.0, 0.0),
-            ],
-        );
-    }
     Ok(())
 }

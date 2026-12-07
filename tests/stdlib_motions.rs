@@ -1096,12 +1096,16 @@ fn back_easings_pull_back_or_overshoot() {
     );
 }
 
-fn closure(
+/// Builds a scene of 4 s whose `closure` rides the mouth of `container`, running `steps` on it.
+fn closed(
     container: &str,
     closure: &str,
-    steps: &[(&str, f64, f64)],
-) -> svgoat::diagnostic::Built<StandardScene> {
-    let (registry, theme) = setup();
+    steps: &[(&str, f64, f64, Params)],
+) -> Result<Built<StandardScene>, BuildError> {
+    let (mut registry, theme) = setup();
+    for (name, drawing) in [("bare-cap", BARE_CAP), ("empty-grip", EMPTY_GRIP)] {
+        registry.register_asset(name, SvgAsset::parse(drawing).unwrap());
+    }
     let mut builder = SceneBuilder::new(
         "closure",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -1111,15 +1115,31 @@ fn closure(
     )
     .instance("container", container, [120.0, 230.0])
     .instance_spec(InstanceSpec::new("closure", closure, [0.0, 0.0]).attach("container", "mouth"));
-    for &(motion, start, end) in steps {
-        builder = builder.step(motion, &["closure"], start, end, Params::new());
+    for (motion, start, end, params) in steps {
+        builder = builder.step(*motion, &["closure"], *start, *end, params.clone());
     }
-    let built = builder.build().unwrap();
+    let built = builder.build()?;
     assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
-    built
+    Ok(built)
 }
 
-fn closure_height(built: &svgoat::diagnostic::Built<StandardScene>, time: f64) -> (f64, f64) {
+fn closure(container: &str, closure: &str, steps: &[(&str, f64, f64)]) -> Built<StandardScene> {
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|&(motion, start, end)| (motion, start, end, Params::new()))
+        .collect();
+    closed(container, closure, &steps).unwrap()
+}
+
+const BARE_CAP: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 14">
+<rect x="1" y="1" width="28" height="12" fill="role:ink"/>
+</svg>"#;
+
+const EMPTY_GRIP: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 14">
+<g id="part-grip"><rect x="1" y="1" width="28" height="12" fill="role:ink"/></g>
+</svg>"#;
+
+fn closure_height(built: &Built<StandardScene>, time: f64) -> (f64, f64) {
     let entry = built.output.entry_state().instances["closure"].y;
     let pose = built.output.timeline().tracks["closure"].pose_at(time);
     (
@@ -1128,23 +1148,33 @@ fn closure_height(built: &svgoat::diagnostic::Built<StandardScene>, time: f64) -
     )
 }
 
-#[test]
-fn cap_off_turns_a_screw_cap_and_lifts_it_off_the_mouth() {
-    let built = closure("tube", "screw-cap", &[("cap-off", 0.5, 3.5)]);
+/// Asserts that the closure keeps level through the whole scene.
+fn level(built: &Built<StandardScene>) {
     let track = &built.output.timeline().tracks["closure"];
-    assert!(track.pose_at(1.25).rotate.abs() > 5.0);
+    for hundredth in 0..=400 {
+        near(track.pose_at(f64::from(hundredth) / 100.0).rotate, 0.0);
+    }
+}
+
+#[test]
+fn cap_off_turns_a_screw_cap_up_its_thread_and_lifts_it_off_the_mouth() {
+    let built = closure("tube", "screw-cap", &[("cap-off", 0.5, 3.5)]);
+    level(&built);
+    let track = &built.output.timeline().tracks["closure"];
     near(track.pose_at(0.5).translate_y, 0.0);
-    near(track.pose_at(4.0).rotate, 0.0);
+    near(track.pose_at(3.25).translate_y, -2.1);
     let (risen, _) = closure_height(&built, 4.0);
     near(risen, -21.0);
 }
 
 #[test]
-fn cap_on_lowers_a_seated_cap_from_above_and_reseats_a_lifted_one() {
+fn cap_on_screws_a_seated_cap_down_from_above_and_reseats_a_lifted_one() {
     let lowered = closure("tube", "screw-cap", &[("cap-on", 0.5, 3.5)]);
+    level(&lowered);
     let (moved, before) = closure_height(&lowered, 0.0);
     near(before, -21.0);
     near(moved, 21.0);
+    near(closure_height(&lowered, 0.75).1, -2.1);
     let reseated = closure(
         "tube",
         "screw-cap",
@@ -1153,19 +1183,207 @@ fn cap_on_lowers_a_seated_cap_from_above_and_reseats_a_lifted_one() {
     let (moved, between) = closure_height(&reseated, 1.75);
     near(between, -21.0);
     near(moved, 0.0);
+    near(closure_height(&reseated, 2.25).1, -2.1);
+}
+
+#[test]
+fn cap_on_brings_a_cap_moved_away_over_the_mouth_before_it_turns() {
+    let built = closed(
+        "tube",
+        "screw-cap",
+        &[
+            (
+                "tween",
+                0.0,
+                0.5,
+                Params::new().with("translate", [40.0, -30.0]),
+            ),
+            ("cap-on", 1.0, 3.5, Params::new()),
+        ],
+    )
+    .unwrap();
+    level(&built);
+    let track = &built.output.timeline().tracks["closure"];
+    let above = track.pose_at(1.25);
+    near(above.translate_x, 0.0);
+    near(above.translate_y, -2.1);
+    let seated = track.pose_at(3.5);
+    near(seated.translate_x, 0.0);
+    near(seated.translate_y, 0.0);
+}
+
+/// The radius of the standard screw cap's grip and each rib in it, by name and offset from its axis.
+fn screw_cap_ribs() -> (f64, Vec<(String, f64)>) {
+    let registry = Registry::standard();
+    let info = registry.asset("screw-cap").unwrap().info();
+    let grip = info.part("grip").unwrap().bounds;
+    let ribs = info
+        .parts
+        .iter()
+        .filter(|part| part.within.as_deref() == Some("grip"))
+        .map(|part| (part.name.clone(), part.bounds.center().x - grip.center().x))
+        .collect();
+    (grip.width / 2.0, ribs)
+}
+
+/// The offset of rib `rib` drawn at `rest` from its cap's axis at `time`, and its width.
+fn rib_at(built: &Built<StandardScene>, rib: &str, rest: f64, time: f64) -> (f64, f64) {
+    let pose =
+        built.output.timeline().tracks[format!("closure--part-{rib}").as_str()].pose_at(time);
+    (rest + pose.translate_x, pose.scale_x)
+}
+
+#[test]
+fn a_turning_cap_carries_each_rib_round_its_face_and_home_after_a_turn() {
+    let (radius, ribs) = screw_cap_ribs();
+    assert!(ribs.len() > 1);
+    for (motion, from, to, leftward) in [("cap-on", 0.75, 3.5, true), ("cap-off", 0.5, 3.25, false)]
+    {
+        let built = closure("tube", "screw-cap", &[(motion, 0.5, 3.5)]);
+        for (rib, rest) in &ribs {
+            let (rib, rest) = (rib.as_str(), *rest);
+            let place = |time: f64| rib_at(&built, rib, rest, time);
+            let (early, _) = place(from + 0.1);
+            assert!(
+                if leftward { early < rest } else { early > rest },
+                "{motion} {rib}"
+            );
+            let mut crossings = 0;
+            let mut previous = place(from);
+            for millisecond in 1..=2750 {
+                let now = place(from + f64::from(millisecond) / 1000.0);
+                assert!(now.0.abs() <= radius + 1e-9, "{motion} {rib} {now:?}");
+                if (now.0 - previous.0).abs() > radius {
+                    crossings += 1;
+                    assert!(previous.1 < 0.1 && now.1 < 0.1, "{motion} {rib}");
+                    assert_eq!(now.0 > 0.0, leftward, "{motion} {rib}");
+                }
+                previous = now;
+            }
+            assert_eq!(crossings, 2, "{motion} {rib}");
+            let (home, width) = place(to);
+            near(home, rest);
+            near(width, 1.0);
+        }
+    }
+}
+
+#[test]
+fn a_turn_starts_each_rib_where_the_turn_before_left_it() {
+    let (_, ribs) = screw_cap_ribs();
+    let built = closed(
+        "tube",
+        "screw-cap",
+        &[
+            ("cap-off", 0.5, 1.5, Params::new().with("turns", 0.3)),
+            ("cap-on", 2.0, 3.5, Params::new()),
+        ],
+    )
+    .unwrap();
+    let mut moved = false;
+    for (rib, rest) in &ribs {
+        let left = rib_at(&built, rib, *rest, 1.25);
+        moved |= (left.0 - rest).abs() > 1.0;
+        for time in [2.0, 2.25 - 1e-6, 2.25 + 1e-6] {
+            let now = rib_at(&built, rib, *rest, time);
+            assert!(
+                (now.0 - left.0).abs() < 1e-3 && (now.1 - left.1).abs() < 1e-3,
+                "{rib} at {time}: {now:?} != {left:?}"
+            );
+        }
+    }
+    assert!(moved);
+}
+
+#[test]
+fn a_threaded_closure_refuses_a_step_shorter_than_its_beats() {
+    for motion in ["cap-on", "cap-off"] {
+        assert!(closed("tube", "screw-cap", &[(motion, 0.5, 1.0, Params::new())]).is_ok());
+        assert!(
+            matches!(
+                closed("tube", "screw-cap", &[(motion, 0.5, 0.9, Params::new())]),
+                Err(BuildError::Animation { .. })
+            ),
+            "{motion}"
+        );
+    }
+}
+
+#[test]
+fn a_threaded_closure_without_ribs_in_a_grip_is_refused() {
+    for closure in ["bare-cap", "empty-grip"] {
+        for motion in ["cap-on", "cap-off"] {
+            assert!(
+                matches!(
+                    closed("tube", closure, &[(motion, 0.5, 3.5, Params::new())]),
+                    Err(BuildError::Animation { .. })
+                ),
+                "{closure} {motion}"
+            );
+        }
+    }
 }
 
 #[test]
 fn plug_lid_seats_and_lifts_without_a_turn() {
     for (motion, start, end) in [("cap-off", 0.0, -33.0), ("cap-on", -33.0, 0.0)] {
         let built = closure("box", "plug-lid", &[(motion, 0.5, 3.5)]);
+        level(&built);
         let track = &built.output.timeline().tracks["closure"];
-        for time in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5] {
-            near(track.pose_at(time).rotate, 0.0);
-        }
         near(track.pose_at(0.5).translate_y, start);
         near(track.pose_at(2.0).translate_y, f64::midpoint(start, end));
         near(track.pose_at(3.5).translate_y, end);
+    }
+}
+
+#[test]
+fn plug_lid_moved_away_travels_straight_back_onto_its_seat() {
+    let built = closed(
+        "box",
+        "plug-lid",
+        &[
+            (
+                "tween",
+                0.0,
+                0.5,
+                Params::new().with("translate", [20.0, -40.0]),
+            ),
+            ("cap-on", 1.0, 3.0, Params::new()),
+        ],
+    )
+    .unwrap();
+    level(&built);
+    let track = &built.output.timeline().tracks["closure"];
+    for (time, across, down) in [(1.0, 20.0, -40.0), (2.0, 10.0, -20.0), (3.0, 0.0, 0.0)] {
+        let pose = track.pose_at(time);
+        near(pose.translate_x, across);
+        near(pose.translate_y, down);
+    }
+}
+
+#[test]
+fn a_rib_shrunk_to_nothing_stays_hidden_through_a_turn() {
+    let built = closed(
+        "tube",
+        "screw-cap",
+        &[
+            (
+                "tween",
+                0.0,
+                0.5,
+                Params::new()
+                    .with("part", "rib-1")
+                    .with("scale", [0.0, 1.0]),
+            ),
+            ("cap-on", 1.0, 3.5, Params::new()),
+        ],
+    )
+    .unwrap();
+    let track = &built.output.timeline().tracks["closure--part-rib-1"];
+    for hundredth in 100..=350 {
+        let pose = track.pose_at(f64::from(hundredth) / 100.0);
+        assert!(pose.translate_x.is_finite(), "{pose:?}");
+        near(pose.scale_x, 0.0);
     }
 }
 
