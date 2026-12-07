@@ -367,6 +367,33 @@ pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
     region
 }
 
+/// Whether convex polygons `polygon` and `window`, either winding, share no area.
+pub(crate) fn misses(polygon: &(impl Iterator<Item = Point> + Clone), window: &[Point]) -> bool {
+    fn edges(points: impl Iterator<Item = Point> + Clone) -> impl Iterator<Item = (Point, Point)> {
+        points.clone().zip(points.cycle().skip(1))
+    }
+    fn extent(points: impl Iterator<Item = Point>, normal: Point) -> (f64, f64) {
+        points
+            .map(|point| normal.x * point.x + normal.y * point.y)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+                (low.min(value), high.max(value))
+            })
+    }
+    let window_points = window.iter().copied();
+    polygon.clone().next().is_none()
+        || edges(polygon.clone())
+            .chain(edges(window_points.clone()))
+            .any(|(start, end)| {
+                let normal = Point::new(start.y - end.y, end.x - start.x);
+                if normal == Point::new(0.0, 0.0) {
+                    return false;
+                }
+                let (low, high) = extent(polygon.clone(), normal);
+                let (window_low, window_high) = extent(window_points.clone(), normal);
+                high <= window_low || window_high <= low
+            })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,5 +435,27 @@ mod tests {
         assert_eq!(clip_convex(&subject, &[]), []);
         let segment = [Point::new(5.0, 5.0), Point::new(50.0, 5.0)];
         assert_eq!(clip_convex(&subject, &segment), segment);
+    }
+
+    #[test]
+    fn polygons_miss_a_window_only_when_separated() {
+        let window = Rect::new(0.0, 0.0, 10.0, 10.0).corners();
+        let diamond = |x: f64, y: f64| {
+            [(0.0, -5.0), (5.0, 0.0), (0.0, 5.0), (-5.0, 0.0)]
+                .map(|(dx, dy)| Point::new(x + dx, y + dy))
+                .into_iter()
+        };
+        assert!(misses(&diamond(-3.0, -3.0), &window));
+        assert!(!misses(&diamond(-2.0, -2.0), &window));
+        assert!(!misses(&diamond(5.0, 5.0), &window));
+        assert!(misses(&diamond(5.0, 16.0), &window));
+        let segment = [Point::new(-5.0, 5.0), Point::new(15.0, 5.0)];
+        assert!(!misses(&segment.into_iter(), &window));
+        assert!(misses(
+            &segment.into_iter(),
+            &diamond(5.0, 16.0).collect::<Vec<_>>()
+        ));
+        assert!(!misses(&[Point::new(5.0, 5.0)].into_iter(), &window));
+        assert!(misses(&std::iter::empty(), &window));
     }
 }

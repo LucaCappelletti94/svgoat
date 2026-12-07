@@ -313,6 +313,51 @@ fn entrances_and_exits_excuse_only_the_move_across_the_edge() {
 }
 
 #[test]
+fn entrances_and_exits_may_wait_unseen_past_the_frame() {
+    // A square painted above the frame while the lower half of its view box lies inside.
+    let padded = (
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+            <rect x="90" y="0" width="20" height="20" fill="role:ink"/>
+            <circle id="anchor-origin" cx="100" cy="100" r="1"/>
+        </svg>"#,
+        [200.0, 50.0],
+        0.0,
+    );
+    // A bar turned along the top left corner, its stroke 0.5 units short of it.
+    let cornered = (
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+            <line x1="0" y1="50" x2="100" y2="50" stroke="role:ink" stroke-width="4"/>
+            <circle id="anchor-origin" cx="50" cy="50" r="1"/>
+        </svg>"#,
+        [-1.77, -1.77],
+        -45.0,
+    );
+    let theme = theme();
+    for (drawing, unseen, rotate) in [padded, cornered] {
+        let mut registry = registry();
+        registry.register_asset("drawing", SvgAsset::parse(drawing).unwrap());
+        let warns = |from: [f64; 2], to: [f64; 2], declare: fn(InstanceSpec) -> InstanceSpec| {
+            let instance =
+                InstanceSpec::new("drawing", "drawing", from).pose(svgoat::state::PartState {
+                    rotate,
+                    ..Default::default()
+                });
+            SceneBuilder::new("waits", VIEW, Duration::from_secs(3), &registry, &theme)
+                .instance_spec(declare(instance))
+                .step("move", &["drawing"], 1.0, 2.0, Params::new().with("to", to))
+                .build()
+                .unwrap()
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+        };
+        assert!(!warns(unseen, CENTRE, InstanceSpec::enters), "{drawing}");
+        assert!(!warns(CENTRE, unseen, InstanceSpec::exits), "{drawing}");
+        assert!(warns(unseen, CENTRE, |spec| spec), "{drawing}");
+    }
+}
+
+#[test]
 fn entrances_and_exits_read_from_scene_files() {
     let instance: InstanceSpec = serde_json::from_value(serde_json::json!({
         "id": "jar", "asset": "jar", "at": [0.0, 0.0], "enters": true, "exits": true
