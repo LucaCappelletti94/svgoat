@@ -103,13 +103,14 @@ impl Rect {
         Self::from_points(self.corners().into_iter().chain(other.corners())).unwrap_or(*self)
     }
 
-    /// Whether `other` lies entirely inside, with `tolerance` units of slack.
+    /// Furthest `other` reaches past any edge, zero when it lies inside.
     #[must_use]
-    pub fn contains_rect(&self, other: &Self, tolerance: f64) -> bool {
-        other.x >= self.x - tolerance
-            && other.y >= self.y - tolerance
-            && other.right() <= self.right() + tolerance
-            && other.bottom() <= self.bottom() + tolerance
+    pub fn overhang(&self, other: &Self) -> f64 {
+        (self.x - other.x)
+            .max(other.right() - self.right())
+            .max(self.y - other.y)
+            .max(other.bottom() - self.bottom())
+            .max(0.0)
     }
 
     /// Whether the two rectangles share any area.

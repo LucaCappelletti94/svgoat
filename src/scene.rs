@@ -19,7 +19,7 @@ use crate::diagnostic::{
     BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError,
     Severity,
 };
-use crate::geom::{Affine, Ellipse, Point, ViewBox, clip_convex, convex_hull};
+use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
@@ -3957,11 +3957,12 @@ impl<'a> Compositor<'a> {
     ) -> BoundsSample {
         let view = self.view_box;
         let overhang = |point: Point, (half_width, half_height): (f64, f64)| {
-            (view.x - point.x + half_width)
-                .max(point.x + half_width - view.right())
-                .max(view.y - point.y + half_height)
-                .max(point.y + half_height - view.bottom())
-                .max(0.0)
+            view.overhang(&Rect::new(
+                point.x - half_width,
+                point.y - half_height,
+                2.0 * half_width,
+                2.0 * half_height,
+            ))
         };
         let info = self.instances[index].asset.info();
         let frame = self.frame(index, time, pose);
