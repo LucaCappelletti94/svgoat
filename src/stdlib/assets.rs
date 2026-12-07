@@ -35,6 +35,8 @@ pub fn register(registry: &mut Registry) {
             "scan-bracket",
             include_str!("../../assets/scan-bracket.svg"),
         ),
+        ("glint", include_str!("../../assets/glint.svg")),
+        ("photo-card", include_str!("../../assets/photo-card.svg")),
         ("phone", include_str!("../../assets/phone.svg")),
         ("hand", include_str!("../../assets/hand.svg")),
         ("arrow", include_str!("../../assets/arrow.svg")),

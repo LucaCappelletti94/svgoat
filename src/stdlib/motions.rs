@@ -1,5 +1,6 @@
 //! Motions that move, show, hide and switch whole instances.
 
+use super::timed::{SWAY, required_number};
 use crate::animation::{
     AnimError, Animation, AnimationContext, ParamKind, ParamSpec, Requirements, TargetPath,
     TargetReq,
@@ -19,6 +20,8 @@ pub fn register(registry: &mut Registry) {
         .register_animation("cross-fade", CrossFade)
         .register_animation("set-state", SetState)
         .register_animation("tween", Tween)
+        .register_animation("sway", Sway)
+        .register_animation("copy-pose", CopyPose)
         .register_animation("draw-on", DrawOn);
 }
 
@@ -321,6 +324,14 @@ fn subject_with_part(params: &Params) -> Requirements {
     }])
 }
 
+/// The part of the first target the `part` parameter names, the whole of it when empty.
+pub(super) fn part_or_root(context: &AnimationContext<'_>) -> TargetPath {
+    match context.text("part", "") {
+        "" => TargetPath::Root(0),
+        part => TargetPath::Part(0, part.to_owned()),
+    }
+}
+
 /// Turns, scales and moves an instance or one of its parts, relative to its pose before the step.
 pub struct Tween;
 
@@ -366,10 +377,7 @@ impl Animation for Tween {
 
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let easing = context.easing("easing", Easing::SMOOTH)?;
-        let path = match context.text("part", "") {
-            "" => TargetPath::Root(0),
-            part => TargetPath::Part(0, part.to_owned()),
-        };
+        let path = part_or_root(context);
         let rotate = context.number("rotate", 0.0);
         let scale = context.point("scale").unwrap_or(Point::new(1.0, 1.0));
         let translate = context.point("translate").unwrap_or_default();
@@ -390,6 +398,95 @@ impl Animation for Tween {
                         Key::new(end, value),
                     ],
                 );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Leans an instance or one of its parts by `lean` degrees at the middle of the step and back
+/// upright at its end.
+pub struct Sway;
+
+impl Animation for Sway {
+    fn requirements(&self, params: &Params) -> Requirements {
+        subject_with_part(params)
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "lean",
+                ParamKind::Number,
+                None,
+                "Degrees the subject leans by at the middle of the step.",
+            ),
+            ParamSpec::new(
+                "part",
+                ParamKind::Text,
+                Some("".into()),
+                "Part that leans about its `anchor-pivot-NAME`, the whole instance when empty.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let lean = required_number(context, "lean")?;
+        let path = part_or_root(context);
+        let (start, end) = (context.start(), context.end());
+        context.animate(
+            path,
+            Prop::Rotate,
+            vec![
+                Key::new(start, 0.0).eased(SWAY),
+                Key::new(f64::midpoint(start, end), lean).eased(SWAY),
+                Key::new(end, 0.0),
+            ],
+        );
+        Ok(())
+    }
+}
+
+/// Gives every part of the copy, first target, the offsets, turn, sizes and skew the same part of
+/// the subject has at the start of the step from earlier steps, held through the whole scene. The
+/// length of the step plays no part.
+pub struct CopyPose;
+
+impl Animation for CopyPose {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("copy"), TargetReq::new("subject")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        Vec::new()
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let (copy, subject) = (context.target(0)?, context.target(1)?);
+        let time = context.start();
+        for part in &subject.asset.info().parts {
+            if copy.asset.info().part(&part.name).is_none() {
+                return Err(AnimError(format!(
+                    "copy `{}` has no part `{}` of its subject `{}`",
+                    copy.instance, part.name, subject.instance
+                )));
+            }
+            let pose = context.pose_before(&TargetPath::Part(1, part.name.clone()), time);
+            for (prop, held) in [
+                (Prop::TranslateX, pose.translate_x),
+                (Prop::TranslateY, pose.translate_y),
+                (Prop::Rotate, pose.rotate),
+                (Prop::ScaleX, pose.scale_x),
+                (Prop::ScaleY, pose.scale_y),
+                (Prop::SkewX, pose.skew_x),
+            ] {
+                if (held - prop.neutral()).abs() > f64::EPSILON {
+                    context.animate(
+                        TargetPath::Part(0, part.name.clone()),
+                        prop,
+                        vec![Key::new(time, held)],
+                    );
+                }
             }
         }
         Ok(())

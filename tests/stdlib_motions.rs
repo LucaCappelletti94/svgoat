@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use svgoat::scene::StandardScene;
 use svgoat::theme::{Role, ThemeSpec};
+use svgoat::timeline::Pose;
 use svgoat::{
-    BuildError, Built, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder, SvgAsset, Theme,
+    BuildError, Built, DiagnosticCode, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder,
+    SvgAsset, Theme,
 };
 
 const SUBJECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
@@ -1688,6 +1690,452 @@ fn timed_motions_refuse_a_missing_required_parameter() {
         assert!(
             matches!(
                 staged(instances, motion, (1.0, 2.1), params),
+                Err(BuildError::Animation { .. })
+            ),
+            "{motion}"
+        );
+    }
+}
+
+const BRACKET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 26 26">
+<path d="M0 18V0H18" fill="none" stroke="role:ink" stroke-width="8"/>
+<circle id="anchor-origin" cx="0" cy="0" r="1"/><circle id="anchor-pivot" cx="0" cy="0" r="1"/>
+</svg>"#;
+
+const NODDER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<g id="part-top"><rect x="10" y="2" width="20" height="18" fill="role:ink"/></g>
+<g id="part-head-over"><circle cx="30" cy="30" r="6" fill="role:ink"/></g>
+<g id="part-bite-0"><circle cx="30" cy="34" r="2" fill="role:paper"/></g>
+<circle id="anchor-pivot-top" cx="20" cy="20" r="1"/>
+<circle id="anchor-pivot-head-over" cx="26" cy="30" r="1"/>
+</svg>"#;
+
+type Step<'a> = (&'a str, &'a [&'a str], (f64, f64), Params);
+
+/// Builds a scene of 240 by 240 units and 5 s with `instances`, each an id, an asset and a place,
+/// playing `steps`. Only brackets, which wait and leave past the view box, may be out of bounds.
+fn photographed(
+    instances: &[(&str, &str, [f64; 2])],
+    steps: &[Step<'_>],
+) -> Result<Built<StandardScene>, BuildError> {
+    let (mut registry, theme) = setup();
+    registry.register_asset("bracket", SvgAsset::parse(BRACKET).unwrap());
+    registry.register_asset("nodder", SvgAsset::parse(NODDER).unwrap());
+    let mut builder = SceneBuilder::new(
+        "photo",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(5),
+        &registry,
+        &theme,
+    );
+    for (id, asset, at) in instances {
+        builder = builder.instance(*id, *asset, *at);
+    }
+    for (motion, targets, (start, end), params) in steps {
+        builder = builder.step(*motion, targets, *start, *end, params.clone());
+    }
+    let built = builder.build()?;
+    assert!(
+        built.diagnostics.iter().all(|diagnostic| {
+            diagnostic.code == DiagnosticCode::OutOfBounds
+                && instances.iter().any(|(id, asset, _)| {
+                    *asset == "bracket" && diagnostic.location.instance.as_deref() == Some(*id)
+                })
+        }),
+        "{:?}",
+        built.diagnostics
+    );
+    Ok(built)
+}
+
+const CORNERS: [&str; 4] = ["north-west", "north-east", "south-east", "south-west"];
+const WIDE: [[f64; 2]; 4] = [[7.0, 16.75], [141.4, 16.75], [141.4, 164.5], [7.0, 164.5]];
+const FINE: [[f64; 2]; 4] = [
+    [41.15, 19.75],
+    [86.85, 19.75],
+    [86.85, 65.45],
+    [41.15, 65.45],
+];
+
+/// Brackets at the corners `places`, clockwise from the north-west, with a glint and a card.
+fn viewfinder(places: [[f64; 2]; 4]) -> Vec<(&'static str, &'static str, [f64; 2])> {
+    CORNERS
+        .into_iter()
+        .zip(places)
+        .map(|(corner, at)| (corner, "bracket", at))
+        .chain([
+            ("glint", "tube", [127.0, 120.0]),
+            ("card", "tube", [192.7, 160.25]),
+        ])
+        .collect()
+}
+
+/// The turn of `pose`.
+fn turn(pose: &Pose) -> f64 {
+    pose.rotate
+}
+
+/// The size of `pose`, alike along both axes.
+fn size(pose: &Pose) -> f64 {
+    near(pose.scale_x, pose.scale_y);
+    pose.scale_x
+}
+
+/// Asserts what `read` reads from the pose of `track` at each of `values`.
+fn values(
+    built: &Built<StandardScene>,
+    track: &str,
+    read: fn(&Pose) -> f64,
+    values: &[(f64, f64)],
+) {
+    let track = &built.output.timeline().tracks[track];
+    for &(time, expected) in values {
+        let actual = read(&track.pose_at(time));
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "{time} s: {actual} != {expected}"
+        );
+    }
+}
+
+#[test]
+fn frame_brings_brackets_from_beyond_the_scene_and_takes_them_out_of_it() {
+    let framed = |params: Params| {
+        photographed(
+            &viewfinder(WIDE),
+            &[("frame", &CORNERS, (0.5, 3.95), params)],
+        )
+        .unwrap()
+    };
+    let built = framed(Params::new());
+    for (corner, turn, waiting, gone) in [
+        ("north-west", 0.0, (-17.0, -26.75), -98.5),
+        ("north-east", 90.0, (108.6, -26.75), -98.5),
+        ("south-east", 180.0, (108.6, 85.5), 98.5),
+        ("south-west", 270.0, (-17.0, 85.5), 98.5),
+    ] {
+        poses(
+            &built,
+            corner,
+            &[
+                (0.0, [waiting.0, waiting.1, turn, 1.0]),
+                (0.5, [waiting.0, waiting.1, turn, 1.0]),
+                (1.1, [0.0, 0.0, turn, 1.0]),
+                (3.35, [0.0, 0.0, turn, 1.0]),
+                (3.95, [0.0, gone, turn, 1.0]),
+                (5.0, [0.0, gone, turn, 1.0]),
+            ],
+        );
+    }
+    let wider = framed(Params::new().with("margin", 20.0));
+    poses(&wider, "north-west", &[(0.5, [-27.0, -36.75, 0.0, 1.0])]);
+}
+
+#[test]
+fn focus_pops_brackets_closing_on_a_detail_and_shrinks_them_away() {
+    let focused = |params: Params| {
+        photographed(
+            &viewfinder(FINE),
+            &[("focus", &CORNERS, (0.5, 3.6), params)],
+        )
+        .unwrap()
+    };
+    let built = focused(Params::new());
+    for (corner, turn, open) in [
+        ("north-west", 0.0, (-3.0, -3.0)),
+        ("north-east", 90.0, (3.0, -3.0)),
+        ("south-east", 180.0, (3.0, 3.0)),
+        ("south-west", 270.0, (-3.0, 3.0)),
+    ] {
+        poses(
+            &built,
+            corner,
+            &[
+                (0.0, [open.0, open.1, turn, 0.0]),
+                (0.5, [open.0, open.1, turn, 0.0]),
+                (1.1, [0.0, 0.0, turn, 1.0]),
+                (3.35, [0.0, 0.0, turn, 1.0]),
+                (3.6, [0.0, 0.0, turn, 0.0]),
+            ],
+        );
+        values(&built, corner, size, &[(0.68, 1.18), (0.82, 1.0)]);
+    }
+    let opened = focused(Params::new().with("open", 5.0));
+    poses(&opened, "south-east", &[(0.5, [5.0, 5.0, 180.0, 0.0])]);
+}
+
+#[test]
+fn shutter_pinches_the_brackets_and_pops_the_glint_at_the_shot() {
+    let targets = [
+        "glint",
+        "north-west",
+        "north-east",
+        "south-east",
+        "south-west",
+    ];
+    let shot = |params: Params| {
+        photographed(
+            &viewfinder(WIDE),
+            &[("shutter", &targets, (1.4, 2.32), params)],
+        )
+        .unwrap()
+    };
+    let built = shot(Params::new());
+    values(
+        &built,
+        "glint",
+        size,
+        &[
+            (0.0, 0.0),
+            (1.72, 0.0),
+            (1.9, 1.18),
+            (2.04, 1.0),
+            (2.14, 1.0),
+            (2.32, 0.0),
+        ],
+    );
+    for (corner, out) in [
+        ("north-west", (-2.0, -2.0)),
+        ("north-east", (2.0, -2.0)),
+        ("south-east", (2.0, 2.0)),
+        ("south-west", (-2.0, 2.0)),
+    ] {
+        poses(
+            &built,
+            corner,
+            &[
+                (1.4, [0.0, 0.0, 0.0, 1.0]),
+                (1.6, [out.0, out.1, 0.0, 1.0]),
+                (1.72, [-out.0, -out.1, 0.0, 1.0]),
+                (2.02, [0.0, 0.0, 0.0, 1.0]),
+            ],
+        );
+    }
+    let gentle = shot(Params::new().with("pinch", 1.0));
+    poses(
+        &gentle,
+        "north-west",
+        &[(1.6, [-1.0, -1.0, 0.0, 1.0]), (1.72, [1.0, 1.0, 0.0, 1.0])],
+    );
+}
+
+#[test]
+fn shutter_after_frame_pinches_each_bracket_from_the_corner_it_closed_on() {
+    let targets = [
+        "glint",
+        "north-west",
+        "north-east",
+        "south-east",
+        "south-west",
+    ];
+    let built = photographed(
+        &viewfinder(WIDE),
+        &[
+            ("frame", &CORNERS, (0.5, 3.95), Params::new()),
+            ("shutter", &targets, (1.4, 2.32), Params::new()),
+        ],
+    )
+    .unwrap();
+    poses(
+        &built,
+        "south-east",
+        &[
+            (1.6, [2.0, 2.0, 180.0, 1.0]),
+            (1.72, [-2.0, -2.0, 180.0, 1.0]),
+        ],
+    );
+}
+
+#[test]
+fn print_drops_a_card_from_its_offset_and_rests_it_level() {
+    let built = photographed(
+        &viewfinder(WIDE),
+        &[(
+            "print",
+            &["card"],
+            (2.4, 3.25),
+            Params::new().with("from", [-74.3, -120.5]),
+        )],
+    )
+    .unwrap();
+    poses(
+        &built,
+        "card",
+        &[
+            (0.0, [-74.3, -120.5, -14.0, 0.0]),
+            (2.4, [-74.3, -120.5, -14.0, 0.0]),
+            (2.85, [0.0, 0.0, -6.0, 1.0]),
+            (3.25, [0.0, 0.0, 0.0, 1.0]),
+        ],
+    );
+    near(
+        built.output.timeline().tracks["card"]
+            .pose_at(2.95)
+            .translate_y,
+        3.0,
+    );
+    values(&built, "card", turn, &[(3.07, 2.0)]);
+}
+
+#[test]
+fn sway_leans_a_part_or_the_whole_instance_and_back() {
+    for (part, track) in [("top", "plant--part-top"), ("", "plant")] {
+        let built = photographed(
+            &[("plant", "nodder", [120.0, 200.0])],
+            &[(
+                "sway",
+                &["plant"],
+                (0.0, 1.1),
+                Params::new().with("lean", 1.2).with("part", part),
+            )],
+        )
+        .unwrap();
+        values(&built, track, turn, &[(0.0, 0.0), (0.55, 1.2), (1.1, 0.0)]);
+    }
+}
+
+#[test]
+fn copy_pose_holds_the_pose_of_its_subject_at_the_shot_through_the_scene() {
+    let built = photographed(
+        &[
+            ("plant", "nodder", [120.0, 200.0]),
+            ("picture", "nodder", [190.0, 160.0]),
+        ],
+        &[
+            (
+                "sway",
+                &["plant"],
+                (1.17, 2.27),
+                Params::new().with("lean", 1.2).with("part", "top"),
+            ),
+            (
+                "copy-pose",
+                &["picture", "plant"],
+                (1.72, 2.4),
+                Params::new(),
+            ),
+        ],
+    )
+    .unwrap();
+    values(
+        &built,
+        "picture--part-top",
+        turn,
+        &[(0.0, 1.2), (1.72, 1.2), (2.27, 1.2), (5.0, 1.2)],
+    );
+    values(&built, "plant--part-top", turn, &[(1.72, 1.2), (2.27, 0.0)]);
+    assert!(
+        built
+            .output
+            .timeline()
+            .tracks
+            .get("picture--part-head-over")
+            .is_none_or(|track| !track.is_animated())
+    );
+    assert!(matches!(
+        photographed(
+            &[
+                ("plant", "nodder", [120.0, 200.0]),
+                ("picture", "tube", [190.0, 160.0]),
+            ],
+            &[(
+                "copy-pose",
+                &["picture", "plant"],
+                (1.72, 2.4),
+                Params::new()
+            )],
+        ),
+        Err(BuildError::Animation { .. })
+    ));
+}
+
+#[test]
+fn nod_strikes_a_part_and_opens_its_mark_as_it_lands() {
+    let built = photographed(
+        &[("caterpillar", "nodder", [120.0, 200.0])],
+        &[(
+            "nod",
+            &["caterpillar"],
+            (0.2, 0.62),
+            Params::new()
+                .with("dip", -34.0)
+                .with("part", "head-over")
+                .with("mark", "bite-0"),
+        )],
+    )
+    .unwrap();
+    values(
+        &built,
+        "caterpillar--part-head-over",
+        turn,
+        &[(0.2, 0.0), (0.32, -34.0), (0.62, 0.0)],
+    );
+    values(
+        &built,
+        "caterpillar--part-bite-0",
+        size,
+        &[(0.0, 0.0), (0.32, 0.0), (0.44, 1.15), (0.58, 1.0)],
+    );
+}
+
+#[test]
+fn photograph_motions_refuse_a_step_shorter_than_their_beats() {
+    let shutter = [
+        "glint",
+        "north-west",
+        "north-east",
+        "south-east",
+        "south-west",
+    ];
+    let bite = Params::new().with("dip", -34.0).with("mark", "bite-0");
+    for (motion, targets, beats, short, params) in [
+        ("frame", &CORNERS[..], 1.2, 1.0, Params::new()),
+        ("focus", &CORNERS[..], 0.85, 0.8, Params::new()),
+        ("shutter", &shutter[..], 0.82, 0.8, Params::new()),
+        (
+            "print",
+            &["card"][..],
+            0.41,
+            0.4,
+            Params::new().with("from", [-74.3, -120.5]),
+        ),
+        (
+            "nod",
+            &["nodder"][..],
+            0.12,
+            0.1,
+            Params::new().with("dip", -34.0),
+        ),
+        ("nod", &["nodder"][..], 0.38, 0.3, bite),
+    ] {
+        let staged = |length: f64| {
+            let mut instances = viewfinder(WIDE);
+            instances.push(("nodder", "nodder", [120.0, 200.0]));
+            photographed(
+                &instances,
+                &[(motion, targets, (1.0, 1.0 + length), params.clone())],
+            )
+        };
+        assert!(staged(beats).is_ok(), "{motion} on {beats} s");
+        assert!(
+            matches!(staged(short), Err(BuildError::Animation { .. })),
+            "{motion} on {short} s"
+        );
+    }
+}
+
+#[test]
+fn photograph_motions_refuse_a_missing_required_parameter() {
+    for (motion, target) in [("print", "card"), ("sway", "plant"), ("nod", "plant")] {
+        assert!(
+            matches!(
+                photographed(
+                    &[
+                        ("card", "tube", [192.7, 160.25]),
+                        ("plant", "nodder", [120.0, 200.0])
+                    ],
+                    &[(motion, &[target], (1.0, 2.0), Params::new())],
+                ),
                 Err(BuildError::Animation { .. })
             ),
             "{motion}"
