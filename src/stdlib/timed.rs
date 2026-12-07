@@ -14,7 +14,7 @@ use crate::time::Easing;
 use crate::timeline::{Key, Prop};
 
 /// Registers `pop`, `drop-in`, `seat`, `read-code`, `cap-on`, `cap-off`, `frame`, `focus`,
-/// `shutter`, `print` and `nod`.
+/// `shutter`, `print`, `nod`, `wet`, `fold`, `wipe`, `toss` and `twinkle`.
 pub fn register(registry: &mut Registry) {
     registry
         .register_animation("pop", Pop)
@@ -27,7 +27,12 @@ pub fn register(registry: &mut Registry) {
         .register_animation("focus", Focus)
         .register_animation("shutter", Shutter)
         .register_animation("print", Print)
-        .register_animation("nod", Nod);
+        .register_animation("nod", Nod)
+        .register_animation("wet", Wet)
+        .register_animation("fold", Fold)
+        .register_animation("wipe", Wipe)
+        .register_animation("toss", Toss)
+        .register_animation("twinkle", Twinkle);
 }
 
 const GLIDE: Easing = Easing::CubicBezier(0.65, 0.0, 0.35, 1.0);
@@ -63,6 +68,18 @@ const SWING_AT: f64 = 0.22;
 const STRIKE: f64 = 0.12;
 const OPENING: f64 = 0.26;
 const GAPE: f64 = 0.12;
+const REACH: f64 = 0.35;
+const PAUSE: f64 = 0.1;
+const PRESS: f64 = 0.08;
+const RELEASE: f64 = 0.22;
+const BEAD: f64 = 0.1;
+const DRIP: f64 = 0.2;
+const RISE: f64 = 0.22;
+const HOP: f64 = 0.3;
+const RECOVER: f64 = 0.2;
+const WINDUP: f64 = 0.12;
+const STAGGER: f64 = 0.14;
+const BLINK: f64 = 0.3;
 const SAME_INSTANT: f64 = 1e-9;
 
 const GIVE_DEPTH: f64 = 3.0;
@@ -82,6 +99,11 @@ const CARD_TILT: f64 = -6.0;
 const CARD_SWING: f64 = 2.0;
 const CARD_DIP: f64 = 3.0;
 const BULGE: f64 = 1.15;
+const SQUEEZE: f64 = 0.88;
+const SOFT_GIVE: f64 = 2.0;
+const STROKES: f64 = 2.0;
+const HOP_LIFT: f64 = 30.0;
+const DIM: f64 = 0.5;
 
 /// Size keys of a thing that is nothing until `start`, swells past its size and settles at it.
 fn popped(start: f64) -> [Key; 3] {
@@ -105,12 +127,12 @@ fn shown(start: f64, leaves: f64, gone: f64) -> Vec<Key> {
 }
 
 /// Offset keys down of a thing that gives by `depth` under what lands on it at `landing` and
-/// comes back.
-fn given(landing: f64, depth: f64) -> [Key; 3] {
+/// comes back `back` seconds later.
+fn given(landing: f64, depth: f64, back: f64) -> [Key; 3] {
     [
         Key::new(landing, 0.0).eased(ARRIVE),
         Key::new(landing + SINK, depth).eased(SWAY),
-        Key::new(landing + GIVE, 0.0),
+        Key::new(landing + back, 0.0),
     ]
 }
 
@@ -124,6 +146,14 @@ fn size(context: &mut AnimationContext<'_>, path: TargetPath, keys: Vec<Key>) {
 fn long_enough(context: &AnimationContext<'_>, beats: f64) -> Result<(), AnimError> {
     if context.length() + SAME_INSTANT < beats {
         return Err(AnimError(format!("needs a step of at least {beats:.2} s")));
+    }
+    Ok(())
+}
+
+/// Refuses a step that leaves no time after its `beats` seconds.
+fn longer_than(context: &AnimationContext<'_>, beats: f64) -> Result<(), AnimError> {
+    if context.length() < beats + SAME_INSTANT {
+        return Err(AnimError(format!("needs a step longer than {beats:.2} s")));
     }
     Ok(())
 }
@@ -360,7 +390,11 @@ impl Animation for DropIn {
             ],
         );
         let container = giving(context);
-        context.animate(container, Prop::TranslateY, given(landed, depth).into());
+        context.animate(
+            container,
+            Prop::TranslateY,
+            given(landed, depth, GIVE).into(),
+        );
         Ok(())
     }
 }
@@ -426,7 +460,7 @@ impl Animation for Seat {
                 Key::new(seated, 0.0),
             ],
         );
-        let [landed, sunk, back] = given(seated, depth);
+        let [landed, sunk, back] = given(seated, depth, GIVE);
         context.animate(
             lid.clone(),
             Prop::TranslateY,
@@ -447,7 +481,11 @@ impl Animation for Seat {
             );
         }
         let container = giving(context);
-        context.animate(container, Prop::TranslateY, given(seated, depth).into());
+        context.animate(
+            container,
+            Prop::TranslateY,
+            given(seated, depth, GIVE).into(),
+        );
         Ok(())
     }
 }
@@ -708,9 +746,7 @@ impl Animation for Print {
     }
 
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-        if context.length() < REST + SAME_INSTANT {
-            return Err(AnimError(format!("needs a step longer than {REST:.2} s")));
-        }
+        longer_than(context, REST)?;
         let from = required_point(context, "from")?;
         let turn = context.number("turn", CARD_TURN);
         let tilt = context.number("tilt", CARD_TILT);
@@ -824,6 +860,408 @@ impl Animation for Nod {
                     Key::new(landed, 0.0).eased(ARRIVE),
                     Key::new(landed + GAPE, BULGE).eased(SWAY),
                     Key::new(landed + OPENING, 1.0),
+                ],
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Wets a subject with drops squeezed from a bottle. The bottle stands over the subject in the
+/// scene and waits at the offset `from`, upright. It comes over the subject turned by `tilt`
+/// degrees in 0.35 s and is squeezed once for each drop, 0.4 s apart, narrowing to `squeeze` of its
+/// width. A drop, hidden until its squeeze, grows where it stands, falls by `fall` and soaks into
+/// the subject, which gives by `give` under it. The bottle goes back to where it waited in the
+/// last 0.35 s of the step. The time it stays after its last squeeze stretches with the step.
+pub struct Wet;
+
+impl Animation for Wet {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::at_least(vec![
+            TargetReq::new("bottle"),
+            TargetReq::new("subject"),
+            TargetReq::new("drop"),
+        ])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "from",
+                ParamKind::Point,
+                None,
+                "Offset from its place at which the bottle waits.",
+            ),
+            ParamSpec::new(
+                "tilt",
+                ParamKind::Number,
+                None,
+                "Degrees the bottle is turned by over the subject.",
+            ),
+            ParamSpec::new("fall", ParamKind::Number, None, "Units a drop falls by."),
+            ParamSpec::new(
+                "squeeze",
+                ParamKind::Number,
+                Some(SQUEEZE.into()),
+                "Size across of the bottle at the height of a squeeze.",
+            ),
+            ParamSpec::new(
+                "give",
+                ParamKind::Number,
+                Some(SOFT_GIVE.into()),
+                "Units the subject gives by under a drop.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let (start, end) = (context.start(), context.end());
+        let over = start + REACH;
+        let squeezes: Vec<(TargetPath, f64)> = (0_u32..)
+            .zip(2..context.targets().len())
+            .map(|(turn, index)| {
+                let squeezed = over + PAUSE + f64::from(turn) * (PRESS + RELEASE + PAUSE);
+                (TargetPath::Root(index), squeezed)
+            })
+            .collect();
+        let last = squeezes.last().map_or(over, |&(_, squeezed)| squeezed);
+        long_enough(context, last + PRESS + RELEASE + REACH - start)?;
+        let from = required_point(context, "from")?;
+        let tilt = required_number(context, "tilt")?;
+        let fall = required_number(context, "fall")?;
+        let squeeze = context.number("squeeze", SQUEEZE);
+        let depth = context.number("give", SOFT_GIVE);
+        let (bottle, subject) = (TargetPath::Root(0), TargetPath::Root(1));
+        for (prop, waiting, pouring, curve) in [
+            (Prop::TranslateX, from.x, 0.0, GLIDE),
+            (Prop::TranslateY, from.y, 0.0, ARRIVE),
+            (Prop::Rotate, 0.0, tilt, GLIDE),
+        ] {
+            context.animate(
+                bottle.clone(),
+                prop,
+                vec![
+                    Key::new(start, waiting).eased(curve),
+                    Key::new(over, pouring),
+                ],
+            );
+            context.animate(
+                bottle.clone(),
+                prop,
+                vec![
+                    Key::new(end - REACH, 0.0).eased(GLIDE),
+                    Key::new(end, waiting - pouring),
+                ],
+            );
+        }
+        for (drop, squeezed) in squeezes {
+            let (beaded, landed) = (squeezed + BEAD, squeezed + BEAD + DRIP);
+            context.animate(
+                bottle.clone(),
+                Prop::ScaleX,
+                vec![
+                    Key::new(squeezed, 1.0).eased(ARRIVE),
+                    Key::new(squeezed + PRESS, squeeze).eased(SWAY),
+                    Key::new(squeezed + PRESS + RELEASE, 1.0),
+                ],
+            );
+            size(
+                context,
+                drop.clone(),
+                vec![Key::new(squeezed, 0.0).eased(ARRIVE), Key::new(beaded, 1.0)],
+            );
+            size(
+                context,
+                drop.clone(),
+                vec![
+                    Key::new(landed, 1.0).eased(GLIDE),
+                    Key::new(landed + SINK, 0.0),
+                ],
+            );
+            context.animate(
+                drop,
+                Prop::TranslateY,
+                vec![Key::new(beaded, 0.0).eased(GRAVITY), Key::new(landed, fall)],
+            );
+            context.animate(
+                subject.clone(),
+                Prop::TranslateY,
+                given(landed, depth, SINK + RISE).into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Folds the part `part` of a subject flat onto the line across its `anchor-pivot-NAME`, its size
+/// down going to nothing over the whole step the way a thing falls.
+pub struct Fold;
+
+impl Animation for Fold {
+    fn requirements(&self, params: &Params) -> Requirements {
+        let subject = TargetReq::new("subject");
+        Requirements::exactly(vec![match params.get("part") {
+            Some(ParamValue::Text(part)) if !part.is_empty() => subject.part(part.as_str()),
+            _ => subject,
+        }])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![ParamSpec::new(
+            "part",
+            ParamKind::Text,
+            None,
+            "Part that folds about its `anchor-pivot-NAME`.",
+        )]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let part = context.text("part", "");
+        if part.is_empty() {
+            return Err(AnimError("needs the text `part`".to_owned()));
+        }
+        context.animate(
+            TargetPath::Part(0, part.to_owned()),
+            Prop::ScaleY,
+            vec![
+                Key::new(context.start(), 1.0).eased(GRAVITY),
+                Key::new(context.end(), 0.0),
+            ],
+        );
+        Ok(())
+    }
+}
+
+/// Wipes a subject with a cloth. The cloth goes along the subject by the offset `stroke`,
+/// `strokes` times, and the subject gives by `give` units the way of the stroke under each. Between
+/// two strokes the cloth hops back in 0.3 s, rising by `lift` on its way. The subject comes back
+/// from the last stroke in the last 0.2 s of the step, and the cloth stays where that stroke ends.
+/// The strokes stretch with the step.
+pub struct Wipe;
+
+impl Animation for Wipe {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("cloth"), TargetReq::new("subject")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "stroke",
+                ParamKind::Point,
+                None,
+                "Offset the cloth goes by in a stroke.",
+            ),
+            ParamSpec::new(
+                "strokes",
+                ParamKind::Number,
+                Some(STROKES.into()),
+                "Strokes of the cloth, a whole number from one up.",
+            ),
+            ParamSpec::new(
+                "lift",
+                ParamKind::Number,
+                Some(HOP_LIFT.into()),
+                "Units the cloth rises by as it hops back.",
+            ),
+            ParamSpec::new(
+                "give",
+                ParamKind::Number,
+                Some(SOFT_GIVE.into()),
+                "Units the subject gives by under a stroke.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let stroke = required_point(context, "stroke")?;
+        let reach = stroke.x.hypot(stroke.y);
+        if reach <= 0.0 {
+            return Err(AnimError(
+                "needs a `stroke` that leads somewhere".to_owned(),
+            ));
+        }
+        let strokes = context.number("strokes", STROKES);
+        if strokes < 1.0 || strokes.fract() > 0.0 {
+            return Err(AnimError(
+                "needs a whole number of `strokes`, one or more".to_owned(),
+            ));
+        }
+        let hops = HOP * (strokes - 1.0);
+        longer_than(context, hops + RECOVER)?;
+        let lift = context.number("lift", HOP_LIFT);
+        let give = context.number("give", SOFT_GIVE) / reach;
+        let length = (context.length() - hops - RECOVER) / strokes;
+        let (cloth, subject) = (TargetPath::Root(0), TargetPath::Root(1));
+        for index in (0_u32..)
+            .map(f64::from)
+            .take_while(|&index| index < strokes)
+        {
+            let begins = context.start() + index * (length + HOP);
+            let ends = begins + length;
+            let returns = index + 1.0 < strokes;
+            for (prop, along) in [(Prop::TranslateX, stroke.x), (Prop::TranslateY, stroke.y)]
+                .into_iter()
+                .filter(|&(_, along)| along != 0.0)
+            {
+                context.animate(
+                    cloth.clone(),
+                    prop,
+                    vec![Key::new(begins, 0.0).eased(GLIDE), Key::new(ends, along)],
+                );
+                if returns {
+                    context.animate(
+                        cloth.clone(),
+                        prop,
+                        vec![
+                            Key::new(ends, 0.0).eased(SWAY),
+                            Key::new(ends + HOP, -along),
+                        ],
+                    );
+                }
+                context.animate(
+                    subject.clone(),
+                    prop,
+                    vec![
+                        Key::new(begins, 0.0).eased(GLIDE),
+                        Key::new(ends, give * along).eased(SWAY),
+                        Key::new(ends + RECOVER, 0.0),
+                    ],
+                );
+            }
+            if returns {
+                context.animate(
+                    cloth.clone(),
+                    Prop::TranslateY,
+                    vec![
+                        Key::new(ends, 0.0).eased(SWAY),
+                        Key::new(ends + HOP / 2.0, -lift).eased(SWAY),
+                        Key::new(ends + HOP, 0.0),
+                    ],
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Throws a subject away. It draws back by the offset `back`, turning by `cock` degrees, in
+/// 0.12 s, and flies the way a thing falls to the offset `to` from where it stood, which it reaches
+/// turned by `turn` degrees at the end of the step. The flight stretches with the step.
+pub struct Toss;
+
+impl Animation for Toss {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("subject")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "back",
+                ParamKind::Point,
+                None,
+                "Offset the subject draws back by before it is thrown.",
+            ),
+            ParamSpec::new(
+                "cock",
+                ParamKind::Number,
+                Some(0.0.into()),
+                "Degrees the subject turns by as it draws back.",
+            ),
+            ParamSpec::new(
+                "to",
+                ParamKind::Point,
+                None,
+                "Offset from where it stood at which the subject ends.",
+            ),
+            ParamSpec::new(
+                "turn",
+                ParamKind::Number,
+                Some(0.0.into()),
+                "Degrees the subject is turned by where it ends.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        longer_than(context, WINDUP)?;
+        let back = required_point(context, "back")?;
+        let to = required_point(context, "to")?;
+        let cock = context.number("cock", 0.0);
+        let turn = context.number("turn", 0.0);
+        let (start, end) = (context.start(), context.end());
+        for (prop, drawn, landed) in [
+            (Prop::TranslateX, back.x, to.x),
+            (Prop::TranslateY, back.y, to.y),
+            (Prop::Rotate, cock, turn),
+        ] {
+            context.animate(
+                TargetPath::Root(0),
+                prop,
+                vec![
+                    Key::new(start, 0.0).eased(SWAY),
+                    Key::new(start + WINDUP, drawn).eased(GRAVITY),
+                    Key::new(end, landed),
+                ],
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Makes glints twinkle one after another. Each glint, hidden until then, pops `stagger` seconds
+/// after the one before it. Later each dims to `dim` of its size and shines again in 0.3 s, the
+/// last glint by the end of the step. The time between the pop of a glint and its dimming
+/// stretches with the step.
+pub struct Twinkle;
+
+impl Animation for Twinkle {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::at_least(vec![TargetReq::new("glint")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "stagger",
+                ParamKind::Number,
+                Some(STAGGER.into()),
+                "Seconds between the pops of two glints.",
+            ),
+            ParamSpec::new(
+                "dim",
+                ParamKind::Number,
+                Some(DIM.into()),
+                "Size of a glint when it is dimmest.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let stagger = context.number("stagger", STAGGER);
+        if stagger < 0.0 {
+            return Err(AnimError("needs a `stagger` of 0 s or more".to_owned()));
+        }
+        let dim = context.number("dim", DIM);
+        let (start, end) = (context.start(), context.end());
+        let glints: Vec<(TargetPath, f64)> = (0_u32..)
+            .zip(0..context.targets().len())
+            .map(|(turn, index)| (TargetPath::Root(index), start + f64::from(turn) * stagger))
+            .collect();
+        let last = glints.last().map_or(start, |&(_, popping)| popping);
+        long_enough(context, last + POP + BLINK - start)?;
+        let lit = end - BLINK - last;
+        for (glint, popping) in glints {
+            size(context, glint.clone(), popped(popping).into());
+            let dims = popping + lit;
+            size(
+                context,
+                glint,
+                vec![
+                    Key::new(dims, 1.0).eased(SWAY),
+                    Key::new(dims + BLINK / 2.0, dim).eased(SWAY),
+                    Key::new(dims + BLINK, 1.0),
                 ],
             );
         }

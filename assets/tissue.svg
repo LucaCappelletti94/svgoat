@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" data-tags="cleaning" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 22H42V38Q42 42 38 42H6Q2 42 2 38Z"/>
+  <g id="part-flap"><path d="M2 22V6Q2 2 6 2H38Q42 2 42 6V22Z"/><path d="M8 22H36" fill="none" stroke-dasharray="3 4"/></g>
+  <circle id="anchor-origin" cx="22" cy="42" r="1"/>
+  <circle id="anchor-pivot" cx="22" cy="22" r="1"/>
+  <circle id="anchor-pivot-flap" cx="22" cy="22" r="1"/>
+</svg>
