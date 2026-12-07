@@ -7,7 +7,7 @@ use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Pose;
 use svgoat::{
     BuildError, Built, DiagnosticCode, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder,
-    SvgAsset, Theme,
+    SvgAsset, Theme, stdlib::timed::SLICE_CUT,
 };
 
 const SUBJECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
@@ -2471,4 +2471,202 @@ fn cleaning_motions_refuse_a_missing_or_impossible_parameter() {
             "{motion}"
         );
     }
+}
+
+/// Builds a scene of 240 by 240 units and 5 s with a scalpel, a plant, a leaf and a filter,
+/// playing `steps`.
+fn harvested(steps: &[Step<'_>]) -> Result<Built<StandardScene>, BuildError> {
+    photographed(
+        &[
+            ("scalpel", "scalpel", [150.0, 30.0]),
+            ("plant", "nodder", [120.0, 200.0]),
+            ("leaf", "tube", [60.0, 120.0]),
+            ("filter", "tube", [100.0, 200.0]),
+        ],
+        steps,
+    )
+}
+
+fn slicing() -> Params {
+    Params::new()
+        .with("reach", [-120.762_442, 93.499_277])
+        .with("lean", -9.0)
+        .with("press", [-6.867_897, 13.595_293])
+        .with("dig", 3.0)
+        .with("draw", [10.156_715, -6.564_385])
+        .with("lift", [41.538_033, -40.728_881])
+        .with("roll", 2.0)
+}
+
+fn kicking() -> Params {
+    Params::new().with("part", "top").with("kick", -5.0)
+}
+
+fn catching() -> Params {
+    Params::new()
+        .with("by", [21.454_032, 37.761_29])
+        .with("turn", 27.886_267)
+        .with("give", 5.0)
+}
+
+/// The leaf cut off the plant, falling into the filter while the top of the plant springs back.
+fn leaf_cut() -> Built<StandardScene> {
+    let cut = 1.1 + SLICE_CUT;
+    harvested(&[
+        ("slice", &["scalpel"], (1.1, 3.09), slicing()),
+        ("recoil", &["plant"], (cut, cut + 1.0), kicking()),
+        ("catch", &["leaf", "filter"], (cut, cut + 0.7), catching()),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn slice_reaches_presses_draws_through_lifts_off_and_takes_the_blade_back() {
+    let built = leaf_cut();
+    near(SLICE_CUT, 1.14);
+    poses(
+        &built,
+        "scalpel",
+        &[
+            (0.0, [0.0, 0.0, 0.0, 1.0]),
+            (1.1, [0.0, 0.0, 0.0, 1.0]),
+            (1.75, [-120.762_442, 93.499_277, -9.0, 1.0]),
+            (1.95, [-127.630_339, 107.094_57, -6.0, 1.0]),
+            (2.24, [-117.473_624, 100.530_185, -6.0, 1.0]),
+            (2.4, [-75.935_591, 59.801_304, -4.0, 1.0]),
+            (3.09, [0.0, 0.0, 0.0, 1.0]),
+            (5.0, [0.0, 0.0, 0.0, 1.0]),
+        ],
+    );
+}
+
+#[test]
+fn recoil_kicks_a_part_or_the_whole_instance_and_swings_it_back_four_times_smaller() {
+    let built = leaf_cut();
+    values(
+        &built,
+        "plant--part-top",
+        turn,
+        &[
+            (2.24, 0.0),
+            (2.36, -5.0),
+            (2.58, 3.2),
+            (2.8, -1.8),
+            (3.02, 0.8),
+            (3.24, 0.0),
+        ],
+    );
+    assert!(!built.output.timeline().tracks["plant"].is_animated());
+    let whole = harvested(&[(
+        "recoil",
+        &["plant"],
+        (1.0, 1.52),
+        Params::new().with("kick", 10.0),
+    )])
+    .unwrap();
+    values(
+        &whole,
+        "plant",
+        turn,
+        &[
+            (1.12, 10.0),
+            (1.22, -6.4),
+            (1.32, 3.6),
+            (1.42, -1.6),
+            (1.52, 0.0),
+        ],
+    );
+}
+
+#[test]
+fn catch_lands_the_load_turned_rocks_it_and_gives_the_catcher_under_it() {
+    let built = leaf_cut();
+    let (by, turned) = ([21.454_032, 37.761_29], 27.886_267);
+    poses(
+        &built,
+        "leaf",
+        &[
+            (2.24, [0.0, 0.0, 0.0, 1.0]),
+            (2.54, [by[0], by[1], turned, 1.0]),
+            (2.64, [by[0], by[1], turned + 5.0, 1.0]),
+            (2.94, [by[0], by[1], turned, 1.0]),
+            (5.0, [by[0], by[1], turned, 1.0]),
+        ],
+    );
+    poses(
+        &built,
+        "filter",
+        &[
+            (2.54, [0.0, 0.0, 0.0, 1.0]),
+            (2.64, [0.0, 5.0, 0.0, 1.0]),
+            (2.94, [0.0, 0.0, 0.0, 1.0]),
+        ],
+    );
+    let gentle = harvested(&[(
+        "catch",
+        &["leaf", "filter"],
+        (1.0, 2.0),
+        Params::new().with("by", [0.0, 40.0]),
+    )])
+    .unwrap();
+    poses(
+        &gentle,
+        "leaf",
+        &[(1.6, [0.0, 40.0, 0.0, 1.0]), (1.7, [0.0, 40.0, 5.0, 1.0])],
+    );
+    poses(&gentle, "filter", &[(1.7, [0.0, 3.0, 0.0, 1.0])]);
+}
+
+#[test]
+fn cutting_motions_refuse_a_step_shorter_than_their_beats() {
+    for (motion, targets, beats, params) in [
+        ("slice", &["scalpel"][..], 1.3, slicing()),
+        ("recoil", &["plant"][..], 0.12, kicking()),
+        ("catch", &["leaf", "filter"][..], 0.4, catching()),
+    ] {
+        let staged =
+            |length: f64| harvested(&[(motion, targets, (1.0, 1.0 + length), params.clone())]);
+        assert!(
+            staged(beats + 0.01).is_ok(),
+            "{motion} on {beats} s and more"
+        );
+        assert!(
+            matches!(staged(beats), Err(BuildError::Animation { .. })),
+            "{motion} on {beats} s"
+        );
+    }
+}
+
+#[test]
+fn cutting_motions_refuse_a_missing_parameter_or_part() {
+    let slice_without = |name: &str| {
+        ["reach", "press", "draw", "lift"]
+            .into_iter()
+            .filter(|kept| *kept != name)
+            .fold(Params::new(), |params, kept| params.with(kept, [1.0, 1.0]))
+    };
+    for (motion, targets, params) in [
+        ("slice", &["scalpel"][..], slice_without("reach")),
+        ("slice", &["scalpel"][..], slice_without("press")),
+        ("slice", &["scalpel"][..], slice_without("draw")),
+        ("slice", &["scalpel"][..], slice_without("lift")),
+        ("recoil", &["plant"][..], Params::new().with("part", "top")),
+        (
+            "catch",
+            &["leaf", "filter"][..],
+            Params::new().with("turn", 20.0),
+        ),
+    ] {
+        assert!(
+            matches!(
+                harvested(&[(motion, targets, (1.0, 3.0), params)]),
+                Err(BuildError::Animation { .. })
+            ),
+            "{motion}"
+        );
+    }
+    assert!(matches!(
+        harvested(&[("recoil", &["leaf"], (1.0, 3.0), kicking())]),
+        Err(BuildError::MissingPart { kind: "part", .. })
+    ));
 }

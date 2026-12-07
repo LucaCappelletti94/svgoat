@@ -67,6 +67,7 @@ const CONTRACTS: &[Contract] = &[
     ("photo-card", &[], &[], &["pivot", "inside"]),
     ("drop", &[], &[], &["pivot"]),
     ("tissue", &["flap"], &[], &["pivot", "pivot-flap"]),
+    ("scalpel", &[], &[], &["pivot"]),
     (
         "phone",
         &["screen"],

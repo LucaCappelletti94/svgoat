@@ -1,7 +1,7 @@
 //! Motions whose beats lie a fixed number of seconds from the two ends of their step, one stretch
 //! between them taking whatever the step leaves. A step shorter than the beats fails the build.
 
-use super::motions::part_or_root;
+use super::motions::{part_or_root, subject_with_part};
 use crate::animation::{
     AnimError, Animation, AnimationContext, ParamKind, ParamSpec, Requirements, TargetPath,
     TargetReq,
@@ -14,7 +14,8 @@ use crate::time::Easing;
 use crate::timeline::{Key, Prop};
 
 /// Registers `pop`, `drop-in`, `seat`, `read-code`, `cap-on`, `cap-off`, `frame`, `focus`,
-/// `shutter`, `print`, `nod`, `wet`, `fold`, `wipe`, `toss` and `twinkle`.
+/// `shutter`, `print`, `nod`, `wet`, `fold`, `wipe`, `toss`, `twinkle`, `slice`, `recoil` and
+/// `catch`.
 pub fn register(registry: &mut Registry) {
     registry
         .register_animation("pop", Pop)
@@ -32,7 +33,10 @@ pub fn register(registry: &mut Registry) {
         .register_animation("fold", Fold)
         .register_animation("wipe", Wipe)
         .register_animation("toss", Toss)
-        .register_animation("twinkle", Twinkle);
+        .register_animation("twinkle", Twinkle)
+        .register_animation("slice", Slice)
+        .register_animation("recoil", Recoil)
+        .register_animation("catch", Catch);
 }
 
 const GLIDE: Easing = Easing::CubicBezier(0.65, 0.0, 0.35, 1.0);
@@ -80,7 +84,16 @@ const RECOVER: f64 = 0.2;
 const WINDUP: f64 = 0.12;
 const STAGGER: f64 = 0.14;
 const BLINK: f64 = 0.3;
+const APPROACH: f64 = 0.65;
+const BITE: f64 = 0.2;
+const DRAW_THROUGH: f64 = 0.29;
+const WITHDRAW: f64 = 0.16;
+const KICK: f64 = 0.12;
+const CUSHION: f64 = 0.1;
 const SAME_INSTANT: f64 = 1e-9;
+
+/// Seconds from the start of a `slice` step to the end of its cut.
+pub const SLICE_CUT: f64 = APPROACH + BITE + DRAW_THROUGH;
 
 const GIVE_DEPTH: f64 = 3.0;
 const TIPPED: Point = Point::new(-6.0, -5.0);
@@ -104,6 +117,8 @@ const SOFT_GIVE: f64 = 2.0;
 const STROKES: f64 = 2.0;
 const HOP_LIFT: f64 = 30.0;
 const DIM: f64 = 0.5;
+const SWINGS: [f64; 4] = [-0.64, 0.36, -0.16, 0.0];
+const ROCK: f64 = 5.0;
 
 /// Size keys of a thing that is nothing until `start`, swells past its size and settles at it.
 fn popped(start: f64) -> [Key; 3] {
@@ -1265,6 +1280,222 @@ impl Animation for Twinkle {
                 ],
             );
         }
+        Ok(())
+    }
+}
+
+/// Cuts with a blade, the one target. The blade goes from where it waits by the offset `reach`,
+/// turning by `lean` degrees, in 0.65 s. It presses in by the offset `press`, turning by `dig`
+/// degrees, in 0.2 s, and draws through by the offset `draw` in 0.29 s, which ends the cut
+/// [`SLICE_CUT`] seconds into the step. It lifts off by the offset `lift`, turning by `roll`
+/// degrees, in 0.16 s, and goes back to where it waited by the end of the step. The way back
+/// stretches with the step.
+pub struct Slice;
+
+impl Animation for Slice {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("blade")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "reach",
+                ParamKind::Point,
+                None,
+                "Offset the blade goes by to what it cuts.",
+            ),
+            ParamSpec::new(
+                "lean",
+                ParamKind::Number,
+                Some(0.0.into()),
+                "Degrees the blade turns by on its way.",
+            ),
+            ParamSpec::new(
+                "press",
+                ParamKind::Point,
+                None,
+                "Offset the blade presses in by.",
+            ),
+            ParamSpec::new(
+                "dig",
+                ParamKind::Number,
+                Some(0.0.into()),
+                "Degrees the blade turns by as it presses in.",
+            ),
+            ParamSpec::new(
+                "draw",
+                ParamKind::Point,
+                None,
+                "Offset the blade draws through by.",
+            ),
+            ParamSpec::new(
+                "lift",
+                ParamKind::Point,
+                None,
+                "Offset the blade lifts off by.",
+            ),
+            ParamSpec::new(
+                "roll",
+                ParamKind::Number,
+                Some(0.0.into()),
+                "Degrees the blade turns by as it lifts off.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        longer_than(context, SLICE_CUT + WITHDRAW)?;
+        let reach = required_point(context, "reach")?;
+        let press = required_point(context, "press")?;
+        let draw = required_point(context, "draw")?;
+        let lift = required_point(context, "lift")?;
+        let lean = context.number("lean", 0.0);
+        let dig = context.number("dig", 0.0);
+        let roll = context.number("roll", 0.0);
+        let (start, end) = (context.start(), context.end());
+        let (met, pressed, cut) = (start + APPROACH, start + APPROACH + BITE, start + SLICE_CUT);
+        for (prop, [reached, pressing, drawn, lifted]) in [
+            (Prop::TranslateX, [reach.x, press.x, draw.x, lift.x]),
+            (Prop::TranslateY, [reach.y, press.y, draw.y, lift.y]),
+            (Prop::Rotate, [lean, dig, 0.0, roll]),
+        ] {
+            context.animate(
+                TargetPath::Root(0),
+                prop,
+                vec![
+                    Key::new(start, 0.0).eased(ARRIVE),
+                    Key::new(met, reached).eased(SWAY),
+                    Key::new(pressed, reached + pressing).eased(GRAVITY),
+                    Key::new(cut, reached + pressing + drawn).eased(ARRIVE),
+                    Key::new(cut + WITHDRAW, reached + pressing + drawn + lifted).eased(GLIDE),
+                    Key::new(end, 0.0),
+                ],
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Lets a subject spring back from what held it. The part `part` of the subject, or the whole of
+/// it when the name is empty, turns by `kick` degrees in 0.12 s and swings back four times, to
+/// 0.64 of the kick the other way, to 0.36 of it, to 0.16 of it the other way and to rest at the
+/// end of the step. The swings share what the step leaves after the kick.
+pub struct Recoil;
+
+impl Animation for Recoil {
+    fn requirements(&self, params: &Params) -> Requirements {
+        subject_with_part(params)
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "kick",
+                ParamKind::Number,
+                None,
+                "Degrees the subject turns by as it is let go.",
+            ),
+            ParamSpec::new(
+                "part",
+                ParamKind::Text,
+                Some("".into()),
+                "Part that springs back about its `anchor-pivot-NAME`, the whole instance when empty.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        longer_than(context, KICK)?;
+        let kick = required_number(context, "kick")?;
+        let kicked = context.start() + KICK;
+        let swing = (context.end() - kicked) / 4.0;
+        let keys = [
+            Key::new(context.start(), 0.0).eased(ARRIVE),
+            Key::new(kicked, kick).eased(SWAY),
+        ]
+        .into_iter()
+        .chain((1_u32..).zip(SWINGS).map(|(count, share)| {
+            Key::new(kicked + f64::from(count) * swing, share * kick).eased(SWAY)
+        }))
+        .collect();
+        context.animate(part_or_root(context), Prop::Rotate, keys);
+        Ok(())
+    }
+}
+
+/// Catches a falling load. The load falls the way a thing falls by the offset `by`, turning by
+/// `turn` degrees, and lands 0.4 s before the end of the step. It rocks `rock` degrees past `turn`
+/// in 0.1 s and back in 0.3 s, while the catcher gives by `give` and comes back. The load stays
+/// where it landed, turned by `turn`. The fall stretches with the step.
+pub struct Catch;
+
+impl Animation for Catch {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("load"), TargetReq::new("catcher")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new("by", ParamKind::Point, None, "Offset the load falls by."),
+            ParamSpec::new(
+                "turn",
+                ParamKind::Number,
+                Some(0.0.into()),
+                "Degrees the load turns by as it falls.",
+            ),
+            ParamSpec::new(
+                "rock",
+                ParamKind::Number,
+                Some(ROCK.into()),
+                "Degrees the load rocks by past its turn as it lands.",
+            ),
+            ParamSpec::new(
+                "give",
+                ParamKind::Number,
+                Some(GIVE_DEPTH.into()),
+                "Units the catcher gives by under the load.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        longer_than(context, CUSHION + SETTLE)?;
+        let by = required_point(context, "by")?;
+        let turn = context.number("turn", 0.0);
+        let rock = context.number("rock", ROCK);
+        let give = context.number("give", GIVE_DEPTH);
+        let (start, end) = (context.start(), context.end());
+        let (landed, sunk) = (end - CUSHION - SETTLE, end - SETTLE);
+        for (prop, fallen) in [(Prop::TranslateX, by.x), (Prop::TranslateY, by.y)] {
+            context.animate(
+                TargetPath::Root(0),
+                prop,
+                vec![
+                    Key::new(start, 0.0).eased(GRAVITY),
+                    Key::new(landed, fallen),
+                ],
+            );
+        }
+        context.animate(
+            TargetPath::Root(0),
+            Prop::Rotate,
+            vec![
+                Key::new(start, 0.0).eased(GRAVITY),
+                Key::new(landed, turn).eased(ARRIVE),
+                Key::new(sunk, turn + rock).eased(SWAY),
+                Key::new(end, turn),
+            ],
+        );
+        context.animate(
+            TargetPath::Root(1),
+            Prop::TranslateY,
+            vec![
+                Key::new(landed, 0.0).eased(ARRIVE),
+                Key::new(sunk, give).eased(SWAY),
+                Key::new(end, 0.0),
+            ],
+        );
         Ok(())
     }
 }

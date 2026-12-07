@@ -176,6 +176,7 @@ fn arranged(
             WHOLE,
         ),
         "wet" | "fold" | "wipe" | "toss" | "twinkle" => cleaning(name, builder, registry)?,
+        "slice" | "recoil" | "catch" => cutting(name, builder, registry)?,
         _ => photographic(name, builder, registry)?,
     };
     Some(
@@ -247,6 +248,47 @@ fn cleaning<'a>(
                 .instance_spec(InstanceSpec::new("glint-2", "glint", [265.0, 190.0]).scale(1.5)),
             &["glint-0", "glint-1", "glint-2"],
             Params::new(),
+            WHOLE,
+        ),
+        _ => return None,
+    })
+}
+
+/// Arrangement of a motion that cuts with a blade, springs a part back or catches a falling
+/// load, `None` for every other animation.
+fn cutting<'a>(
+    name: &str,
+    builder: SceneBuilder<'a>,
+    registry: &Registry,
+) -> Option<Arrangement<'a>> {
+    Some(match name {
+        "slice" => (
+            builder
+                .instance_spec(InstanceSpec::new("tissue", "tissue", [150.0, 260.0]).scale(2.0))
+                .instance_spec(InstanceSpec::new("scalpel", "scalpel", [260.0, 60.0]).scale(1.5)),
+            &["scalpel"],
+            Params::new()
+                .with("reach", [-70.0, 130.0])
+                .with("lean", -12.0)
+                .with("press", [-4.0, 8.0])
+                .with("dig", 6.0)
+                .with("draw", [-80.0, 4.0])
+                .with("lift", [30.0, -50.0])
+                .with("roll", -4.0),
+            WHOLE,
+        ),
+        "recoil" => (
+            builder.instance_spec(InstanceSpec::new("subject", "dial", [200.0, 150.0]).scale(3.0)),
+            &["subject"],
+            Params::new().with("part", "needle").with("kick", 40.0),
+            WHOLE,
+        ),
+        "catch" => (
+            builder
+                .instance_spec(filled(registry, "beaker", "beaker", [200.0, 280.0]).scale(2.0))
+                .instance_spec(filled(registry, "vial", "vial", [-6.0, -80.0]).inside("beaker")),
+            &["vial", "beaker"],
+            Params::new().with("by", [6.0, 60.0]).with("turn", 14.0),
             WHOLE,
         ),
         _ => return None,

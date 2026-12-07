@@ -617,7 +617,7 @@ fn an_inner_step_plays_the_act_its_tool_drawing_names() {
     unregistered.register_asset("box", SvgAsset::parse(BOX).unwrap());
     unregistered.register_asset(
         "capper",
-        SvgAsset::parse(&CAPPER.replace("cap-on", "slice")).unwrap(),
+        SvgAsset::parse(&CAPPER.replace("cap-on", "carve")).unwrap(),
     );
     unregistered.register_composite(
         "apply",
@@ -636,7 +636,7 @@ fn an_inner_step_plays_the_act_its_tool_drawing_names() {
         .unwrap_err(),
         BuildError::UnknownAnimation {
             scene: "dock".to_owned(),
-            name: "slice".to_owned(),
+            name: "carve".to_owned(),
         }
     );
 }
