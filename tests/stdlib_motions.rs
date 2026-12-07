@@ -826,6 +826,36 @@ fn scan_sweeps_each_standard_code_label_across_its_width() {
     }
 }
 
+#[test]
+fn scan_on_a_container_label_anchor_leaves_a_stateless_container_as_it_was() {
+    let (_, theme) = setup();
+    let registry = Registry::standard();
+    let built = SceneBuilder::new(
+        "scan",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("subject", "tube", [120.0, 130.0])
+            .slot("liquid", "paper")
+            .slot("powder", "paper")
+            .slot("solid", "paper"),
+    )
+    .step("scan", &["subject"], 0.5, 3.5, Params::new())
+    .build()
+    .unwrap();
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    assert_eq!(built.output.entry_state(), built.output.exit_state());
+    let beam = built.output.timeline().root.find("subject--ov0").unwrap();
+    let line = beam.elements().next().unwrap();
+    let coordinate = |attribute: &str| line.get(attribute).unwrap().parse::<f64>().unwrap();
+    near(coordinate("x1"), 7.5);
+    near(coordinate("x2"), 22.5);
+    near(coordinate("y1"), 43.5);
+}
+
 const PACKET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
 <rect x="0" y="20" width="40" height="20" fill="role:paper" stroke="role:ink"/>
 <g id="part-flap"><path d="M0 20L20 0L40 20Z" fill="role:paper" stroke="role:ink"/></g>
