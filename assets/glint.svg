@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" data-tags="photograph" fill="role:ink" stroke="none">
+  <path d="M8 1L9.75 6.25L15 8L9.75 9.75L8 15L6.25 9.75L1 8L6.25 6.25Z"/>
+  <circle id="anchor-origin" cx="8" cy="8" r="1"/>
+  <circle id="anchor-pivot" cx="8" cy="8" r="1"/>
+</svg>

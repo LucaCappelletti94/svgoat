@@ -57,10 +57,54 @@ const DEMO_ASSETS: &[(&str, &str)] = &[
 const DEMO_HOSTS: &[(&str, &str, &str)] =
     &[("cap-off", "tube", "mouth"), ("cap-on", "tube", "mouth")];
 
+/// Brackets of the arranged demonstrations, each a `scan-bracket` at its corner of a viewfinder.
+const CORNERS: [(&str, [f64; 2]); 4] = [
+    ("north-west", [148.0, 98.0]),
+    ("north-east", [252.0, 98.0]),
+    ("south-east", [252.0, 202.0]),
+    ("south-west", [148.0, 202.0]),
+];
+const BRACKETS: [&str; 4] = ["north-west", "north-east", "south-east", "south-west"];
+
+/// Span of the demonstrated step in most arranged demonstrations.
+const WHOLE: (f64, f64) = (0.3, 2.7);
+
+/// Scene of an arranged demonstration, the targets and parameters of its demonstrated step, and
+/// the span of the step.
+type Arrangement<'a> = (
+    SceneBuilder<'a>,
+    &'static [&'static str],
+    Params,
+    (f64, f64),
+);
+
 /// Scale fitting `asset` in a demonstration slot.
 fn demo_scale(asset: &dyn svgoat::Asset) -> f64 {
     let bounds = asset.info().view_box;
     (110.0 / bounds.width).min(160.0 / bounds.height).min(2.0)
+}
+
+/// `asset` at `at` as `id`, every colour slot filled.
+fn filled(registry: &Registry, id: &str, asset: &str, at: [f64; 2]) -> InstanceSpec {
+    registry
+        .asset(asset)
+        .into_iter()
+        .flat_map(|asset| &asset.info().slots)
+        .fold(InstanceSpec::new(id, asset, at), |instance, slot| {
+            instance.slot(slot, "fluid")
+        })
+}
+
+/// Adds the brackets of [`CORNERS`], which enter and leave the frame when `roaming`.
+fn bracketed(builder: SceneBuilder<'_>, roaming: bool) -> SceneBuilder<'_> {
+    CORNERS.iter().fold(builder, |builder, (id, at)| {
+        let bracket = InstanceSpec::new(*id, "scan-bracket", *at).scale(2.0);
+        builder.instance_spec(if roaming {
+            bracket.enters().exits()
+        } else {
+            bracket
+        })
+    })
 }
 
 /// Demonstration of an animation whose targets stand in a relation the generic layout cannot
@@ -77,22 +121,14 @@ fn arranged(
         registry,
         theme,
     );
-    let filled = |id: &str, asset: &str, at: [f64; 2]| {
-        registry
-            .asset(asset)
-            .into_iter()
-            .flat_map(|asset| &asset.info().slots)
-            .fold(InstanceSpec::new(id, asset, at), |instance, slot| {
-                instance.slot(slot, "fluid")
-            })
-    };
-    let (builder, targets, params): (_, &[&str], _) = match name {
+    let (builder, targets, params, span): Arrangement<'_> = match name {
         "drop-in" => (
             builder
-                .instance_spec(filled("beaker", "beaker", [200.0, 280.0]).scale(2.0))
-                .instance_spec(filled("vial", "vial", [0.0, -80.0]).inside("beaker")),
+                .instance_spec(filled(registry, "beaker", "beaker", [200.0, 280.0]).scale(2.0))
+                .instance_spec(filled(registry, "vial", "vial", [0.0, -80.0]).inside("beaker")),
             &["vial", "beaker"],
             Params::new().with("fall", 80.0),
+            WHOLE,
         ),
         "seat" => {
             let (at, scale) = ([200.0, 285.0], 1.5);
@@ -100,7 +136,7 @@ fn arranged(
             let mouth = tube.anchors.get("mouth")?;
             (
                 builder
-                    .instance_spec(filled("tube", "tube", at).scale(scale))
+                    .instance_spec(filled(registry, "tube", "tube", at).scale(scale))
                     .instance_spec(
                         InstanceSpec::new(
                             "cap",
@@ -117,45 +153,109 @@ fn arranged(
                     .with("from", [110.0, -100.0])
                     .with("hover", [8.0, -30.0])
                     .with("turn", -14.0),
+                WHOLE,
             )
         }
-        "read-code" => {
-            let corners = [
-                ("north-west", [148.0, 98.0]),
-                ("north-east", [252.0, 98.0]),
-                ("south-east", [252.0, 202.0]),
-                ("south-west", [148.0, 202.0]),
-            ];
-            let builder = corners.iter().fold(
+        "read-code" => (
+            bracketed(
                 builder
                     .instance_spec(InstanceSpec::new("code", "qr-label", [200.0, 150.0]).scale(5.0))
                     .instance_spec(
                         InstanceSpec::new("line", "scan-line", [200.0, 112.0]).scale(2.5),
                     ),
-                |builder, (id, at)| {
-                    builder.instance_spec(InstanceSpec::new(*id, "scan-bracket", *at).scale(2.0))
-                },
-            );
-            (
-                builder,
-                &[
-                    "line",
-                    "north-west",
-                    "north-east",
-                    "south-east",
-                    "south-west",
-                ],
-                Params::new().with("travel", 76.0),
-            )
-        }
-        _ => return None,
+                false,
+            ),
+            &[
+                "line",
+                "north-west",
+                "north-east",
+                "south-east",
+                "south-west",
+            ],
+            Params::new().with("travel", 76.0),
+            WHOLE,
+        ),
+        _ => photographic(name, builder, registry)?,
     };
     Some(
         builder
-            .step(name, targets, 0.3, 2.7, params)
+            .step(name, targets, span.0, span.1, params)
             .build()
             .map_err(Error::from),
     )
+}
+
+/// Arrangement of a motion that photographs a subject or poses a part, `None` for every other
+/// animation.
+fn photographic<'a>(
+    name: &str,
+    builder: SceneBuilder<'a>,
+    registry: &Registry,
+) -> Option<Arrangement<'a>> {
+    let framed = |builder: SceneBuilder<'a>, roaming: bool| {
+        bracketed(
+            builder.instance_spec(filled(registry, "tube", "tube", [200.0, 200.0])),
+            roaming,
+        )
+    };
+    let dial = |builder: SceneBuilder<'a>, id: &str, across: f64| {
+        builder.instance_spec(InstanceSpec::new(id, "dial", [across, 150.0]).scale(3.0))
+    };
+    Some(match name {
+        "frame" => (
+            framed(builder, true),
+            &BRACKETS,
+            Params::new().with("margin", 20.0),
+            WHOLE,
+        ),
+        "focus" => (framed(builder, false), &BRACKETS, Params::new(), WHOLE),
+        "shutter" => (
+            framed(builder, false)
+                .instance_spec(InstanceSpec::new("glint", "glint", [234.0, 116.0]).scale(2.0))
+                .step("focus", &BRACKETS, 0.1, 2.9, Params::new()),
+            &[
+                "glint",
+                "north-west",
+                "north-east",
+                "south-east",
+                "south-west",
+            ],
+            Params::new(),
+            (0.8, 1.9),
+        ),
+        "print" => (
+            builder
+                .instance_spec(InstanceSpec::new("card", "photo-card", [250.0, 200.0]).scale(2.0)),
+            &["card"],
+            Params::new().with("from", [-110.0, -120.0]),
+            WHOLE,
+        ),
+        "copy-pose" => (
+            dial(dial(builder, "subject", 130.0), "copy", 270.0).step(
+                "sway",
+                &["subject"],
+                0.0,
+                0.6,
+                Params::new().with("part", "needle").with("lean", 70.0),
+            ),
+            &["copy", "subject"],
+            Params::new(),
+            WHOLE,
+        ),
+        "sway" => (
+            dial(builder, "subject", 200.0),
+            &["subject"],
+            Params::new().with("part", "needle").with("lean", 50.0),
+            WHOLE,
+        ),
+        "nod" => (
+            dial(builder, "subject", 200.0),
+            &["subject"],
+            Params::new().with("part", "needle").with("dip", -50.0),
+            WHOLE,
+        ),
+        _ => return None,
+    })
 }
 
 fn demo(

@@ -1,6 +1,7 @@
 //! Motions whose beats lie a fixed number of seconds from the two ends of their step, one stretch
 //! between them taking whatever the step leaves. A step shorter than the beats fails the build.
 
+use super::motions::part_or_root;
 use crate::animation::{
     AnimError, Animation, AnimationContext, ParamKind, ParamSpec, Requirements, TargetPath,
     TargetReq,
@@ -12,7 +13,8 @@ use crate::registry::Registry;
 use crate::time::Easing;
 use crate::timeline::{Key, Prop};
 
-/// Registers `pop`, `drop-in`, `seat`, `read-code`, `cap-on` and `cap-off`.
+/// Registers `pop`, `drop-in`, `seat`, `read-code`, `cap-on`, `cap-off`, `frame`, `focus`,
+/// `shutter`, `print` and `nod`.
 pub fn register(registry: &mut Registry) {
     registry
         .register_animation("pop", Pop)
@@ -20,12 +22,17 @@ pub fn register(registry: &mut Registry) {
         .register_animation("seat", Seat)
         .register_animation("read-code", ReadCode)
         .register_animation("cap-on", Cap { closing: true })
-        .register_animation("cap-off", Cap { closing: false });
+        .register_animation("cap-off", Cap { closing: false })
+        .register_animation("frame", Frame)
+        .register_animation("focus", Focus)
+        .register_animation("shutter", Shutter)
+        .register_animation("print", Print)
+        .register_animation("nod", Nod);
 }
 
 const GLIDE: Easing = Easing::CubicBezier(0.65, 0.0, 0.35, 1.0);
 const ARRIVE: Easing = Easing::CubicBezier(0.22, 1.0, 0.36, 1.0);
-const SWAY: Easing = Easing::CubicBezier(0.37, 0.0, 0.63, 1.0);
+pub(super) const SWAY: Easing = Easing::CubicBezier(0.37, 0.0, 0.63, 1.0);
 const GRAVITY: Easing = Easing::CubicBezier(0.333, 0.0, 0.667, 0.333);
 const TURNING: Easing = Easing::CubicBezier(0.45, 0.0, 0.25, 1.0);
 
@@ -44,6 +51,18 @@ const SWEEP_OUT: f64 = 0.35;
 const LINE_OUT: f64 = 0.15;
 const BRACKETS_OUT: f64 = 0.25;
 const MEET: f64 = 0.25;
+const ARRIVAL: f64 = 0.6;
+const LEAVING: f64 = 0.6;
+const WIDEN: f64 = 0.2;
+const SHUT: f64 = 0.12;
+const SETTLE: f64 = 0.3;
+const GLINT_OUT: f64 = 0.18;
+const REST: f64 = 0.4;
+const DIP_AT: f64 = 0.1;
+const SWING_AT: f64 = 0.22;
+const STRIKE: f64 = 0.12;
+const OPENING: f64 = 0.26;
+const GAPE: f64 = 0.12;
 const SAME_INSTANT: f64 = 1e-9;
 
 const GIVE_DEPTH: f64 = 3.0;
@@ -55,6 +74,14 @@ const THREAD: f64 = 0.15;
 const TURNS: f64 = 1.0;
 const RIB_STEP: f64 = 6.0;
 const ON_SEAT: f64 = 1e-6;
+const MARGIN: f64 = 10.0;
+const CLEARANCE: f64 = 1.0;
+const PINCH: f64 = 2.0;
+const CARD_TURN: f64 = -14.0;
+const CARD_TILT: f64 = -6.0;
+const CARD_SWING: f64 = 2.0;
+const CARD_DIP: f64 = 3.0;
+const BULGE: f64 = 1.15;
 
 /// Size keys of a thing that is nothing until `start`, swells past its size and settles at it.
 fn popped(start: f64) -> [Key; 3] {
@@ -102,7 +129,10 @@ fn long_enough(context: &AnimationContext<'_>, beats: f64) -> Result<(), AnimErr
 }
 
 /// The number parameter `name`, which a step must give.
-fn required_number(context: &mut AnimationContext<'_>, name: &str) -> Result<f64, AnimError> {
+pub(super) fn required_number(
+    context: &mut AnimationContext<'_>,
+    name: &str,
+) -> Result<f64, AnimError> {
     match context.param(name) {
         Some(ParamValue::Number(_) | ParamValue::Bind(_)) => Ok(context.number(name, 0.0)),
         _ => Err(AnimError(format!("needs the number `{name}`"))),
@@ -151,6 +181,97 @@ fn give_param() -> ParamSpec {
         Some(GIVE_DEPTH.into()),
         "Units the container gives by when the load lands.",
     )
+}
+
+/// A bracket drawn as a north-west corner, at its corner of the box around the places of the
+/// brackets of its step.
+struct Bracket {
+    path: TargetPath,
+    place: Point,
+    east: bool,
+    south: bool,
+}
+
+impl Bracket {
+    /// `reach` away from the box along both axes, on the side the bracket stands at.
+    fn outward(&self, reach: f64) -> Point {
+        Point::new(
+            if self.east { reach } else { -reach },
+            if self.south { reach } else { -reach },
+        )
+    }
+
+    /// Turns the north-west corner to the corner the bracket stands at, from `time` on.
+    fn turn(&self, context: &mut AnimationContext<'_>, time: f64) {
+        let quarters = match (self.east, self.south) {
+            (false, false) => return,
+            (true, false) => 1.0,
+            (true, true) => 2.0,
+            (false, true) => 3.0,
+        };
+        context.animate(
+            self.path.clone(),
+            Prop::Rotate,
+            vec![Key::new(time, 90.0 * quarters)],
+        );
+    }
+}
+
+/// The targets from `first` on as brackets, each at its place at `time` from earlier steps.
+fn brackets(context: &AnimationContext<'_>, first: usize, time: f64) -> Vec<Bracket> {
+    let places: Vec<Point> = (first..)
+        .zip(context.targets().iter().skip(first))
+        .map(|(index, bracket)| {
+            let pose = context.pose_before(&TargetPath::Root(index), time);
+            Point::new(
+                bracket.placement.at.x + pose.translate_x,
+                bracket.placement.at.y + pose.translate_y,
+            )
+        })
+        .collect();
+    let (low, high) = places.iter().fold(
+        (
+            Point::new(f64::INFINITY, f64::INFINITY),
+            Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+        ),
+        |(low, high), place| {
+            (
+                Point::new(low.x.min(place.x), low.y.min(place.y)),
+                Point::new(high.x.max(place.x), high.y.max(place.y)),
+            )
+        },
+    );
+    let middle = Point::new(f64::midpoint(low.x, high.x), f64::midpoint(low.y, high.y));
+    (first..)
+        .zip(places)
+        .map(|(index, place)| Bracket {
+            path: TargetPath::Root(index),
+            place,
+            east: place.x > middle.x,
+            south: place.y > middle.y,
+        })
+        .collect()
+}
+
+/// Pops `brackets` at the start of the step while each closes on its place from `open` units
+/// outside it over `closing` seconds, turned to its corner, and shrinks them away at its end.
+fn close_in(context: &mut AnimationContext<'_>, brackets: Vec<Bracket>, open: f64, closing: f64) {
+    let (start, end) = (context.start(), context.end());
+    for bracket in brackets {
+        bracket.turn(context, start);
+        let away = bracket.outward(open);
+        for (prop, away) in [(Prop::TranslateX, away.x), (Prop::TranslateY, away.y)] {
+            context.animate(
+                bracket.path.clone(),
+                prop,
+                vec![
+                    Key::new(start, away).eased(ARRIVE),
+                    Key::new(start + closing, 0.0),
+                ],
+            );
+        }
+        size(context, bracket.path, shown(start, end - BRACKETS_OUT, end));
+    }
 }
 
 /// Makes every target appear from nothing, swelling past its size before it settles. Each target
@@ -378,56 +499,333 @@ impl Animation for ReadCode {
                 Key::new(crossed, travel),
             ],
         );
-        let places: Vec<Point> = (1..)
-            .zip(&context.targets()[1..])
-            .map(|(index, bracket)| {
-                let pose = context.pose_before(&TargetPath::Root(index), start);
-                Point::new(
-                    bracket.placement.at.x + pose.translate_x,
-                    bracket.placement.at.y + pose.translate_y,
-                )
-            })
-            .collect();
-        let (low, high) = places.iter().fold(
-            (
-                Point::new(f64::INFINITY, f64::INFINITY),
-                Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-            ),
-            |(low, high), place| {
-                (
-                    Point::new(low.x.min(place.x), low.y.min(place.y)),
-                    Point::new(high.x.max(place.x), high.y.max(place.y)),
-                )
-            },
-        );
-        let middle = Point::new(f64::midpoint(low.x, high.x), f64::midpoint(low.y, high.y));
-        for (index, place) in (1..).zip(places) {
-            let bracket = TargetPath::Root(index);
-            let (east, south) = (place.x > middle.x, place.y > middle.y);
-            let quarters = match (east, south) {
-                (false, false) => 0.0,
-                (true, false) => 1.0,
-                (true, true) => 2.0,
-                (false, true) => 3.0,
-            };
-            if quarters > 0.0 {
+        let brackets = brackets(context, 1, start);
+        close_in(context, brackets, open, POP);
+        Ok(())
+    }
+}
+
+/// Frames a subject with brackets that come from outside the scene, each drawn as a north-west
+/// corner and turned to its corner of the box around their places. Each bracket waits `margin`
+/// units outside the corner of the scene on its side, closes on its place in 0.6 s and, in the last
+/// 0.6 s of the step, leaves the scene upwards or downwards with the side it stands at. The time
+/// the brackets stay closed stretches with the step.
+pub struct Frame;
+
+impl Animation for Frame {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::at_least(vec![TargetReq::new("bracket")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![ParamSpec::new(
+            "margin",
+            ParamKind::Number,
+            Some(MARGIN.into()),
+            "Units outside the scene at which the brackets wait.",
+        )]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        long_enough(context, ARRIVAL + LEAVING)?;
+        let margin = context.number("margin", MARGIN);
+        let view = context.view_box();
+        let (start, end) = (context.start(), context.end());
+        let brackets = brackets(context, 0, start);
+        let lowest = brackets
+            .iter()
+            .map(|bracket| bracket.place.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        for (bracket, target) in brackets.into_iter().zip(context.targets()) {
+            let drawing = target.asset.info();
+            let reach = target.placement.scale
+                * (drawing.view_box.right() - drawing.origin.x)
+                    .max(drawing.view_box.bottom() - drawing.origin.y);
+            let away = Point::new(
+                if bracket.east {
+                    view.right() + margin
+                } else {
+                    view.x - margin
+                },
+                if bracket.south {
+                    view.bottom() + margin
+                } else {
+                    view.y - margin
+                },
+            );
+            let leave = bracket
+                .outward(view.bottom() + CLEARANCE + reach - lowest)
+                .y;
+            bracket.turn(context, start);
+            for (prop, far, place) in [
+                (Prop::TranslateX, away.x, bracket.place.x),
+                (Prop::TranslateY, away.y, bracket.place.y),
+            ] {
                 context.animate(
-                    bracket.clone(),
-                    Prop::Rotate,
-                    vec![Key::new(start, 90.0 * quarters)],
-                );
-            }
-            for (prop, outward) in [(Prop::TranslateX, east), (Prop::TranslateY, south)] {
-                context.animate(
-                    bracket.clone(),
+                    bracket.path.clone(),
                     prop,
                     vec![
-                        Key::new(start, if outward { open } else { -open }).eased(ARRIVE),
-                        Key::new(start + POP, 0.0),
+                        Key::new(start, far - place).eased(ARRIVE),
+                        Key::new(start + ARRIVAL, 0.0),
                     ],
                 );
             }
-            size(context, bracket, shown(start, end - BRACKETS_OUT, end));
+            context.animate(
+                bracket.path,
+                Prop::TranslateY,
+                vec![
+                    Key::new(end - LEAVING, 0.0).eased(GLIDE),
+                    Key::new(end, leave),
+                ],
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Focuses on a detail with brackets, each drawn as a north-west corner. The brackets pop while
+/// each closes on its place from `open` units outside it in 0.6 s, turned to its corner of the box
+/// around their places, and shrink away in the last 0.25 s of the step. The time they stay closed
+/// stretches with the step.
+pub struct Focus;
+
+impl Animation for Focus {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::at_least(vec![TargetReq::new("bracket")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![ParamSpec::new(
+            "open",
+            ParamKind::Number,
+            Some(OPEN.into()),
+            "Units outside its place, along both axes, a bracket closes from.",
+        )]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        long_enough(context, ARRIVAL + BRACKETS_OUT)?;
+        let open = context.number("open", OPEN);
+        let brackets = brackets(context, 0, context.start());
+        close_in(context, brackets, open, ARRIVAL);
+        Ok(())
+    }
+}
+
+/// Shoots a photograph with a glint and brackets closed on the subject, each bracket drawn as a
+/// north-west corner. The brackets open by `pinch` units, shut past their places by as much at the
+/// shot, 0.32 s into the step, and come back in 0.3 s. The glint pops at the shot and shrinks away
+/// in the last 0.18 s of the step. The time the glint shows stretches with the step.
+pub struct Shutter;
+
+impl Animation for Shutter {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::at_least(vec![TargetReq::new("glint"), TargetReq::new("bracket")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![ParamSpec::new(
+            "pinch",
+            ParamKind::Number,
+            Some(PINCH.into()),
+            "Units the brackets open by, and shut past their places by.",
+        )]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        long_enough(context, WIDEN + SHUT + POP + GLINT_OUT)?;
+        let pinch = context.number("pinch", PINCH);
+        let (start, end) = (context.start(), context.end());
+        let shot = start + WIDEN + SHUT;
+        size(
+            context,
+            TargetPath::Root(0),
+            shown(shot, end - GLINT_OUT, end),
+        );
+        for bracket in brackets(context, 1, start) {
+            let out = bracket.outward(pinch);
+            for (prop, out) in [(Prop::TranslateX, out.x), (Prop::TranslateY, out.y)] {
+                context.animate(
+                    bracket.path.clone(),
+                    prop,
+                    vec![
+                        Key::new(start, 0.0).eased(SWAY),
+                        Key::new(start + WIDEN, out).eased(GRAVITY),
+                        Key::new(shot, -out).eased(SWAY),
+                        Key::new(shot + SETTLE, 0.0),
+                    ],
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Prints a photograph onto a card that stands at its place of rest. The card grows from nothing
+/// at the offset `from`, turned by `turn`, while it falls along an arc to its place, which it
+/// reaches turned by `tilt` 0.4 s before the end of the step. There it dips by `dip`, swings to
+/// `swing` and rests level. The fall stretches with the step.
+pub struct Print;
+
+impl Animation for Print {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("card")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "from",
+                ParamKind::Point,
+                None,
+                "Offset from its place at which the card appears.",
+            ),
+            ParamSpec::new(
+                "turn",
+                ParamKind::Number,
+                Some(CARD_TURN.into()),
+                "Degrees the card is turned by as it appears.",
+            ),
+            ParamSpec::new(
+                "tilt",
+                ParamKind::Number,
+                Some(CARD_TILT.into()),
+                "Degrees the card is turned by as it lands.",
+            ),
+            ParamSpec::new(
+                "swing",
+                ParamKind::Number,
+                Some(CARD_SWING.into()),
+                "Degrees the card swings to after it lands.",
+            ),
+            ParamSpec::new(
+                "dip",
+                ParamKind::Number,
+                Some(CARD_DIP.into()),
+                "Units the card dips by as it lands.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        if context.length() < REST + SAME_INSTANT {
+            return Err(AnimError(format!("needs a step longer than {REST:.2} s")));
+        }
+        let from = required_point(context, "from")?;
+        let turn = context.number("turn", CARD_TURN);
+        let tilt = context.number("tilt", CARD_TILT);
+        let swing = context.number("swing", CARD_SWING);
+        let dip = context.number("dip", CARD_DIP);
+        let (start, end) = (context.start(), context.end());
+        let landed = end - REST;
+        let card = TargetPath::Root(0);
+        size(
+            context,
+            card.clone(),
+            vec![Key::new(start, 0.0).eased(GLIDE), Key::new(landed, 1.0)],
+        );
+        context.animate(
+            card.clone(),
+            Prop::TranslateX,
+            vec![Key::new(start, from.x).eased(GLIDE), Key::new(landed, 0.0)],
+        );
+        context.animate(
+            card.clone(),
+            Prop::TranslateY,
+            vec![
+                Key::new(start, from.y).eased(GRAVITY),
+                Key::new(landed, 0.0).eased(ARRIVE),
+                Key::new(landed + DIP_AT, dip).eased(SWAY),
+                Key::new(end, 0.0),
+            ],
+        );
+        context.animate(
+            card,
+            Prop::Rotate,
+            vec![
+                Key::new(start, turn).eased(GLIDE),
+                Key::new(landed, tilt).eased(SWAY),
+                Key::new(landed + SWING_AT, swing).eased(SWAY),
+                Key::new(end, 0.0),
+            ],
+        );
+        Ok(())
+    }
+}
+
+/// Nods a subject, or its part `part`, onto what it strikes. It turns by `dip` degrees in 0.12 s,
+/// the way a thing falls, and comes back over the rest of the step. The part `mark`, hidden until
+/// the nod lands, opens past its size as it lands and settles 0.26 s later. The way back stretches
+/// with the step.
+pub struct Nod;
+
+impl Animation for Nod {
+    fn requirements(&self, params: &Params) -> Requirements {
+        let subject = ["part", "mark"]
+            .into_iter()
+            .filter_map(|name| match params.get(name) {
+                Some(ParamValue::Text(part)) if !part.is_empty() => Some(part.as_str()),
+                _ => None,
+            })
+            .fold(TargetReq::new("subject"), TargetReq::part);
+        Requirements::exactly(vec![subject])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        vec![
+            ParamSpec::new(
+                "dip",
+                ParamKind::Number,
+                None,
+                "Degrees the subject turns by as it lands.",
+            ),
+            ParamSpec::new(
+                "part",
+                ParamKind::Text,
+                Some("".into()),
+                "Part that nods about its `anchor-pivot-NAME`, the whole instance when empty.",
+            ),
+            ParamSpec::new(
+                "mark",
+                ParamKind::Text,
+                Some("".into()),
+                "Part that opens as the nod lands, none when empty.",
+            ),
+        ]
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let mark = context.text("mark", "");
+        long_enough(
+            context,
+            if mark.is_empty() {
+                STRIKE
+            } else {
+                STRIKE + OPENING
+            },
+        )?;
+        let dip = required_number(context, "dip")?;
+        let (start, end) = (context.start(), context.end());
+        let landed = start + STRIKE;
+        context.animate(
+            part_or_root(context),
+            Prop::Rotate,
+            vec![
+                Key::new(start, 0.0).eased(GRAVITY),
+                Key::new(landed, dip).eased(SWAY),
+                Key::new(end, 0.0),
+            ],
+        );
+        if !mark.is_empty() {
+            size(
+                context,
+                TargetPath::Part(0, mark.to_owned()),
+                vec![
+                    Key::new(landed, 0.0).eased(ARRIVE),
+                    Key::new(landed + GAPE, BULGE).eased(SWAY),
+                    Key::new(landed + OPENING, 1.0),
+                ],
+            );
         }
         Ok(())
     }

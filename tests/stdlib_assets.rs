@@ -63,6 +63,8 @@ const CONTRACTS: &[Contract] = &[
     ("data-matrix-label", &[], &["blank", "coded"], &[]),
     ("scan-line", &[], &[], &[]),
     ("scan-bracket", &[], &[], &["pivot"]),
+    ("glint", &[], &[], &["pivot"]),
+    ("photo-card", &[], &[], &["pivot", "inside"]),
     (
         "phone",
         &["screen"],
