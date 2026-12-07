@@ -1379,6 +1379,23 @@ fn seat_shows_a_waiting_lid_swings_it_to_hover_and_seats_it_level() {
     for track in ["lid", "container"] {
         poses(&given, track, &[(2.48, [0.0, 6.0, 0.0, 1.0])]);
     }
+    let level = staged(
+        &LID,
+        "seat",
+        (1.6, 2.8),
+        Params::new()
+            .with("from", [95.0, -135.0])
+            .with("hover", [7.0, -18.0]),
+    )
+    .unwrap();
+    poses(
+        &level,
+        "lid",
+        &[
+            (1.7, [95.0, -135.0, 0.0, 1.0]),
+            (2.2, [7.0, -18.0, 0.0, 1.0]),
+        ],
+    );
 }
 
 #[test]

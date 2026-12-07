@@ -368,9 +368,16 @@ impl Animation for ReadCode {
                 Key::new(crossed, travel),
             ],
         );
-        let places = (1..context.targets().len())
-            .map(|index| context.position(index, start))
-            .collect::<Result<Vec<_>, _>>()?;
+        let places: Vec<Point> = (1..)
+            .zip(&context.targets()[1..])
+            .map(|(index, bracket)| {
+                let pose = context.pose_before(&TargetPath::Root(index), start);
+                Point::new(
+                    bracket.placement.at.x + pose.translate_x,
+                    bracket.placement.at.y + pose.translate_y,
+                )
+            })
+            .collect();
         let (low, high) = places.iter().fold(
             (
                 Point::new(f64::INFINITY, f64::INFINITY),
