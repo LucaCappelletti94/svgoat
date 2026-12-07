@@ -127,6 +127,18 @@ fn malformed_assets_report_the_failed_contract() {
 }
 
 #[test]
+fn root_tags_list_the_asset_under_each_word() {
+    let tagged = SvgAsset::parse(
+        "<svg viewBox=\"0 0 20 20\" data-tags=\" container  glassware\n\"><rect width=\"20\" height=\"20\"/></svg>",
+    )
+    .unwrap();
+    assert_eq!(tagged.info().tags, ["container", "glassware"]);
+    assert!(!tagged.render().to_string().contains("data-tags"));
+    let plain = SvgAsset::parse("<svg viewBox=\"0 0 20 20\"/>").unwrap();
+    assert_eq!(plain.info().tags, Vec::<String>::new());
+}
+
+#[test]
 fn transformed_anchors_and_shape_bounds_are_in_asset_coordinates() {
     let drawing = asset(
         "<g transform=\"translate(10 5)\"><rect id=\"anchor-origin\" x=\"2\" y=\"3\"/><g id=\"part-arm\"><line x1=\"-2\" y1=\"1\" x2=\"6\" y2=\"8\"/></g></g><rect style=\"fill:slot:sample;stroke:slot:outline\"/>",

@@ -83,8 +83,8 @@ fn asset_cards_list_features_and_render_each_state_with_isolated_paints() {
     for expected in [
         "<title>Equipment &lt;&amp;&quot;&#39;&gt;</title>",
         "<h1>Equipment &lt;&amp;&quot;&#39;&gt;</h1>",
-        "<h2>vial &lt;&amp;&quot;&#39;&gt;</h2>",
-        "<h2>second vial</h2>",
+        "<h3>vial &lt;&amp;&quot;&#39;&gt;</h3>",
+        "<h3>second vial</h3>",
         "<dt>Parts</dt><dd>body</dd>",
         "<dt>States</dt><dd>open&amp;&quot;&#39;&lt;&gt;, closed</dd>",
         "<dt>Anchors</dt><dd>tip</dd>",
@@ -168,8 +168,62 @@ fn invalid_asset_paints_return_errors_without_publishing_a_partial_card() {
             gallery.asset(&asset, "invalid", &theme()),
             Err(PaintError::UnknownRole("missing".into()))
         );
-        assert!(!page(&gallery.build()).contains("<article>"));
+        assert!(!page(&gallery.build()).contains("<article"));
     }
+}
+
+/// Every `{attribute}="#ID"` reference in `nav`, each checked to name one element of `main`.
+fn references<'a>(nav: &'a str, main: &str, attribute: &str) -> Vec<&'a str> {
+    let targets: Vec<&str> = nav
+        .split(&format!("{attribute}=\"#"))
+        .skip(1)
+        .map(|rest| rest.split_once('"').unwrap().0)
+        .collect();
+    for target in &targets {
+        assert_eq!(
+            main.matches(&format!(" id=\"{target}\"")).count(),
+            1,
+            "{target}"
+        );
+    }
+    targets
+}
+
+#[test]
+fn sidebar_entries_reach_one_card_each_and_tags_feed_the_search() {
+    let tagged = SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" data-tags="container glassware"><rect width="10" height="10" fill="role:ink"/></svg>"#,
+    )
+    .unwrap();
+    let mut gallery = Gallery::new(config());
+    gallery.asset(&tagged, "Vial <1>", &theme()).unwrap();
+    for name in ["vial-1", "β", "γ"] {
+        gallery.asset(&tagged, name, &theme()).unwrap();
+    }
+    gallery.scene(&scene("vial"), &[]);
+    let site = gallery.build();
+    let html = page(&site);
+    let (nav, main) = html.split_once("</nav>").unwrap();
+    let links = references(nav, main, "<a href");
+    assert_eq!(links.len(), 5);
+    assert_eq!(
+        links
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        5,
+        "{links:?}"
+    );
+    assert_eq!(references(nav, main, "<use href").len(), 4);
+    assert!(nav.find(">Assets<").unwrap() < nav.find(">Scenes<").unwrap());
+    assert!(main.find(">Assets<").unwrap() < main.find(">Scenes<").unwrap());
+    for expected in [
+        "data-search=\"asset vial &lt;1&gt; container glassware\"",
+        ">glassware</button>",
+    ] {
+        assert!(main.contains(expected), "{expected}");
+    }
+    assert!(html.contains("type=\"search\""));
 }
 
 struct ReportScene {
@@ -359,7 +413,7 @@ fn scene_cards_report_both_boundaries_overlays_and_escaped_diagnostics() {
     let site = gallery.build();
     let html = page(&site);
     for expected in [
-        "<h2>mix&lt;&amp;&quot;&#39;&gt;</h2>",
+        "<h3>mix&lt;&amp;&quot;&#39;&gt;</h3>",
         "<p>2 elements · vial&lt;&amp;&quot;&#39;&gt;</p>",
         "<td>subject&lt;&amp;&quot;&#39;&gt;</td><td>vial&lt;&amp;&quot;&#39;&gt;</td><td>12, 34</td><td>open&lt;&amp;&quot;&#39;&gt;</td><td>2 × 3, 45°, opacity 0.75</td>",
         "{&quot;fluid&quot;: &quot;accent&quot;} / {&quot;lid&quot;: PartState",
@@ -404,7 +458,7 @@ fn animation_cards_show_required_and_default_parameters() {
     );
     let site = gallery.build();
     let html = page(&site);
-    assert!(html.contains("<h2>move&lt;&amp;</h2>"));
+    assert!(html.contains("<h3>move&lt;&amp;</h3>"));
     assert!(html.contains(">to</td><td>required</td>"));
     assert!(html.contains(">easing</td><td>&quot;quad-in-out&quot;</td>"));
 }
@@ -425,7 +479,7 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
         .unwrap();
     let site = gallery.build();
     let html = page(&site);
-    assert!(html.contains("<h2>route</h2>"));
+    assert!(html.contains("<h3>route</h3>"));
     assert!(html.contains("<li>first&lt;&amp; · fade "));
     assert!(html.contains("<li>second&lt;&amp; · cut</li>"));
     assert!(html.contains("<li>third&lt;&amp;</li>"));

@@ -1,5 +1,6 @@
 //! Static galleries of assets, animations, scenes and playlists.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::{
@@ -39,10 +40,47 @@ pub struct GalleryConfig {
     pub player_url: Option<String>,
 }
 
+/// What a card shows, naming its section and sidebar group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Asset,
+    Animation,
+    Scene,
+    Playlist,
+}
+
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Asset => "asset",
+            Self::Animation => "animation",
+            Self::Scene => "scene",
+            Self::Playlist => "playlist",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Asset => "Assets",
+            Self::Animation => "Animations",
+            Self::Scene => "Scenes",
+            Self::Playlist => "Playlists",
+        }
+    }
+}
+
+/// The cards of one kind and their sidebar entries.
+struct Section {
+    kind: Kind,
+    cards: String,
+    entries: String,
+}
+
 /// Accumulates cards without filesystem access.
 pub struct Gallery {
     config: GalleryConfig,
-    cards: String,
+    sections: Vec<Section>,
+    anchors: BTreeSet<String>,
     files: Vec<SiteFile>,
     next_id: usize,
 }
@@ -53,21 +91,69 @@ impl Gallery {
     pub fn new(config: GalleryConfig) -> Self {
         Self {
             config,
-            cards: String::new(),
+            sections: Vec::new(),
+            anchors: BTreeSet::new(),
             files: Vec::new(),
             next_id: 0,
         }
     }
 
-    fn card(&mut self, kind: &str, name: &str, body: &str) {
-        let identity = format!("{kind}/{name}");
-        let _ = write!(
-            self.cards,
-            "<article><header><small>{}</small><h2>{}</h2></header>{body}",
-            escape(kind),
+    /// An id for the card of `name` no earlier card holds, the kind followed by the letters and
+    /// digits of `name` lowercased, every other run of characters one hyphen.
+    fn anchor(&mut self, kind: Kind, name: &str) -> String {
+        let mut slug = String::new();
+        for character in name.chars() {
+            if character.is_ascii_alphanumeric() {
+                slug.push(character.to_ascii_lowercase());
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        let slug = slug.trim_end_matches('-');
+        let base = if slug.is_empty() {
+            kind.label().to_owned()
+        } else {
+            format!("{}-{slug}", kind.label())
+        };
+        let mut anchor = base.clone();
+        let mut copy = 1;
+        while self.anchors.contains(&anchor) {
+            copy += 1;
+            anchor = format!("{base}-{copy}");
+        }
+        self.anchors.insert(anchor.clone());
+        anchor
+    }
+
+    /// Adds a card to the section of `kind` and its entry to the sidebar, `icon` drawn beside the
+    /// entry's name.
+    fn card(&mut self, kind: Kind, name: &str, body: &str, tags: &[String], icon: Option<&str>) {
+        let anchor = self.anchor(kind, name);
+        let mut search = format!("{} {name}", kind.label());
+        for tag in tags {
+            search.push(' ');
+            search.push_str(tag);
+        }
+        let mut card = format!(
+            "<article id=\"{anchor}\" data-search=\"{}\"><header><small>{}</small><h3>{}</h3></header>",
+            escape(&search.to_lowercase()),
+            kind.label(),
             escape(name)
         );
+        if !tags.is_empty() {
+            card.push_str("<ul class=\"tags\">");
+            for tag in tags {
+                let _ = write!(
+                    card,
+                    "<li><button type=\"button\" class=\"tag\">{}</button></li>",
+                    escape(tag)
+                );
+            }
+            card.push_str("</ul>");
+        }
+        card.push_str(body);
         if let Some(base) = &self.config.issue_url {
+            let identity = format!("{}/{name}", kind.label());
             let url = query(
                 base,
                 &[
@@ -83,12 +169,32 @@ impl Gallery {
                 ],
             );
             let _ = write!(
-                self.cards,
+                card,
                 "<footer><a href=\"{}\">Request improvement</a></footer>",
                 escape(&url)
             );
         }
-        self.cards.push_str("</article>");
+        card.push_str("</article>");
+        let index = self
+            .sections
+            .iter()
+            .position(|section| section.kind == kind)
+            .unwrap_or_else(|| {
+                self.sections.push(Section {
+                    kind,
+                    cards: String::new(),
+                    entries: String::new(),
+                });
+                self.sections.len() - 1
+            });
+        let section = &mut self.sections[index];
+        section.cards.push_str(&card);
+        let _ = write!(
+            section.entries,
+            "<a href=\"#{anchor}\">{}<span>{}</span></a>",
+            icon.unwrap_or_default(),
+            escape(name)
+        );
         self.next_id += 1;
     }
 
@@ -108,11 +214,19 @@ impl Gallery {
         } else {
             info.states.iter().map(String::as_str).collect()
         };
+        let shown = info
+            .default_state
+            .as_deref()
+            .and_then(|default| states.iter().position(|state| *state == default))
+            .unwrap_or(0);
+        let bounds = info.view_box;
         let mut body = String::from("<div class=\"states\">");
         for (index, state) in states.iter().enumerate() {
             let mut drawing = asset.render_state(state);
             resolve_paints(&mut drawing, theme)?;
-            let bounds = info.view_box;
+            if index == shown {
+                drawing = Element::new("g").with("id", "drawing").child(drawing);
+            }
             let mut root = Element::new("svg")
                 .with(
                     "viewBox",
@@ -164,7 +278,11 @@ impl Gallery {
             );
         }
         body.push_str("</dl>");
-        self.card("asset", name, &body);
+        let icon = format!(
+            "<svg class=\"icon\" viewBox=\"{} {} {} {}\" aria-hidden=\"true\"><use href=\"#asset{}-{shown}-drawing\"/></svg>",
+            bounds.x, bounds.y, bounds.width, bounds.height, self.next_id
+        );
+        self.card(Kind::Asset, name, &body, &info.tags, Some(&icon));
         Ok(())
     }
 
@@ -201,7 +319,7 @@ impl Gallery {
         }
         body.push_str("</tbody></table>");
         warnings(&mut body, diagnostics);
-        self.card("animation", name, &body);
+        self.card(Kind::Animation, name, &body, &[], None);
     }
 
     /// Adds an animated scene with its boundary states and diagnostics.
@@ -216,7 +334,7 @@ impl Gallery {
         states(&mut body, "Entry", scene.entry_state());
         states(&mut body, "Exit", scene.exit_state());
         warnings(&mut body, diagnostics);
-        self.card("scene", scene.id(), &body);
+        self.card(Kind::Scene, scene.id(), &body, &[], None);
     }
 
     /// Adds a composed sequence and an adjacent player playlist file.
@@ -298,7 +416,7 @@ impl Gallery {
             escape(&path)
         );
         warnings(&mut body, diagnostics);
-        self.card("playlist", sequence.id(), &body);
+        self.card(Kind::Playlist, sequence.id(), &body, &[], None);
         self.files.push(SiteFile { path, contents });
         Ok(())
     }
@@ -307,9 +425,22 @@ impl Gallery {
     #[must_use]
     pub fn build(mut self) -> Site {
         let title = escape(&self.config.title);
+        let (mut groups, mut sections) = (String::new(), String::new());
+        for section in &self.sections {
+            let heading = section.kind.title();
+            let _ = write!(
+                groups,
+                "<div class=\"group\"><strong>{heading}</strong>{}</div>",
+                section.entries
+            );
+            let _ = write!(
+                sections,
+                "<section><h2>{heading}</h2><div class=\"cards\">{}</div></section>",
+                section.cards
+            );
+        }
         let page = format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><h1>{title}</h1><main>{}</main></body></html>",
-            self.cards
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><header class=\"top\"><h1>{title}</h1><input id=\"search\" type=\"search\" placeholder=\"Search names and tags\" aria-label=\"Search names and tags\"></header><div class=\"layout\"><nav>{groups}</nav><main>{sections}<p id=\"empty\" hidden>Nothing matches the search.</p></main></div><script>{SCRIPT}</script></body></html>"
         );
         self.files.push(SiteFile {
             path: String::from("index.html"),
@@ -410,7 +541,11 @@ fn query(base: &str, pairs: &[(&str, &str)]) -> String {
     output
 }
 
-const STYLE: &str = "body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:2rem;background:#eee;color:#222}h1{max-width:1400px;margin:0 auto 2rem}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:1.5rem;max-width:1400px;margin:auto}article{min-width:0;background:#fff;border:1px solid #bbb;border-radius:12px;overflow:hidden;padding:1.25rem}h2{margin:.2rem 0 1rem;overflow-wrap:anywhere}small{text-transform:uppercase;letter-spacing:.1em}a{color:#075b9c}footer{margin-top:1rem;border-top:1px solid #aaa;padding-top:.75rem}.preview{background:white;border:1px solid #ddd}.preview>svg{display:block;width:100%;height:auto}.states{display:flex;flex-wrap:wrap;gap:1rem}.states figure{margin:0;flex:1;min-width:90px;text-align:center}.states svg{width:100%;height:160px}table{border-collapse:collapse;font-size:.8rem;width:100%}td,th{text-align:left;padding:.3rem;border-bottom:1px solid #aaa;overflow-wrap:anywhere}dl{font-size:.85rem}dt{font-weight:bold}dd{margin:0 0 .4rem;overflow-wrap:anywhere}.scroll{overflow:auto}.warnings{font-size:.85rem;padding-left:1.2rem}details{margin:.75rem 0}@media(prefers-color-scheme:dark){body{background:#181818;color:#eee}article{background:#252525;border-color:#555}a{color:#86c9ff}}";
+const STYLE: &str = "*{box-sizing:border-box}[hidden]{display:none!important}body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#eee;color:#222}.top{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:.75rem 2rem;padding:1rem 2rem;background:#eee;border-bottom:1px solid #ccc}h1{margin:0;font-size:1.6rem}#search{flex:1;max-width:28rem;font:inherit;padding:.4rem .8rem;border:1px solid #bbb;border-radius:8px;background:#fff;color:inherit}.layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:2rem;max-width:1700px;margin:auto;padding:1.5rem 2rem 4rem}nav{position:sticky;top:5.5rem;align-self:start;max-height:calc(100vh - 7rem);overflow-y:auto;font-size:.85rem}nav strong{display:block;margin:1rem 0 .25rem;padding:0 .5rem}nav .group:first-child strong{margin-top:0}nav a{display:flex;align-items:center;gap:.5rem;padding:.15rem .5rem;border-radius:6px;color:inherit;opacity:.8;text-decoration:none}nav a:hover,nav a:focus-visible{opacity:1;background:#0000000f}nav .icon{flex:none;width:1.25rem;height:1.25rem}section+section{margin-top:2.5rem}section>h2{margin:0 0 1rem;padding-bottom:.4rem;font-size:1.3rem;border-bottom:1px solid #bbb}.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:1.5rem}article{min-width:0;background:#fff;border:1px solid #bbb;border-radius:12px;overflow:hidden;padding:1.25rem;scroll-margin-top:6rem}h3{margin:.2rem 0 .75rem;font-size:1.4rem;overflow-wrap:anywhere}.tags{display:flex;flex-wrap:wrap;gap:.35rem;list-style:none;margin:0 0 1rem;padding:0}.tag{font:inherit;font-size:.75rem;padding:.05rem .6rem;border:1px solid #bbb;border-radius:999px;background:#f3f3f3;color:inherit;cursor:pointer}.tag:hover,.tag:focus-visible{border-color:#075b9c}small{text-transform:uppercase;letter-spacing:.1em}a{color:#075b9c}footer{margin-top:1rem;border-top:1px solid #aaa;padding-top:.75rem}.preview{background:white;border:1px solid #ddd}.preview>svg{display:block;width:100%;height:auto}.states{display:flex;flex-wrap:wrap;gap:1rem}.states figure{margin:0;flex:1;min-width:90px;text-align:center}.states svg{width:100%;height:160px}table{border-collapse:collapse;font-size:.8rem;width:100%}td,th{text-align:left;padding:.3rem;border-bottom:1px solid #aaa;overflow-wrap:anywhere}dl{font-size:.85rem}dt{font-weight:bold}dd{margin:0 0 .4rem;overflow-wrap:anywhere}.scroll{overflow:auto}.warnings{font-size:.85rem;padding-left:1.2rem}details{margin:.75rem 0}@media(max-width:900px){.top{padding:1rem}.layout{grid-template-columns:minmax(0,1fr);padding:1rem}nav{display:none}}@media(prefers-color-scheme:dark){body,.top{background:#181818;color:#eee}.top{border-color:#333}#search{background:#252525;border-color:#555}nav a:hover,nav a:focus-visible{background:#ffffff14}nav .icon{padding:2px;border-radius:4px;background:#fff}section>h2{border-color:#555}article{background:#252525;border-color:#555}.tag{background:#2e2e2e;border-color:#555}.tag:hover,.tag:focus-visible{border-color:#86c9ff}a{color:#86c9ff}}";
+
+/// Hides the cards whose names, kinds and tags miss a word of the search, with their sidebar
+/// entries and emptied groups, and searches a tag when its button is pressed.
+const SCRIPT: &str = "const search=document.getElementById(\"search\"),empty=document.getElementById(\"empty\");function filter(){const words=search.value.toLowerCase().split(/\\s+/).filter(Boolean);let shown=0;for(const card of document.querySelectorAll(\"main article\")){const hit=words.every(word=>card.dataset.search.includes(word));card.hidden=!hit;document.querySelector(`nav a[href=\"#${card.id}\"]`).hidden=!hit;shown+=hit}for(const [groups,entry] of [[\"main section\",\"article\"],[\"nav .group\",\"a\"]])for(const group of document.querySelectorAll(groups))group.hidden=!group.querySelector(`:scope>*>${entry}:not([hidden]),:scope>${entry}:not([hidden])`);empty.hidden=shown>0}search.addEventListener(\"input\",filter);document.addEventListener(\"click\",event=>{const tag=event.target.closest(\".tag\");if(tag){search.value=tag.textContent;filter()}});";
 
 /// Role token drawn for colour slots in asset previews, where no instance binds them.
 const UNBOUND_SLOT: &str = "ink/25";
@@ -458,18 +593,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gallery_escapes_titles_and_card_names() {
+    fn gallery_escapes_titles_card_names_and_tags() {
         let mut gallery = Gallery::new(GalleryConfig {
             title: String::from("<script>\"&'"),
             issue_url: None,
             issue_template: None,
             player_url: None,
         });
-        gallery.card("asset", "<img onerror='x'>", "");
+        gallery.card(
+            Kind::Asset,
+            "<img onerror='x'>",
+            "",
+            &[String::from("<b>\"")],
+            None,
+        );
         let site = gallery.build();
         let page = String::from_utf8(site.files[0].contents.clone()).unwrap();
         assert!(page.contains("&lt;script&gt;&quot;&amp;&#39;"));
         assert!(!page.contains("<img"));
+        assert!(!page.contains("<b>"));
+        assert!(
+            page.contains("data-search=\"asset &lt;img onerror=&#39;x&#39;&gt; &lt;b&gt;&quot;\"")
+        );
     }
 
     #[test]
