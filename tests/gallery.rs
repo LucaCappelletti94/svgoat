@@ -197,22 +197,24 @@ fn sidebar_entries_reach_one_card_each_and_tags_feed_the_search() {
     .unwrap();
     let mut gallery = Gallery::new(config());
     gallery.asset(&tagged, "Vial <1>", &theme()).unwrap();
-    gallery.asset(&tagged, "vial-1", &theme()).unwrap();
+    for name in ["vial-1", "β", "γ"] {
+        gallery.asset(&tagged, name, &theme()).unwrap();
+    }
     gallery.scene(&scene("vial"), &[]);
     let site = gallery.build();
     let html = page(&site);
     let (nav, main) = html.split_once("</nav>").unwrap();
     let links = references(nav, main, "<a href");
-    assert_eq!(links.len(), 3);
+    assert_eq!(links.len(), 5);
     assert_eq!(
         links
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
             .len(),
-        3,
+        5,
         "{links:?}"
     );
-    assert_eq!(references(nav, main, "<use href").len(), 2);
+    assert_eq!(references(nav, main, "<use href").len(), 4);
     assert!(nav.find(">Assets<").unwrap() < nav.find(">Scenes<").unwrap());
     assert!(main.find(">Assets<").unwrap() < main.find(">Scenes<").unwrap());
     for expected in [
