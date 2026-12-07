@@ -63,12 +63,110 @@ fn demo_scale(asset: &dyn svgoat::Asset) -> f64 {
     (110.0 / bounds.width).min(160.0 / bounds.height).min(2.0)
 }
 
+/// Demonstration of an animation whose targets stand in a relation the generic layout cannot
+/// place, `None` for every other animation.
+fn arranged(
+    name: &str,
+    registry: &Registry,
+    theme: &Theme,
+) -> Option<Result<Built<StandardScene>, Error>> {
+    let builder = SceneBuilder::new(
+        format!("demo-{name}"),
+        VIEW,
+        Duration::from_secs(3),
+        registry,
+        theme,
+    );
+    let filled = |id: &str, asset: &str, at: [f64; 2]| {
+        registry
+            .asset(asset)
+            .into_iter()
+            .flat_map(|asset| &asset.info().slots)
+            .fold(InstanceSpec::new(id, asset, at), |instance, slot| {
+                instance.slot(slot, "fluid")
+            })
+    };
+    let (builder, targets, params): (_, &[&str], _) = match name {
+        "drop-in" => (
+            builder
+                .instance_spec(filled("beaker", "beaker", [200.0, 280.0]).scale(2.0))
+                .instance_spec(filled("vial", "vial", [0.0, -80.0]).inside("beaker")),
+            &["vial", "beaker"],
+            Params::new().with("fall", 80.0),
+        ),
+        "seat" => {
+            let (at, scale) = ([200.0, 285.0], 1.5);
+            let tube = registry.asset("tube")?.info();
+            let mouth = tube.anchors.get("mouth")?;
+            (
+                builder
+                    .instance_spec(filled("tube", "tube", at).scale(scale))
+                    .instance_spec(
+                        InstanceSpec::new(
+                            "cap",
+                            "screw-cap",
+                            [
+                                at[0] + scale * (mouth.x - tube.origin.x),
+                                at[1] + scale * (mouth.y - tube.origin.y),
+                            ],
+                        )
+                        .scale(scale),
+                    ),
+                &["cap", "tube"],
+                Params::new()
+                    .with("from", [110.0, -100.0])
+                    .with("hover", [8.0, -30.0])
+                    .with("turn", -14.0),
+            )
+        }
+        "read-code" => {
+            let corners = [
+                ("north-west", [148.0, 98.0]),
+                ("north-east", [252.0, 98.0]),
+                ("south-east", [252.0, 202.0]),
+                ("south-west", [148.0, 202.0]),
+            ];
+            let builder = corners.iter().fold(
+                builder
+                    .instance_spec(InstanceSpec::new("code", "qr-label", [200.0, 150.0]).scale(5.0))
+                    .instance_spec(
+                        InstanceSpec::new("line", "scan-line", [200.0, 112.0]).scale(2.5),
+                    ),
+                |builder, (id, at)| {
+                    builder.instance_spec(InstanceSpec::new(*id, "scan-bracket", *at).scale(2.0))
+                },
+            );
+            (
+                builder,
+                &[
+                    "line",
+                    "north-west",
+                    "north-east",
+                    "south-east",
+                    "south-west",
+                ],
+                Params::new().with("travel", 76.0),
+            )
+        }
+        _ => return None,
+    };
+    Some(
+        builder
+            .step(name, targets, 0.3, 2.7, params)
+            .build()
+            .map_err(Error::from),
+    )
+}
+
 fn demo(
     name: &str,
     animation: &dyn Animation,
     registry: &Registry,
     theme: &Theme,
 ) -> Result<Option<Built<StandardScene>>, Error> {
+    if let Some(built) = arranged(name, registry, theme) {
+        return built.map(Some);
+    }
     let specifications = animation.params();
     let mut params = Params::new();
     for parameter in &specifications {
