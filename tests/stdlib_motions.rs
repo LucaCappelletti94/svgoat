@@ -2142,3 +2142,333 @@ fn photograph_motions_refuse_a_missing_required_parameter() {
         );
     }
 }
+
+/// Builds a scene of 400 by 300 units and 5.45 s with a bottle, a tissue, two drops, a scalpel and
+/// three glints, playing `steps`.
+fn cleaned(steps: &[Step<'_>]) -> Result<Built<StandardScene>, BuildError> {
+    let (registry, theme) = setup();
+    let mut builder = SceneBuilder::new(
+        "clean",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_millis(5450),
+        &registry,
+        &theme,
+    )
+    .instance("scalpel", "tube", [200.0, 290.0])
+    .instance("sheet", "tissue", [200.0, 150.0])
+    .instance("drop-0", "drop", [200.0, 60.0])
+    .instance("drop-1", "drop", [200.0, 60.0])
+    .instance("bottle", "tube", [200.0, 240.0]);
+    for (glint, across) in [("glint-0", 80.0), ("glint-1", 120.0), ("glint-2", 160.0)] {
+        builder = builder.instance(glint, "glint", [across, 60.0]);
+    }
+    for (motion, targets, (start, end), params) in steps {
+        builder = builder.step(*motion, targets, *start, *end, params.clone());
+    }
+    let built = builder.build()?;
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    Ok(built)
+}
+
+const DROPS: [&str; 4] = ["bottle", "sheet", "drop-0", "drop-1"];
+const WIPED: [&str; 2] = ["sheet", "scalpel"];
+const GLINTS: [&str; 3] = ["glint-0", "glint-1", "glint-2"];
+
+fn wetting() -> Params {
+    Params::new()
+        .with("from", [150.0, -150.0])
+        .with("tilt", -18.0)
+        .with("fall", 36.0)
+}
+
+fn throwing() -> Params {
+    Params::new()
+        .with("back", [6.0, -12.0])
+        .with("cock", -10.0)
+        .with("to", [-24.0, 110.0])
+        .with("turn", -150.0)
+}
+
+/// The offset across of `pose`.
+fn across(pose: &Pose) -> f64 {
+    pose.translate_x
+}
+
+/// The offset down of `pose`.
+fn down(pose: &Pose) -> f64 {
+    pose.translate_y
+}
+
+/// The size across of `pose`.
+fn size_across(pose: &Pose) -> f64 {
+    pose.scale_x
+}
+
+/// The size down of `pose`.
+fn size_down(pose: &Pose) -> f64 {
+    pose.scale_y
+}
+
+/// The tissue wetted, folded, wiped over the scalpel and tossed while the glints twinkle.
+fn blade_cleaned() -> Built<StandardScene> {
+    cleaned(&[
+        ("wet", &DROPS, (0.5, 2.1), wetting()),
+        (
+            "fold",
+            &["sheet"],
+            (2.35, 2.55),
+            Params::new().with("part", "flap"),
+        ),
+        (
+            "wipe",
+            &WIPED,
+            (2.65, 3.85),
+            Params::new().with("stroke", [-52.0, 0.0]),
+        ),
+        ("toss", &["sheet"], (3.7, 4.25), throwing()),
+        ("twinkle", &GLINTS, (3.95, 5.03), Params::new()),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn wet_brings_the_bottle_squeezes_a_drop_onto_the_subject_for_each_drop_and_takes_it_away() {
+    let built = blade_cleaned();
+    let bottle = [(0.5, 150.0, -150.0, 0.0), (0.85, 0.0, 0.0, -18.0)]
+        .into_iter()
+        .chain([(1.75, 0.0, 0.0, -18.0), (2.1, 150.0, -150.0, 0.0)]);
+    for (time, offset_across, offset_down, turned) in bottle {
+        values(&built, "bottle", across, &[(time, offset_across)]);
+        values(&built, "bottle", down, &[(time, offset_down)]);
+        values(&built, "bottle", turn, &[(time, turned)]);
+    }
+    values(
+        &built,
+        "bottle",
+        size_across,
+        &[
+            (0.95, 1.0),
+            (1.03, 0.88),
+            (1.25, 1.0),
+            (1.35, 1.0),
+            (1.43, 0.88),
+            (1.65, 1.0),
+        ],
+    );
+    values(&built, "bottle", size_down, &[(1.03, 1.0), (1.43, 1.0)]);
+    for (drop, later) in [("drop-0", 0.0), ("drop-1", 0.4)] {
+        values(
+            &built,
+            drop,
+            size,
+            &[
+                (0.0, 0.0),
+                (0.95 + later, 0.0),
+                (1.05 + later, 1.0),
+                (1.33 + later, 0.0),
+            ],
+        );
+        values(
+            &built,
+            drop,
+            down,
+            &[(1.05 + later, 0.0), (1.25 + later, 36.0)],
+        );
+    }
+    values(
+        &built,
+        "sheet",
+        down,
+        &[
+            (1.25, 0.0),
+            (1.33, 2.0),
+            (1.55, 0.0),
+            (1.65, 0.0),
+            (1.73, 2.0),
+            (1.95, 0.0),
+        ],
+    );
+}
+
+#[test]
+fn fold_closes_a_part_onto_its_pivot_line() {
+    let built = blade_cleaned();
+    values(
+        &built,
+        "sheet--part-flap",
+        size_down,
+        &[(2.35, 1.0), (2.55, 0.0)],
+    );
+    values(
+        &built,
+        "sheet--part-flap",
+        size_across,
+        &[(2.35, 1.0), (2.55, 1.0)],
+    );
+}
+
+#[test]
+fn wipe_strokes_hops_back_and_gives_the_subject_and_toss_throws_from_where_it_ended() {
+    let built = blade_cleaned();
+    for (time, offset_across, offset_down) in [
+        (2.65, 0.0, 0.0),
+        (3.0, -52.0, 0.0),
+        (3.15, -26.0, -30.0),
+        (3.3, 0.0, 0.0),
+        (3.65, -52.0, 0.0),
+        (3.7, -52.0, 0.0),
+        (3.82, -46.0, -12.0),
+        (4.25, -76.0, 110.0),
+    ] {
+        values(&built, "sheet", across, &[(time, offset_across)]);
+        values(&built, "sheet", down, &[(time, offset_down)]);
+    }
+    values(
+        &built,
+        "sheet",
+        turn,
+        &[(3.7, 0.0), (3.82, -10.0), (4.25, -150.0)],
+    );
+    values(
+        &built,
+        "scalpel",
+        across,
+        &[
+            (2.65, 0.0),
+            (3.0, -2.0),
+            (3.2, 0.0),
+            (3.3, 0.0),
+            (3.65, -2.0),
+            (3.85, 0.0),
+        ],
+    );
+    values(&built, "scalpel", down, &[(3.0, 0.0), (3.65, 0.0)]);
+}
+
+#[test]
+fn twinkle_pops_glints_one_after_another_and_dims_each_once() {
+    let built = blade_cleaned();
+    values(
+        &built,
+        "glint-0",
+        size,
+        &[
+            (3.95, 0.0),
+            (4.13, 1.18),
+            (4.27, 1.0),
+            (4.45, 1.0),
+            (4.6, 0.5),
+            (4.75, 1.0),
+        ],
+    );
+    values(&built, "glint-1", size, &[(4.09, 0.0), (4.74, 0.5)]);
+    values(
+        &built,
+        "glint-2",
+        size,
+        &[(4.23, 0.0), (4.88, 0.5), (5.03, 1.0)],
+    );
+}
+
+#[test]
+fn a_slanted_wipe_gives_the_subject_along_its_stroke_and_ends_the_cloth_after_every_stroke() {
+    let built = cleaned(&[(
+        "wipe",
+        &WIPED,
+        (2.65, 4.35),
+        Params::new()
+            .with("stroke", [30.0, 40.0])
+            .with("strokes", 3.0),
+    )])
+    .unwrap();
+    values(
+        &built,
+        "scalpel",
+        across,
+        &[(2.95, 1.2), (4.15, 1.2), (4.35, 0.0)],
+    );
+    values(
+        &built,
+        "scalpel",
+        down,
+        &[(2.95, 1.6), (4.15, 1.6), (4.35, 0.0)],
+    );
+    values(
+        &built,
+        "sheet",
+        across,
+        &[(2.95, 30.0), (3.25, 0.0), (4.15, 30.0)],
+    );
+    values(
+        &built,
+        "sheet",
+        down,
+        &[(2.95, 40.0), (3.25, 0.0), (4.15, 40.0)],
+    );
+}
+
+#[test]
+fn cleaning_motions_refuse_a_step_shorter_than_their_beats() {
+    let wiping = Params::new().with("stroke", [-52.0, 0.0]);
+    for (motion, targets, beats, short, params) in [
+        ("wet", &DROPS[..], 1.5, 1.4, wetting()),
+        ("wipe", &WIPED[..], 0.51, 0.5, wiping),
+        ("toss", &["sheet"][..], 0.13, 0.12, throwing()),
+        ("twinkle", &GLINTS[..], 0.9, 0.8, Params::new()),
+    ] {
+        let staged =
+            |length: f64| cleaned(&[(motion, targets, (1.0, 1.0 + length), params.clone())]);
+        assert!(staged(beats).is_ok(), "{motion} on {beats} s");
+        assert!(
+            matches!(staged(short), Err(BuildError::Animation { .. })),
+            "{motion} on {short} s"
+        );
+    }
+}
+
+#[test]
+fn cleaning_motions_refuse_a_missing_or_impossible_parameter() {
+    let wet_without = |name: &str| {
+        ["from", "tilt", "fall"]
+            .into_iter()
+            .filter(|kept| *kept != name)
+            .fold(Params::new(), |params, kept| match kept {
+                "from" => params.with(kept, [150.0, -150.0]),
+                _ => params.with(kept, 20.0),
+            })
+    };
+    for (motion, targets, params) in [
+        ("wet", &DROPS[..], wet_without("from")),
+        ("wet", &DROPS[..], wet_without("tilt")),
+        ("wet", &DROPS[..], wet_without("fall")),
+        ("fold", &["sheet"][..], Params::new()),
+        ("wipe", &WIPED[..], Params::new()),
+        ("wipe", &WIPED[..], Params::new().with("stroke", [0.0, 0.0])),
+        (
+            "wipe",
+            &WIPED[..],
+            Params::new()
+                .with("stroke", [-52.0, 0.0])
+                .with("strokes", 1.5),
+        ),
+        (
+            "toss",
+            &["sheet"][..],
+            Params::new().with("to", [-24.0, 110.0]),
+        ),
+        (
+            "toss",
+            &["sheet"][..],
+            Params::new().with("back", [6.0, -12.0]),
+        ),
+        ("twinkle", &GLINTS[..], Params::new().with("stagger", -0.1)),
+    ] {
+        assert!(
+            matches!(
+                cleaned(&[(motion, targets, (1.0, 3.0), params)]),
+                Err(BuildError::Animation { .. })
+            ),
+            "{motion}"
+        );
+    }
+}

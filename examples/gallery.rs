@@ -175,6 +175,7 @@ fn arranged(
             Params::new().with("travel", 76.0),
             WHOLE,
         ),
+        "wet" | "fold" | "wipe" | "toss" | "twinkle" => cleaning(name, builder, registry)?,
         _ => photographic(name, builder, registry)?,
     };
     Some(
@@ -183,6 +184,73 @@ fn arranged(
             .build()
             .map_err(Error::from),
     )
+}
+
+/// Arrangement of a motion that wets, folds, wipes or throws a tissue or twinkles glints, `None`
+/// for every other animation.
+fn cleaning<'a>(
+    name: &str,
+    builder: SceneBuilder<'a>,
+    registry: &Registry,
+) -> Option<Arrangement<'a>> {
+    Some(match name {
+        "wet" => (
+            builder
+                .instance_spec(InstanceSpec::new("tissue", "tissue", [200.0, 250.0]).scale(2.0))
+                .instance_spec(
+                    filled(registry, "bottle", "bottle", [222.0, 120.0])
+                        .enters()
+                        .exits(),
+                )
+                .instance_spec(InstanceSpec::new("drop-0", "drop", [186.0, 50.0]).scale(1.5))
+                .instance_spec(InstanceSpec::new("drop-1", "drop", [186.0, 50.0]).scale(1.5)),
+            &["bottle", "tissue", "drop-0", "drop-1"],
+            Params::new()
+                .with("from", [140.0, -140.0])
+                .with("tilt", -45.0)
+                .with("fall", 108.0),
+            WHOLE,
+        ),
+        "fold" => (
+            builder.instance_spec(InstanceSpec::new("tissue", "tissue", [200.0, 230.0]).scale(3.0)),
+            &["tissue"],
+            Params::new().with("part", "flap"),
+            (0.6, 1.4),
+        ),
+        "wipe" => (
+            builder
+                .instance_spec(InstanceSpec::new("box", "box", [200.0, 280.0]).scale(1.5))
+                .instance_spec(InstanceSpec::new("tissue", "tissue", [250.0, 200.0]).scale(1.2)),
+            &["tissue", "box"],
+            Params::new().with("stroke", [-100.0, 0.0]),
+            WHOLE,
+        ),
+        "toss" => (
+            builder.instance_spec(
+                InstanceSpec::new("tissue", "tissue", [140.0, 200.0])
+                    .scale(2.0)
+                    .exits(),
+            ),
+            &["tissue"],
+            Params::new()
+                .with("back", [8.0, -16.0])
+                .with("cock", -10.0)
+                .with("to", [180.0, 220.0])
+                .with("turn", 160.0),
+            (0.6, 1.6),
+        ),
+        "twinkle" => (
+            builder
+                .instance_spec(filled(registry, "vial", "vial", [200.0, 260.0]).scale(1.5))
+                .instance_spec(InstanceSpec::new("glint-0", "glint", [150.0, 120.0]).scale(3.0))
+                .instance_spec(InstanceSpec::new("glint-1", "glint", [250.0, 100.0]).scale(2.0))
+                .instance_spec(InstanceSpec::new("glint-2", "glint", [265.0, 190.0]).scale(1.5)),
+            &["glint-0", "glint-1", "glint-2"],
+            Params::new(),
+            WHOLE,
+        ),
+        _ => return None,
+    })
 }
 
 /// Arrangement of a motion that photographs a subject or poses a part, `None` for every other

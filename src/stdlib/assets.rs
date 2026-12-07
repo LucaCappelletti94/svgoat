@@ -37,6 +37,8 @@ pub fn register(registry: &mut Registry) {
         ),
         ("glint", include_str!("../../assets/glint.svg")),
         ("photo-card", include_str!("../../assets/photo-card.svg")),
+        ("drop", include_str!("../../assets/drop.svg")),
+        ("tissue", include_str!("../../assets/tissue.svg")),
         ("phone", include_str!("../../assets/phone.svg")),
         ("hand", include_str!("../../assets/hand.svg")),
         ("arrow", include_str!("../../assets/arrow.svg")),
