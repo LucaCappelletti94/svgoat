@@ -316,7 +316,7 @@ impl Animation for SetState {
 }
 
 /// Requirement of one subject, holding the part named by the `part` parameter when there is one.
-fn subject_with_part(params: &Params) -> Requirements {
+pub(super) fn subject_with_part(params: &Params) -> Requirements {
     let subject = TargetReq::new("subject");
     Requirements::exactly(vec![match params.get("part") {
         Some(ParamValue::Text(part)) if !part.is_empty() => subject.part(part.clone()),
