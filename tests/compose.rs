@@ -603,6 +603,37 @@ fn painted_bounds_squeeze_strokes_turned_by_asset_transforms_and_poses() {
 }
 
 #[test]
+fn painted_bounds_of_a_flat_part_cut_by_a_wide_clip() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <g id="part-flap">
+            <clipPath id="cut"><rect x="-400" y="-400" width="800" height="450"/></clipPath>
+            <g clip-path="url(#cut)"><rect x="20" y="20" width="60" height="30" fill="role:ink"/></g>
+        </g>
+        <circle id="anchor-origin" cx="50" cy="50" r="1"/>
+        <circle id="anchor-pivot-flap" cx="50" cy="50" r="1"/>
+    </svg>"#;
+    let flat = |at: [f64; 2], scale_y: f64| {
+        InstanceSpec::new("drawing", "drawing", at).part(
+            "flap",
+            svgoat::state::PartState {
+                scale_y,
+                ..Default::default()
+            },
+        )
+    };
+    assert!(!painted_warning(drawing, flat([200.0, 150.0], 1.0)));
+    assert!(!painted_warning(drawing, flat([200.0, 150.0], 1e-6)));
+    assert!(
+        !painted_warning(drawing, flat([200.0, 150.0], 0.0)),
+        "a flat part inside the view box paints nothing outside it"
+    );
+    assert!(
+        painted_warning(drawing, flat([380.0, 150.0], 0.0)),
+        "a flat part painted past the edge still warns"
+    );
+}
+
+#[test]
 fn painted_hulls_stay_out_of_serialized_asset_info() {
     let asset = SvgAsset::parse(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g id="part-body"><rect width="10" height="10"/></g></svg>"#,

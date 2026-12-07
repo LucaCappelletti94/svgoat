@@ -328,7 +328,8 @@ pub(crate) fn convex_hull(points: &mut Vec<Point>) {
 
 /// The part of convex polygon `subject` inside convex polygon `window`, either winding.
 ///
-/// A window without area is returned whole, since it still holds the overlap.
+/// A window without area holds its overlap inside the subject, so the region reaches no further
+/// than the subject.
 pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
     fn edges(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
         polygon
@@ -336,16 +337,25 @@ pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
             .copied()
             .zip(polygon.iter().copied().cycle().skip(1))
     }
-    let area: f64 = edges(window)
-        .map(|(start, end)| start.x * end.y - end.x * start.y)
-        .sum();
-    if area == 0.0 {
-        return window.to_vec();
+    fn area(polygon: &[Point]) -> f64 {
+        edges(polygon)
+            .map(|(start, end)| start.x * end.y - end.x * start.y)
+            .sum()
+    }
+    let window_area = area(window);
+    if window_area == 0.0 {
+        // Clip the flat window by the subject, keeping a flat subject whole, so the region stays
+        // inside it.
+        return if area(subject) == 0.0 {
+            subject.to_vec()
+        } else {
+            clip_convex(window, subject)
+        };
     }
     let mut region = subject.to_vec();
     for (start, end) in edges(window) {
         let side = |point: Point| {
-            area.signum()
+            window_area.signum()
                 * ((end.x - start.x) * (point.y - start.y)
                     - (end.y - start.y) * (point.x - start.x))
         };
@@ -433,8 +443,29 @@ mod tests {
         }
         assert_eq!(clip_convex(&subject, &square(20.0, 30.0)), []);
         assert_eq!(clip_convex(&subject, &[]), []);
-        let segment = [Point::new(5.0, 5.0), Point::new(50.0, 5.0)];
-        assert_eq!(clip_convex(&subject, &segment), segment);
+    }
+
+    #[test]
+    fn flat_windows_reach_no_further_than_their_subject() {
+        let square = |low: f64, high: f64| {
+            vec![
+                Point::new(low, low),
+                Point::new(high, low),
+                Point::new(high, high),
+                Point::new(low, high),
+            ]
+        };
+        let subject = square(0.0, 10.0);
+        let inside = [Point::new(5.0, 5.0), Point::new(8.0, 5.0)];
+        assert_eq!(clip_convex(&subject, &inside), inside);
+        let crossing = [Point::new(5.0, 5.0), Point::new(50.0, 5.0)];
+        let overlap = Rect::from_points(clip_convex(&subject, &crossing)).unwrap();
+        assert_eq!(overlap, Rect::new(5.0, 5.0, 5.0, 0.0));
+        let away = [Point::new(5.0, 20.0), Point::new(50.0, 20.0)];
+        assert_eq!(clip_convex(&subject, &away), []);
+        let flat = [Point::new(0.0, 0.0), Point::new(10.0, 0.0)];
+        let other = [Point::new(5.0, 0.0), Point::new(15.0, 0.0)];
+        assert_eq!(clip_convex(&flat, &other), flat);
     }
 
     #[test]
