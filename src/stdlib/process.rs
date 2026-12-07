@@ -642,25 +642,31 @@ fn pulse(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     Ok(())
 }
 
-/// Sweeps a beam over the label, the second target when given and the subject's `label` anchor
-/// otherwise, then ticks it and switches the scanned target to `coded`.
+/// Sweeps a beam over the label, which is the second target when given, else the subject's
+/// `label` anchor, else the subject itself when it is a code label with a `coded` state, then
+/// ticks it and switches the scanned target to `coded`. A beam over a whole label runs between
+/// the centrelines of its outline, one unit in from either side.
 fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let index = context.targets().len().min(2) - 1;
     let target = context.target(index)?;
-    let bounds = target.asset.info().view_box;
-    let center = if index == 1 || target.asset_name == "qr-label" {
-        bounds.center()
-    } else if let Some(anchor) = target.asset.info().anchors.get("label") {
-        *anchor
+    let information = target.asset.info();
+    let bounds = information.view_box;
+    let radius = bounds.width.min(bounds.height) * 0.25;
+    let across = bounds.width / 2.0 - 1.0;
+    let (center, reach) = if index == 1 {
+        (bounds.center(), across)
+    } else if let Some(anchor) = information.anchors.get("label") {
+        (*anchor, radius)
+    } else if information.has_state("coded") {
+        (bounds.center(), across)
     } else {
-        context.warn("target has no label anchor");
+        context.warn("target has no label anchor and no coded state");
         return Ok(());
     };
-    let radius = bounds.width.min(bounds.height) * 0.25;
     let beam = stroke(
         Element::new("line")
-            .with("x1", (center.x - radius).to_string())
-            .with("x2", (center.x + radius).to_string())
+            .with("x1", (center.x - reach).to_string())
+            .with("x2", (center.x + reach).to_string())
             .with("y1", (center.y - radius).to_string())
             .with("y2", (center.y - radius).to_string()),
         2.0,
@@ -700,7 +706,7 @@ fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     };
     let path = context.overlay(check);
     window(context, path, 0.65, 1.0);
-    if target.asset.info().has_state("coded") {
+    if information.has_state("coded") {
         context.set_state(index, context.at(0.7), "coded", context.length() * 0.2)?;
     }
     Ok(())
