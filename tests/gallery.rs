@@ -3,12 +3,12 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use svgoat::{
-    Diagnostic, DiagnosticCode, Rect, Registry, Scene, SceneState, SequenceBuilder, Severity,
-    SvgAsset, Theme, ThemeSpec,
+    Diagnostic, DiagnosticCode, Point, Rect, Registry, Scene, SceneState, SequenceBuilder,
+    Severity, SvgAsset, Theme, ThemeSpec,
     gallery::{Gallery, GalleryConfig, Site},
     state::{InstanceState, OverlayState, PartState},
     theme::{PaintError, Pattern, Role},
-    timeline::Timeline,
+    timeline::{Timeline, Track},
     xml::Element,
 };
 
@@ -263,7 +263,7 @@ fn scene(name: &str) -> ReportScene {
                     .with("width", "20")
                     .with("height", "30"),
             ),
-            tracks: BTreeMap::new(),
+            tracks: BTreeMap::from([("subject".into(), Track::new(Point::default()))]),
         },
         entry,
         exit: SceneState {

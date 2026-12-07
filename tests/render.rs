@@ -285,4 +285,10 @@ fn measured_dashes_skip_unstroked_shapes_and_keep_existing_ids() {
     );
     let gap = difference(&drawn, &half);
     assert!(gap < 0.001, "half drawn line differs by {gap}");
+    let named = r#"<line id="own" x1="10" y1="90" x2="90" y2="90" stroke="black" stroke-width="4" stroke-dasharray="1" stroke-dashoffset="0.5" pathLength="1"/>"#;
+    let gap = difference(
+        named,
+        r#"<line x1="10" y1="90" x2="50" y2="90" stroke="black" stroke-width="4"/>"#,
+    );
+    assert!(gap < 0.001, "half drawn named line differs by {gap}");
 }

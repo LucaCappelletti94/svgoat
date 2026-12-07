@@ -1,6 +1,6 @@
 //! Consumer-facing inventories, storyboards and sequence diagnostics.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,12 +12,18 @@ use svgoat::state::DifferenceKind;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    BuildError, Fade, Join, MismatchPolicy, Params, Rect, Registry, Scene, SceneBuilder, SvgAsset,
-    Theme,
+    BuildError, Fade, InstanceSpec, Join, MismatchPolicy, Params, Rect, Registry, RenderCtx, Scene,
+    SceneBuilder, SvgAsset, Theme, compile,
 };
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 200.0, 100.0);
 const MARKER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><clipPath id="clip"><rect width="10" height="10"/></clipPath></defs><rect width="10" height="10" fill="role:ink" clip-path="url(#clip)"/></svg>"#;
+const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+  <defs><path id="inside" d="M4 -40H36V56H4Z"/></defs>
+  <rect x="2" y="10" width="36" height="48" fill="role:paper" stroke="role:ink"/>
+  <g id="front"><rect x="2" y="30" width="36" height="28" fill="role:paper" stroke="role:ink"/></g>
+  <circle id="anchor-inside" cx="20" cy="56" r="1"/>
+</svg>"#;
 
 /// Supplies a visible marker and the standard motions.
 fn fixture() -> (Registry, Theme) {
@@ -63,6 +69,114 @@ fn moving(
             .unwrap()
             .output,
     )
+}
+
+/// Whether `node` or an ancestor declares `stroke-width` in its `style`.
+fn styled_stroke(node: roxmltree::Node<'_, '_>) -> bool {
+    node.attribute("style").is_some_and(|style| {
+        style
+            .split(';')
+            .any(|declaration| declaration.trim_start().starts_with("stroke-width"))
+    })
+}
+
+/// Panics where `svg`, rendered from `scene` with names starting with `prefix`, lacks the id of an
+/// animated element or carries any other id nothing in it points to, points to an id it lacks, or
+/// carries an identity transform, a group with no attributes, or a `stroke-width` attribute equal
+/// to the one it inherits.
+fn assert_lean(svg: &str, scene: &dyn Scene, prefix: &str) {
+    let document = roxmltree::Document::parse(svg).unwrap();
+    let timeline = scene.timeline();
+    let animated: BTreeSet<String> = timeline
+        .tracks
+        .keys()
+        .filter(|key| timeline.root.find(key).is_some())
+        .map(|key| format!("{prefix}{key}"))
+        .collect();
+    let mut ids = BTreeSet::new();
+    let mut references = BTreeSet::new();
+    for node in document.descendants().filter(roxmltree::Node::is_element) {
+        for attribute in node.attributes() {
+            let value = attribute.value();
+            if attribute.name() == "id" {
+                ids.insert(value.to_owned());
+            } else if attribute.name() == "href" {
+                references.extend(value.strip_prefix('#'));
+            }
+            for (_, rest) in value
+                .match_indices("url(#")
+                .map(|(at, _)| value.split_at(at + 5))
+            {
+                references.insert(&rest[..rest.find(')').unwrap()]);
+            }
+        }
+        let name = node.tag_name().name();
+        assert!(
+            name != "g" || node.attributes().len() > 0,
+            "bare group in {svg}"
+        );
+        assert_ne!(
+            node.attribute("transform"),
+            Some("matrix(1 0 0 1 0 0)"),
+            "{svg}"
+        );
+        if let Some(width) = node.attribute("stroke-width")
+            && !styled_stroke(node)
+            && let Some(holder) = node
+                .ancestors()
+                .skip(1)
+                .find(|ancestor| ancestor.has_attribute("stroke-width") || styled_stroke(*ancestor))
+        {
+            assert!(
+                styled_stroke(holder) || holder.attribute("stroke-width") != Some(width),
+                "inherited stroke-width {width} repeated in {svg}"
+            );
+        }
+    }
+    assert!(!references.is_empty(), "{svg}");
+    for reference in &references {
+        assert!(ids.contains(*reference), "{reference} in {svg}");
+    }
+    for id in &ids {
+        assert!(
+            animated.contains(id) || references.contains(id.as_str()),
+            "{id} in {svg}"
+        );
+    }
+    assert!(animated.is_subset(&ids), "{animated:?} in {svg}");
+}
+
+#[test]
+fn renders_name_only_animated_and_referenced_elements_and_drop_inert_wrappers() {
+    let (mut registry, theme) = fixture();
+    registry.register_asset("jar", SvgAsset::parse(JAR).unwrap());
+    let scene = SceneBuilder::new("pour", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("jar", "jar", [60.0, 90.0])
+        .instance_spec(
+            InstanceSpec::new("marker", "marker", [60.0, 80.0])
+                .inside("jar")
+                .scale(2.0),
+        )
+        .instance("loose", "marker", [150.0, 50.0])
+        .step(
+            "move",
+            &["loose"],
+            0.0,
+            2.0,
+            Params::new().with("to", [180.0, 50.0]),
+        )
+        .build()
+        .unwrap()
+        .output;
+    assert_lean(
+        scene.render(&RenderCtx::default()).as_str(),
+        &scene,
+        "svgoat-pour--",
+    );
+    for time in [0.0, 1.0, 2.0] {
+        let frame = compile::frame(scene.timeline(), time, &RenderCtx::default());
+        assert_lean(frame.as_str(), &scene, "svgoat-");
+    }
 }
 
 #[test]
