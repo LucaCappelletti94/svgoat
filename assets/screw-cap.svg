@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 14" fill="role:ink/25" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 14" data-tags="closure" fill="role:ink/25" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <rect x="1" y="1" width="28" height="12" rx="2"/>
   <path d="M6 4V10M12 4V10M18 4V10M24 4V10" fill="none"/>
   <circle id="anchor-origin" cx="15" cy="13" r="1"/>
