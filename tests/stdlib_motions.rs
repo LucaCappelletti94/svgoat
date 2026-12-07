@@ -721,14 +721,15 @@ fn snap_sends_thumbnail_to_each_corner() {
 
 #[test]
 fn scan_without_label_warns_and_preserves_state() {
-    let source = SUBJECT.replace("anchor-label", "anchor-other");
+    let source = SUBJECT
+        .replace("anchor-label", "anchor-other")
+        .replace("state-coded", "state-other");
     let built = variant("scan", Params::new(), &source, &["subject"]).unwrap();
-    assert!(
-        built
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("target has no label anchor"))
-    );
+    assert!(built.diagnostics.iter().any(|diagnostic| {
+        diagnostic
+            .message
+            .ends_with("target has no label anchor and no coded state")
+    }));
     assert_eq!(built.output.entry_state(), built.output.exit_state());
 }
 
@@ -738,8 +739,8 @@ fn scan_draws_its_check_without_bundled_indicator_assets() {
     let mut registry = Registry::empty();
     svgoat::stdlib::process::register(&mut registry);
     registry.register_asset(
-        "qr-label",
-        SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60"><rect width="40" height="60" fill="role:ink"/></svg>"#).unwrap(),
+        "sample-code",
+        SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="coded"><rect width="40" height="60" fill="role:ink"/><g id="state-blank"/><g id="state-coded"/></svg>"#).unwrap(),
     );
     let built = SceneBuilder::new(
         "scan",
@@ -748,11 +749,17 @@ fn scan_draws_its_check_without_bundled_indicator_assets() {
         &registry,
         &theme,
     )
-    .instance("subject", "qr-label", [120.0, 130.0])
+    .instance_spec(InstanceSpec::new("subject", "sample-code", [120.0, 130.0]).state("blank"))
     .step("scan", &["subject"], 0.5, 3.5, Params::new())
     .build()
     .unwrap();
     assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    assert_eq!(
+        built.output.exit_state().instances["subject"]
+            .state
+            .as_deref(),
+        Some("coded")
+    );
     near(
         built.output.timeline().tracks["subject--ov0"]
             .pose_at(2.45)
@@ -770,6 +777,53 @@ fn scan_draws_its_check_without_bundled_indicator_assets() {
         drawing.elements().next().unwrap().get("d"),
         Some("M10 30 l7 6 l13 -12")
     );
+}
+
+#[test]
+fn scan_sweeps_each_standard_code_label_across_its_width() {
+    let (_, theme) = setup();
+    let registry = Registry::standard();
+    for (name, width) in [
+        ("qr-label", 18.0),
+        ("barcode-label", 26.0),
+        ("data-matrix-label", 18.0),
+    ] {
+        let built = SceneBuilder::new(
+            "scan",
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            Duration::from_secs(4),
+            &registry,
+            &theme,
+        )
+        .instance_spec(InstanceSpec::new("subject", name, [120.0, 130.0]).state("blank"))
+        .step("scan", &["subject"], 0.5, 3.5, Params::new())
+        .build()
+        .unwrap();
+        assert!(
+            built.diagnostics.is_empty(),
+            "{name} {:?}",
+            built.diagnostics
+        );
+        assert_eq!(
+            built.output.exit_state().instances["subject"]
+                .state
+                .as_deref(),
+            Some("coded"),
+            "{name}"
+        );
+        let beam = built.output.timeline().root.find("subject--ov0").unwrap();
+        let line = beam.elements().next().unwrap();
+        let coordinate = |attribute: &str| line.get(attribute).unwrap().parse::<f64>().unwrap();
+        near(coordinate("x1"), 1.0);
+        near(coordinate("x2"), width - 1.0);
+        near(coordinate("y1"), 4.5);
+        near(
+            built.output.timeline().tracks["subject--ov0"]
+                .pose_at(2.45)
+                .translate_y,
+            9.0,
+        );
+    }
 }
 
 const PACKET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
@@ -1090,33 +1144,39 @@ fn scan_with_a_label_target_codes_the_label_riding_the_subject() {
     let (_, theme) = setup();
     let mut standard = Registry::standard();
     standard.register_asset("tube", SvgAsset::parse(SUBJECT).unwrap());
-    let scene = |targets: &[&str]| {
-        SceneBuilder::new(
-            "scan",
-            Rect::new(0.0, 0.0, 400.0, 300.0),
-            Duration::from_secs(4),
-            &standard,
-            &theme,
-        )
-        .instance("subject", "tube", [120.0, 230.0])
-        .instance_spec(
-            InstanceSpec::new("label", "qr-label", [0.0, 0.0])
-                .attach("subject", "label")
-                .state("blank"),
-        )
-        .step("scan", targets, 0.5, 3.5, Params::new())
-        .build()
-    };
-    let built = scene(&["subject", "label"]).unwrap();
-    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
-    let exit = built.output.exit_state();
-    assert_eq!(exit.instances["label"].state.as_deref(), Some("coded"));
-    assert_eq!(exit.instances["subject"].state.as_deref(), Some("open"));
-    let tracks = &built.output.timeline().tracks;
-    assert!(tracks.contains_key("label--ov0"));
-    assert!(!tracks.keys().any(|name| name.starts_with("subject--ov")));
-    assert!(matches!(
-        scene(&["subject", "label", "subject"]),
-        Err(BuildError::TargetCount { got: 3, expected, .. }) if expected == "1 to 2"
-    ));
+    for label in ["qr-label", "barcode-label", "data-matrix-label"] {
+        let scene = |targets: &[&str]| {
+            SceneBuilder::new(
+                "scan",
+                Rect::new(0.0, 0.0, 400.0, 300.0),
+                Duration::from_secs(4),
+                &standard,
+                &theme,
+            )
+            .instance("subject", "tube", [120.0, 230.0])
+            .instance_spec(
+                InstanceSpec::new("label", label, [0.0, 0.0])
+                    .attach("subject", "label")
+                    .state("blank"),
+            )
+            .step("scan", targets, 0.5, 3.5, Params::new())
+            .build()
+        };
+        let built = scene(&["subject", "label"]).unwrap();
+        assert!(
+            built.diagnostics.is_empty(),
+            "{label} {:?}",
+            built.diagnostics
+        );
+        let exit = built.output.exit_state();
+        assert_eq!(exit.instances["label"].state.as_deref(), Some("coded"));
+        assert_eq!(exit.instances["subject"].state.as_deref(), Some("open"));
+        let tracks = &built.output.timeline().tracks;
+        assert!(tracks.contains_key("label--ov0"));
+        assert!(!tracks.keys().any(|name| name.starts_with("subject--ov")));
+        assert!(matches!(
+            scene(&["subject", "label", "subject"]),
+            Err(BuildError::TargetCount { got: 3, expected, .. }) if expected == "1 to 2"
+        ));
+    }
 }

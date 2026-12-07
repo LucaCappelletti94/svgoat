@@ -22,6 +22,14 @@ pub fn register(registry: &mut Registry) {
         ("tag", include_str!("../../assets/tag.svg")),
         ("dial", include_str!("../../assets/dial.svg")),
         ("qr-label", include_str!("../../assets/qr-label.svg")),
+        (
+            "barcode-label",
+            include_str!("../../assets/barcode-label.svg"),
+        ),
+        (
+            "data-matrix-label",
+            include_str!("../../assets/data-matrix-label.svg"),
+        ),
         ("phone", include_str!("../../assets/phone.svg")),
         ("hand", include_str!("../../assets/hand.svg")),
         ("arrow", include_str!("../../assets/arrow.svg")),

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" data-default-state="coded" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="1" y="1" width="16" height="16" rx="1"/>
+  <g id="state-blank"/>
+  <g id="state-coded" stroke="none" fill="role:ink">
+    <path d="M3 3.5A0.5 0.5 0 0 1 4 3.5V14H14.5A0.5 0.5 0 0 1 14.5 15H3.8A0.8 0.8 0 0 1 3 14.2Z"/>
+    <rect x="5" y="3" width="1" height="1" rx="0.3"/>
+    <rect x="7" y="3" width="1" height="1" rx="0.3"/>
+    <rect x="9" y="3" width="1" height="1" rx="0.3"/>
+    <rect x="11" y="3" width="1" height="1" rx="0.3"/>
+    <rect x="13" y="3" width="1" height="1" rx="0.3"/>
+    <rect x="14" y="4" width="1" height="1" rx="0.3"/>
+    <rect x="14" y="6" width="1" height="1" rx="0.3"/>
+    <rect x="14" y="8" width="1" height="1" rx="0.3"/>
+    <rect x="14" y="10" width="1" height="1" rx="0.3"/>
+    <rect x="14" y="12" width="1" height="1" rx="0.3"/>
+    <rect x="5" y="5" width="2" height="1" rx="0.3"/>
+    <rect x="8" y="5" width="1" height="2" rx="0.3"/>
+    <rect x="11" y="6" width="2" height="1" rx="0.3"/>
+    <rect x="5" y="8" width="1" height="2" rx="0.3"/>
+    <rect x="7" y="8" width="2" height="1" rx="0.3"/>
+    <rect x="10" y="9" width="2" height="1" rx="0.3"/>
+    <rect x="6" y="11" width="2" height="1" rx="0.3"/>
+    <rect x="9" y="11" width="1" height="2" rx="0.3"/>
+    <rect x="12" y="11" width="1" height="2" rx="0.3"/>
+    <rect x="5" y="12" width="1" height="1" rx="0.3"/>
+  </g>
+  <circle id="anchor-origin" cx="9" cy="9" r="1"/>
+</svg>
