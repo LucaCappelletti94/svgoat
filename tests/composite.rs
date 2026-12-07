@@ -127,11 +127,11 @@ fn registry() -> Registry {
 /// A step as animation, targets, start, end and params.
 type Step<'a> = (&'a str, &'a [&'a str], f64, f64, Params);
 
-/// A scene of boxes `item` and `dock` and tool `capper`, with mark `pier`, running `steps`.
+/// A scene of screw cap `item`, box `dock` and tool `capper`, with mark `pier`, running `steps`.
 fn scene(registry: &Registry, steps: &[Step<'_>]) -> Result<StandardScene, BuildError> {
     let theme = theme();
     let mut builder = SceneBuilder::new("dock", VIEW, Duration::from_secs(4), registry, &theme)
-        .instance("item", "box", [100.0, 100.0])
+        .instance("item", "screw-cap", [100.0, 100.0])
         .instance("dock", "box", [300.0, 100.0])
         .instance("capper", "capper", [200.0, 250.0])
         .mark("pier", [250.0, 80.0]);

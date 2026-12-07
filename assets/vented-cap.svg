@@ -1,7 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 19" data-tags="closure" fill="role:ink/25" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <rect x="9" y="1" width="12" height="6" rx="1" fill="role:paper"/>
   <path d="M13 3V5M17 3V5" fill="none"/>
-  <rect x="1" y="6" width="28" height="12" rx="2"/>
-  <path d="M6 9V15M24 9V15" fill="none"/>
+  <g id="part-grip">
+    <rect x="1" y="6" width="28" height="12" rx="2"/>
+    <g id="part-rib-0"><path d="M2.07 9V15" fill="none"/></g>
+    <g id="part-rib-1"><path d="M9.64 9V15" fill="none"/></g>
+    <g id="part-rib-2"><path d="M20.36 9V15" fill="none"/></g>
+    <g id="part-rib-3"><path d="M27.93 9V15" fill="none"/></g>
+  </g>
   <circle id="anchor-origin" cx="15" cy="18" r="1"/>
 </svg>
