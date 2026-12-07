@@ -51,6 +51,8 @@ const CONTRACTS: &[Contract] = &[
     ("qr-label", &[], &["blank", "coded"], &[]),
     ("barcode-label", &[], &["blank", "coded"], &[]),
     ("data-matrix-label", &[], &["blank", "coded"], &[]),
+    ("scan-line", &[], &[], &[]),
+    ("scan-bracket", &[], &[], &["pivot"]),
     (
         "phone",
         &["screen"],

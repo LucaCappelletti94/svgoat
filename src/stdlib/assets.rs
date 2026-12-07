@@ -30,6 +30,11 @@ pub fn register(registry: &mut Registry) {
             "data-matrix-label",
             include_str!("../../assets/data-matrix-label.svg"),
         ),
+        ("scan-line", include_str!("../../assets/scan-line.svg")),
+        (
+            "scan-bracket",
+            include_str!("../../assets/scan-bracket.svg"),
+        ),
         ("phone", include_str!("../../assets/phone.svg")),
         ("hand", include_str!("../../assets/hand.svg")),
         ("arrow", include_str!("../../assets/arrow.svg")),

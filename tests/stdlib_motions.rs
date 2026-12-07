@@ -5,7 +5,7 @@ use std::time::Duration;
 use svgoat::scene::StandardScene;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    BuildError, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder, SvgAsset, Theme,
+    BuildError, Built, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder, SvgAsset, Theme,
 };
 
 const SUBJECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
@@ -1208,5 +1208,254 @@ fn scan_with_a_label_target_codes_the_label_riding_the_subject() {
             scene(&["subject", "label", "subject"]),
             Err(BuildError::TargetCount { got: 3, expected, .. }) if expected == "1 to 2"
         ));
+    }
+}
+
+/// Builds a scene of 5 s with one `motion` step over `span` on tubes standing at `instances`.
+fn staged(
+    instances: &[(&str, [f64; 2])],
+    motion: &str,
+    span: (f64, f64),
+    params: Params,
+) -> Result<Built<StandardScene>, BuildError> {
+    let (registry, theme) = setup();
+    let mut builder = SceneBuilder::new(
+        "timed",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(5),
+        &registry,
+        &theme,
+    );
+    for (id, at) in instances {
+        builder = builder.instance(*id, "tube", *at);
+    }
+    let targets: Vec<&str> = instances.iter().map(|(id, _)| *id).collect();
+    let built = builder
+        .step(motion, &targets, span.0, span.1, params)
+        .build()?;
+    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    Ok(built)
+}
+
+/// Asserts the offset, turn and size of `track` at each of `poses`.
+fn poses(built: &Built<StandardScene>, track: &str, poses: &[(f64, [f64; 4])]) {
+    let track = &built.output.timeline().tracks[track];
+    for &(time, [across, down, turn, size]) in poses {
+        let pose = track.pose_at(time);
+        for (actual, expected) in [
+            (pose.translate_x, across),
+            (pose.translate_y, down),
+            (pose.rotate, turn),
+            (pose.scale_x, size),
+            (pose.scale_y, size),
+        ] {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "{time} s: {actual} != {expected}"
+            );
+        }
+    }
+}
+
+const LOAD: [(&str, [f64; 2]); 2] = [("load", [200.0, 70.0]), ("container", [200.0, 230.0])];
+const LID: [(&str, [f64; 2]); 2] = [("lid", [150.0, 200.0]), ("container", [150.0, 210.0])];
+const SCANNER: [(&str, [f64; 2]); 5] = [
+    ("line", [110.0, 60.0]),
+    ("north-west", [62.0, 66.0]),
+    ("north-east", [178.0, 66.0]),
+    ("south-east", [178.0, 112.0]),
+    ("south-west", [62.0, 112.0]),
+];
+
+fn fall() -> Params {
+    Params::new().with("fall", 160.0)
+}
+
+fn swing() -> Params {
+    Params::new()
+        .with("from", [95.0, -135.0])
+        .with("hover", [7.0, -18.0])
+        .with("turn", -14.0)
+}
+
+fn travel() -> Params {
+    Params::new().with("travel", 34.0)
+}
+
+#[test]
+fn pop_hides_its_targets_until_they_swell_past_their_size_and_settle() {
+    let built = staged(
+        &[("check", [200.0, 120.0]), ("cross", [280.0, 120.0])],
+        "pop",
+        (4.4, 4.72),
+        Params::new(),
+    )
+    .unwrap();
+    for track in ["check", "cross"] {
+        poses(
+            &built,
+            track,
+            &[
+                (0.0, [0.0, 0.0, 0.0, 0.0]),
+                (4.4, [0.0, 0.0, 0.0, 0.0]),
+                (4.58, [0.0, 0.0, 0.0, 1.18]),
+                (4.72, [0.0, 0.0, 0.0, 1.0]),
+                (5.0, [0.0, 0.0, 0.0, 1.0]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn drop_in_tips_the_load_and_drops_it_into_a_container_that_gives() {
+    let built = staged(&LOAD, "drop-in", (0.5, 1.65), fall()).unwrap();
+    poses(
+        &built,
+        "load",
+        &[
+            (0.5, [0.0, 0.0, 0.0, 1.0]),
+            (0.75, [-6.0, -5.0, -8.0, 1.0]),
+            (1.25, [0.0, 160.0, 0.0, 1.0]),
+            (5.0, [0.0, 160.0, 0.0, 1.0]),
+        ],
+    );
+    poses(
+        &built,
+        "container",
+        &[
+            (1.25, [0.0, 0.0, 0.0, 1.0]),
+            (1.33, [0.0, 3.0, 0.0, 1.0]),
+            (1.65, [0.0, 0.0, 0.0, 1.0]),
+        ],
+    );
+}
+
+#[test]
+fn drop_in_takes_its_tip_and_give_from_parameters_and_gives_a_named_part() {
+    let params = fall()
+        .with("tip", [-10.0, -8.0])
+        .with("tilt", -12.0)
+        .with("give", 6.0)
+        .with("part", "liquid");
+    let built = staged(&LOAD, "drop-in", (0.5, 1.65), params).unwrap();
+    poses(&built, "load", &[(0.75, [-10.0, -8.0, -12.0, 1.0])]);
+    poses(
+        &built,
+        "container--part-liquid",
+        &[(1.33, [0.0, 6.0, 0.0, 1.0]), (1.65, [0.0, 0.0, 0.0, 1.0])],
+    );
+    assert!(!built.output.timeline().tracks["container"].is_animated());
+}
+
+#[test]
+fn seat_shows_a_waiting_lid_swings_it_to_hover_and_seats_it_level() {
+    let built = staged(&LID, "seat", (1.6, 2.8), swing()).unwrap();
+    let lid = &built.output.timeline().tracks["lid"];
+    for (time, opacity) in [(0.0, 0.0), (1.6, 0.0), (1.7, 1.0), (5.0, 1.0)] {
+        near(lid.pose_at(time).opacity, opacity);
+    }
+    poses(
+        &built,
+        "lid",
+        &[
+            (1.7, [95.0, -135.0, -14.0, 1.0]),
+            (2.1, [7.0, -18.0, -14.0, 1.0]),
+            (2.2, [7.0, -18.0, -14.0, 1.0]),
+            (2.4, [0.0, 0.0, 0.0, 1.0]),
+            (2.48, [0.0, 3.0, 0.0, 1.0]),
+            (2.8, [0.0, 0.0, 0.0, 1.0]),
+        ],
+    );
+    poses(
+        &built,
+        "container",
+        &[
+            (2.4, [0.0, 0.0, 0.0, 1.0]),
+            (2.48, [0.0, 3.0, 0.0, 1.0]),
+            (2.8, [0.0, 0.0, 0.0, 1.0]),
+        ],
+    );
+    let given = staged(&LID, "seat", (1.6, 2.8), swing().with("give", 6.0)).unwrap();
+    for track in ["lid", "container"] {
+        poses(&given, track, &[(2.48, [0.0, 6.0, 0.0, 1.0])]);
+    }
+}
+
+#[test]
+fn read_code_closes_brackets_on_their_corners_and_sweeps_the_line_down() {
+    let built = staged(&SCANNER, "read-code", (2.9, 4.35), travel()).unwrap();
+    for (bracket, turn, (across, down)) in [
+        ("north-west", 0.0, (-3.0, -3.0)),
+        ("north-east", 90.0, (3.0, -3.0)),
+        ("south-east", 180.0, (3.0, 3.0)),
+        ("south-west", 270.0, (-3.0, 3.0)),
+    ] {
+        poses(
+            &built,
+            bracket,
+            &[
+                (0.0, [across, down, turn, 0.0]),
+                (2.9, [across, down, turn, 0.0]),
+                (3.22, [0.0, 0.0, turn, 1.0]),
+                (4.1, [0.0, 0.0, turn, 1.0]),
+                (4.35, [0.0, 0.0, turn, 0.0]),
+            ],
+        );
+    }
+    poses(
+        &built,
+        "line",
+        &[
+            (3.15, [0.0, 0.0, 0.0, 0.0]),
+            (3.47, [0.0, 0.0, 0.0, 1.0]),
+            (3.5, [0.0, 0.0, 0.0, 1.0]),
+            (4.0, [0.0, 34.0, 0.0, 1.0]),
+            (4.15, [0.0, 34.0, 0.0, 0.0]),
+        ],
+    );
+    let opened = staged(
+        &SCANNER,
+        "read-code",
+        (2.9, 4.35),
+        travel().with("open", 5.0),
+    )
+    .unwrap();
+    poses(&opened, "south-east", &[(2.9, [5.0, 5.0, 180.0, 0.0])]);
+}
+
+#[test]
+fn timed_motions_refuse_a_step_shorter_than_their_beats() {
+    for (motion, instances, params) in [
+        ("pop", &LOAD[..1], Params::new()),
+        ("drop-in", &LOAD[..], fall()),
+        ("seat", &LID[..], swing()),
+        ("read-code", &SCANNER[..], travel()),
+    ] {
+        assert!(staged(instances, motion, (1.0, 2.1), params.clone()).is_ok());
+        assert!(
+            matches!(
+                staged(instances, motion, (1.0, 1.1), params),
+                Err(BuildError::Animation { .. })
+            ),
+            "{motion}"
+        );
+    }
+}
+
+#[test]
+fn timed_motions_refuse_a_missing_required_parameter() {
+    for (motion, instances, params) in [
+        ("drop-in", &LOAD[..], Params::new()),
+        ("seat", &LID[..], Params::new().with("from", [95.0, -135.0])),
+        ("seat", &LID[..], Params::new().with("hover", [7.0, -18.0])),
+        ("read-code", &SCANNER[..], Params::new()),
+    ] {
+        assert!(
+            matches!(
+                staged(instances, motion, (1.0, 2.1), params),
+                Err(BuildError::Animation { .. })
+            ),
+            "{motion}"
+        );
     }
 }
