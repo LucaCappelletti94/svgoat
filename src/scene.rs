@@ -19,7 +19,7 @@ use crate::diagnostic::{
     BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError,
     Severity,
 };
-use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull};
+use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull, misses};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
@@ -911,7 +911,7 @@ struct BoundsSample {
     overhang: f64,
     /// Opaque enough to be seen.
     shown: bool,
-    /// Its turned box misses the view box.
+    /// No painted point lies inside the view box.
     outside: bool,
 }
 
@@ -1038,6 +1038,15 @@ fn octagon(ellipse: Ellipse) -> [Point; 8] {
             (first_reach * second.y - second_reach * first.y) / std::f64::consts::FRAC_1_SQRT_2,
             (second_reach * first.x - first_reach * second.x) / std::f64::consts::FRAC_1_SQRT_2,
         )
+    })
+}
+
+/// `view` grown by [`octagon`] about `stroke`, holding every vertex whose stroke may paint inside it.
+fn widened(view: &Rect, stroke: Ellipse) -> [Point; 8] {
+    let (octagon, corners) = (octagon(stroke), view.corners());
+    std::array::from_fn(|side| {
+        let corner = corners[(side / 2 + 2) % 4];
+        Point::new(corner.x + octagon[side].x, corner.y + octagon[side].y)
     })
 }
 
@@ -3886,7 +3895,7 @@ impl<'a> Compositor<'a> {
         time: f64,
         pose: &dyn Fn(&Slot, f64) -> Pose,
         static_scale: f64,
-    ) -> (impl Iterator<Item = Point> + 'h, Ellipse) {
+    ) -> (impl Iterator<Item = Point> + Clone + 'h, Ellipse) {
         let frame = hull
             .part
             .as_deref()
@@ -3973,6 +3982,7 @@ impl<'a> Compositor<'a> {
                 shape.iter().map(|&point| affine.apply(point)).collect()
             })
             .collect();
+        let mut outside = true;
         let overhang = info
             .painted_hulls
             .iter()
@@ -3981,25 +3991,31 @@ impl<'a> Compositor<'a> {
                     let (points, stroke) =
                         self.hull_points(index, hull, frame, time, pose, static_scale);
                     let reach = stroke.half_extents();
-                    return points
+                    let overhang = points
+                        .clone()
                         .map(|point| overhang(point, reach))
                         .fold(0.0, f64::max);
+                    outside = outside && overhang > 0.0 && misses(&points, &widened(&view, stroke));
+                    return overhang;
                 }
-                windows
+                let region = windows.iter().fold(
+                    self.painted_region(index, hull, frame, time, pose, static_scale),
+                    |region, window| clip_convex(&region, window),
+                );
+                let overhang = region
                     .iter()
-                    .fold(
-                        self.painted_region(index, hull, frame, time, pose, static_scale),
-                        |region, window| clip_convex(&region, window),
-                    )
-                    .into_iter()
-                    .map(|point| overhang(point, (0.0, 0.0)))
-                    .fold(0.0, f64::max)
+                    .map(|&point| overhang(point, (0.0, 0.0)))
+                    .fold(0.0, f64::max);
+                outside = outside
+                    && (overhang > 0.0 || region.is_empty())
+                    && misses(&region.into_iter(), &view.corners());
+                overhang
             })
             .fold(0.0, f64::max);
         BoundsSample {
             overhang,
             shown: frame.opacity > 0.01,
-            outside: !frame.affine.apply_rect(&info.view_box).intersects(&view),
+            outside,
         }
     }
 
