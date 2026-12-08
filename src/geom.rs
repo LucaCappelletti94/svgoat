@@ -342,11 +342,27 @@ pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
             .map(|(start, end)| start.x * end.y - end.x * start.y)
             .sum()
     }
+    /// Whether every point of `polygon` lies on one straight line, so it encloses no area.
+    fn is_flat(polygon: &[Point]) -> bool {
+        let Some(first) = polygon.first().copied() else {
+            return true;
+        };
+        let second = polygon
+            .iter()
+            .copied()
+            .find(|point| *point != first)
+            .unwrap_or(first);
+        polygon.iter().copied().all(|point| {
+            let cross = (second.x - first.x) * (point.y - first.y)
+                - (second.y - first.y) * (point.x - first.x);
+            cross == 0.0
+        })
+    }
     let window_area = area(window);
-    if window_area == 0.0 {
+    if is_flat(window) {
         // Clip the flat window by the subject, keeping a flat subject whole, so the region stays
         // inside it.
-        return if area(subject) == 0.0 {
+        return if is_flat(subject) {
             subject.to_vec()
         } else {
             clip_convex(window, subject)
@@ -466,6 +482,20 @@ mod tests {
         let flat = [Point::new(0.0, 0.0), Point::new(10.0, 0.0)];
         let other = [Point::new(5.0, 0.0), Point::new(15.0, 0.0)];
         assert_eq!(clip_convex(&flat, &other), flat);
+    }
+
+    #[test]
+    fn a_flat_subject_whose_rounded_area_is_not_zero_is_kept_whole() {
+        // A flat outline whose shoelace sum does not cancel to exactly zero.
+        let height = 108.92;
+        let subject = [
+            Point::new(43.84, height),
+            Point::new(196.16, height),
+            Point::new(149.12, height),
+            Point::new(90.88, height),
+        ];
+        let window = [Point::new(-462.4, height), Point::new(433.6, height)];
+        assert_eq!(clip_convex(&subject, &window), subject);
     }
 
     #[test]
