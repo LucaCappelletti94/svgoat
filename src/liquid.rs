@@ -58,29 +58,30 @@ fn wrapped(angle: f64) -> f64 {
     if turned > PI { turned - TAU } else { turned }
 }
 
+/// Each side of `polygon` as its two ends in order, the closing side first.
+fn sides(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+    polygon
+        .last()
+        .into_iter()
+        .chain(polygon)
+        .copied()
+        .zip(polygon.iter().copied())
+}
+
 /// Area enclosed by `polygon`, whichever way it winds.
 fn area(polygon: &[Point]) -> f64 {
-    let Some(&last) = polygon.last() else {
-        return 0.0;
-    };
-    let mut previous = last;
-    let mut twice = 0.0;
-    for &point in polygon {
-        twice += previous.x * point.y - point.x * previous.y;
-        previous = point;
-    }
-    twice.abs() / 2.0
+    sides(polygon)
+        .map(|(previous, point)| previous.x * point.y - point.x * previous.y)
+        .sum::<f64>()
+        .abs()
+        / 2.0
 }
 
 /// The part of `polygon` where `point · normal` is at least `level`.
 fn clip(polygon: &[Point], normal: Point, level: f64) -> Vec<Point> {
-    let Some(&last) = polygon.last() else {
-        return Vec::new();
-    };
     let mut kept = Vec::with_capacity(polygon.len() + 2);
-    let (mut previous, mut previous_side) = (last, dot(last, normal) - level);
-    for &point in polygon {
-        let side = dot(point, normal) - level;
+    for (previous, point) in sides(polygon) {
+        let (previous_side, side) = (dot(previous, normal) - level, dot(point, normal) - level);
         if (previous_side >= 0.0) != (side >= 0.0) {
             let fraction = previous_side / (previous_side - side);
             kept.push(Point::new(
@@ -91,7 +92,6 @@ fn clip(polygon: &[Point], normal: Point, level: f64) -> Vec<Point> {
         if side >= 0.0 {
             kept.push(point);
         }
-        (previous, previous_side) = (point, side);
     }
     kept
 }
@@ -239,22 +239,16 @@ fn placed(normal: Point, position: f64, depth: f64) -> Point {
 
 /// Whether `point` lies inside `polygon` by the even-odd rule.
 fn encloses(polygon: &[Point], point: Point) -> bool {
-    let Some(&last) = polygon.last() else {
-        return false;
-    };
-    let mut previous = last;
-    let mut inside = false;
-    for &corner in polygon {
-        if (corner.y > point.y) != (previous.y > point.y)
-            && point.x
-                < corner.x
-                    + (previous.x - corner.x) * (point.y - corner.y) / (previous.y - corner.y)
-        {
-            inside = !inside;
-        }
-        previous = corner;
-    }
-    inside
+    sides(polygon)
+        .filter(|&(previous, corner)| {
+            (corner.y > point.y) != (previous.y > point.y)
+                && point.x
+                    < corner.x
+                        + (previous.x - corner.x) * (point.y - corner.y) / (previous.y - corner.y)
+        })
+        .count()
+        % 2
+        == 1
 }
 
 /// Number of half waves across the surface of the odd mode at `index`, from the third on.
@@ -313,10 +307,16 @@ struct Pull {
     turn: f64,
 }
 
+/// Whether `frame` flattens the plane onto a line or a point.
+fn flattens(frame: &Affine) -> bool {
+    let [a, b, c, d, ..] = frame.matrix();
+    (a * d - b * c).abs() <= 1e-9
+}
+
 /// Angle in the scene of the first axis of `frame`, `None` while `frame` flattens the plane.
 fn heading(frame: &Affine) -> Option<f64> {
-    let [a, b, c, d, ..] = frame.matrix();
-    ((a * d - b * c).abs() > 1e-9).then(|| b.atan2(a))
+    let [a, b, ..] = frame.matrix();
+    (!flattens(frame)).then(|| b.atan2(a))
 }
 
 /// A liquid in a vessel whose units `frame` maps to the scene at every instant, holding the area
@@ -347,6 +347,11 @@ struct Shape {
 }
 
 impl Shape {
+    /// Whether there is liquid enough to swing.
+    fn swings(&self) -> bool {
+        self.depth > 1e-6
+    }
+
     /// Angular frequency of the odd mode of `half_waves` under a pull of `strength`.
     fn frequency(&self, strength: f64, half_waves: f64) -> f64 {
         let number = half_waves * PI / self.width;
@@ -377,9 +382,13 @@ impl Sloshed<'_> {
         }
     }
 
-    /// The liquid under a straight surface whose normal points at `angle` in the scene.
+    /// The liquid under a straight surface whose normal points at `angle` in the scene, `None`
+    /// while the frame flattens the plane.
     fn shape(&self, angle: f64, time: f64) -> Option<Shape> {
         let frame = (self.frame)(time);
+        if flattens(&frame) {
+            return None;
+        }
         let [a, b, c, d, ..] = frame.matrix();
         let scene_normal = Point::new(angle.cos(), angle.sin());
         let pulled = Point::new(
@@ -387,17 +396,11 @@ impl Sloshed<'_> {
             c * scene_normal.x + d * scene_normal.y,
         );
         let stretch = pulled.x.hypot(pulled.y);
-        if stretch < 1e-12 {
-            return None;
-        }
         let normal = unit(pulled);
         let amount = (self.amount)(time);
         let level = self.vessel.level(normal, amount);
         let along = Point::new(normal.y, -normal.x);
-        let (low, high) = self
-            .vessel
-            .chord(normal, level)
-            .unwrap_or_else(|| extent(&self.vessel.outline, along));
+        let (low, high) = self.vessel.chord(normal, level).unwrap_or_default();
         let mapped = Point::new(a * along.x + c * along.y, b * along.x + d * along.y);
         let scale = mapped.x.hypot(mapped.y);
         let width = (high - low) * scale;
@@ -407,20 +410,15 @@ impl Sloshed<'_> {
             level,
             chord: (low, high - low),
             width,
-            depth: area / width,
+            depth: if width > 1e-9 { area / width } else { 0.0 },
             across: stretch,
             mirrored: dot(mapped, Point::new(scene_normal.y, -scene_normal.x)) < 0.0,
         })
     }
 
-    /// Surfaces at every instant of `times`, ascending.
+    /// Surfaces at every instant of `times`, ascending and at least one.
     pub(crate) fn run(&self, times: &[f64]) -> Sloshing {
-        let Some(&first) = times.first() else {
-            return Sloshing {
-                surfaces: Vec::new(),
-                end: self.start.cloned(),
-            };
-        };
+        let first = times[0];
         let (mut angle, mut spin) = self.start.map_or((FRAC_PI_2, 0.0), |swing| {
             (FRAC_PI_2 + swing.tilt, swing.spin)
         });
@@ -438,7 +436,8 @@ impl Sloshed<'_> {
             while time < until - 1e-9 {
                 let step = STEP.min(until - time);
                 let pull = self.pull(time);
-                if let Some(shape) = self.shape(angle, time) {
+                let shape = self.shape(angle, time);
+                if let Some(shape) = shape.as_ref().filter(|shape| shape.swings()) {
                     let swing = shape.frequency(pull.strength, 1.0);
                     let offset = wrapped(angle - pull.angle);
                     let swinging =
@@ -446,10 +445,10 @@ impl Sloshed<'_> {
                     for (index, (height, rate)) in (0..).zip(&mut waves) {
                         let half_waves = mode(index);
                         let own = shape.frequency(pull.strength, half_waves);
-                        let share = 4.0 * shape.width / (half_waves * half_waves * PI * PI);
+                        let coupling = 4.0 * shape.width / (half_waves * half_waves * PI * PI);
                         let bending = -own * own * *height
                             - 2.0 * damping * own * *rate
-                            - share * (own * own * offset.sin() + swinging);
+                            - coupling * (own * own * offset.sin() + swinging);
                         *rate += bending * step;
                         *height += *rate * step;
                     }
@@ -463,6 +462,9 @@ impl Sloshed<'_> {
                 } else {
                     angle = pull.angle;
                     spin = pull.turn;
+                    if shape.is_some() {
+                        waves.fill((0.0, 0.0));
+                    }
                 }
                 time += step;
             }
@@ -505,21 +507,24 @@ impl Sloshed<'_> {
     /// Whether a liquid whose surface points at `angle`, turns at `spin` and bends by `waves` at
     /// `time` still swings by `SETTLED` or more.
     fn moving(&self, angle: f64, spin: f64, waves: &[(f64, f64)], time: f64) -> bool {
-        self.shape(angle, time).is_some_and(|shape| {
-            let pull = self.pull(time);
-            let swing = shape.frequency(pull.strength, 1.0);
-            let reach = (wrapped(angle - pull.angle).sin().abs()
-                + ((spin - pull.turn) / swing).abs())
-                * shape.width
-                / 2.0
-                + (0..)
-                    .zip(waves)
-                    .map(|(index, (height, rate))| {
-                        height.abs() + (rate / shape.frequency(pull.strength, mode(index))).abs()
-                    })
-                    .sum::<f64>();
-            reach >= SETTLED
-        })
+        self.shape(angle, time)
+            .filter(Shape::swings)
+            .is_some_and(|shape| {
+                let pull = self.pull(time);
+                let swing = shape.frequency(pull.strength, 1.0);
+                let reach = (wrapped(angle - pull.angle).sin().abs()
+                    + ((spin - pull.turn) / swing).abs())
+                    * shape.width
+                    / 2.0
+                    + (0..)
+                        .zip(waves)
+                        .map(|(index, (height, rate))| {
+                            height.abs()
+                                + (rate / shape.frequency(pull.strength, mode(index))).abs()
+                        })
+                        .sum::<f64>();
+                reach >= SETTLED
+            })
     }
 }
 

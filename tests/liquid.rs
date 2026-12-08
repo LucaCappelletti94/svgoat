@@ -4,11 +4,12 @@ use core::time::Duration;
 use std::collections::BTreeMap;
 
 use svgoat::diagnostic::DiagnosticCode;
+use svgoat::liquid::Liquid;
 use svgoat::state::{DifferenceKind, PartState};
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    Built, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset,
-    Theme,
+    Built, InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, StandardScene,
+    SvgAsset, Theme,
 };
 
 fn theme() -> Theme {
@@ -139,26 +140,126 @@ fn a_bottle_lying_still_on_its_side_holds_its_liquid_level() {
     );
 }
 
-#[test]
-fn a_liquid_outside_a_clip_rides_its_container_unchanged() {
+/// A scene of `instance` of asset `name`, drawn by `drawing`, jolted across for 2 seconds.
+fn tray_scene(name: &str, drawing: &str, instance: InstanceSpec) -> Built<StandardScene> {
     let mut registry = Registry::standard();
-    registry.register_asset(
-        "open-tray",
-        SvgAsset::parse(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="role:paper" stroke="role:ink">
+    registry.register_asset(name, SvgAsset::parse(drawing).expect("The tray parses."));
+    jolted(&registry, instance, 2, 30.0)
+}
+
+fn tray(name: &str) -> InstanceSpec {
+    InstanceSpec::new("bottle", name, [120.0, 210.0]).slot("liquid", "liquid")
+}
+
+#[test]
+fn a_liquid_in_no_clip_it_can_read_rides_its_container_unchanged() {
+    let unclipped = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="role:paper" stroke="role:ink">
 <rect x="2" y="2" width="36" height="36"/>
 <g id="part-liquid"><rect x="4" y="20" width="32" height="16" fill="slot:liquid" stroke="none"/></g>
-</svg>"#,
-        )
-        .expect("The tray parses."),
-    );
-    let tray = InstanceSpec::new("bottle", "open-tray", [120.0, 210.0]).slot("liquid", "liquid");
-    let scene = jolted(&registry, tray, 2, 30.0).output;
-    assert!(
-        !scene
-            .timeline()
-            .tracks
-            .contains_key("bottle--surface-liquid")
+</svg>"#;
+    let relative = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="role:paper" stroke="role:ink">
+<defs><clipPath id="inner" clipPathUnits="objectBoundingBox"><rect x="0" y="0" width="1" height="1"/></clipPath></defs>
+<rect x="2" y="2" width="36" height="36"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="20" width="32" height="16" fill="slot:liquid" stroke="none"/></g></g>
+</svg>"#;
+    let twofold = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="role:paper" stroke="role:ink">
+<defs><clipPath id="inner"><rect x="4" y="4" width="14" height="32"/><rect x="22" y="4" width="14" height="32"/></clipPath></defs>
+<rect x="2" y="2" width="36" height="36"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="20" width="32" height="16" fill="slot:liquid" stroke="none"/></g></g>
+</svg>"#;
+    for drawing in [unclipped, relative, twofold] {
+        let scene = tray_scene("open-tray", drawing, tray("open-tray")).output;
+        assert!(
+            !scene
+                .timeline()
+                .tracks
+                .contains_key("bottle--surface-liquid"),
+            "{drawing}"
+        );
+    }
+}
+
+#[test]
+fn a_liquid_in_a_part_sloshes_when_that_part_moves() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" fill="role:paper" stroke="role:ink">
+<defs><clipPath id="inner"><rect x="4" y="4" width="32" height="52"/></clipPath></defs>
+<g id="part-body"><rect x="2" y="2" width="36" height="56"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="30" width="32" height="26" fill="slot:liquid" stroke="none"/></g></g>
+</g>
+</svg>"#;
+    let mut registry = Registry::standard();
+    registry.register_asset("rack", SvgAsset::parse(drawing).expect("The rack parses."));
+    let theme = theme();
+    let scene = SceneBuilder::new(
+        "rack",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(tray("rack"))
+    .step(
+        "tween",
+        &["bottle"],
+        0.2,
+        0.4,
+        Params::new()
+            .with("part", "body")
+            .with("translate", [30.0, 0.0]),
+    )
+    .build()
+    .expect("The scene builds.")
+    .output;
+    assert!(scene.timeline().tracks["bottle--surface-liquid"].reshapes());
+}
+
+#[test]
+fn a_liquid_drawn_after_an_empty_group_keeps_the_paint_of_its_shape() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="role:paper" stroke="role:ink">
+<defs><clipPath id="inner"><rect x="4" y="4" width="32" height="32"/></clipPath></defs>
+<rect x="2" y="2" width="36" height="36"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><g/><rect x="4" y="20" width="32" height="16" fill="slot:liquid" stroke="none"/></g></g>
+</svg>"#;
+    let built = tray_scene("tray", drawing, tray("tray"));
+    let svg = built
+        .output
+        .render(&RenderCtx::default())
+        .into_string()
+        .to_uppercase();
+    let start = svg
+        .find(r#"--BOTTLE--SURFACE-LIQUID""#)
+        .expect("The liquid is drawn as its surface.");
+    let tag = &svg[svg[..start].rfind('<').expect("The surface is an element.")..];
+    let tag = &tag[..tag.find('>').expect("The element closes.")];
+    assert!(tag.contains("#7039D0"), "{tag}");
+}
+
+#[test]
+fn a_liquid_set_straight_keeps_its_surface_straight() {
+    let corners = |instance: InstanceSpec| {
+        let registry = Registry::standard();
+        let scene = jolted(&registry, instance, 2, 30.0).output;
+        let track = &scene.timeline().tracks["bottle--surface-liquid"];
+        assert!(track.reshapes());
+        track.outlines[0].corners.len()
+    };
+    let straight = Liquid {
+        waves: 0,
+        ..Liquid::default()
+    };
+    assert_eq!(corners(bottle(0.6).liquid(straight)), 4);
+    assert!(corners(bottle(0.6)) > 4);
+}
+
+#[test]
+fn a_bottle_squashed_flat_throughout_draws_no_surface() {
+    let mut flat = bottle(0.6);
+    flat.pose.scale_y = 0.0;
+    let registry = Registry::standard();
+    let scene = jolted(&registry, flat, 2, 30.0).output;
+    assert_eq!(
+        scene.timeline().tracks["bottle--surface-liquid"].outlines,
+        []
     );
 }
 
@@ -330,4 +431,33 @@ fn a_bottle_moving_off_at_the_start_has_its_liquid_level_at_first() {
         .expect("The liquid has an outline.");
     let (first, last) = (outline[0], outline[outline.len() - 3]);
     assert!((first.y - last.y).abs() < 0.5, "{first:?} {last:?}");
+}
+
+#[test]
+fn a_bottle_poured_empty_lies_still() {
+    let registry = Registry::standard();
+    let theme = theme();
+    let built = SceneBuilder::new(
+        "poured",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("bottle", "bottle", [60.0, 210.0]).slot("liquid", "liquid"))
+    .instance_spec(InstanceSpec::new("beaker", "beaker", [190.0, 210.0]).slot("liquid", "liquid"))
+    .step("pour", &["bottle", "beaker"], 0.5, 3.5, Params::new())
+    .build()
+    .expect("The scene builds.");
+    assert!(!warned(&built, DiagnosticCode::Sloshing));
+    let timeline = built.output.timeline();
+    for outline in &timeline.tracks["bottle--surface-liquid"].outlines {
+        assert!(
+            outline
+                .corners
+                .iter()
+                .all(|corner| corner.x.is_finite() && corner.y.is_finite()),
+            "{outline:?}"
+        );
+    }
 }

@@ -526,9 +526,7 @@ pub(crate) fn confining_outline(
     view_box: Rect,
 ) -> Option<Vec<Point>> {
     let mut path = Vec::new();
-    if !path_to(drawing, &format!("part-{name}"), &mut path) {
-        return None;
-    }
+    path_to(drawing, &format!("part-{name}"), &mut path).then_some(())?;
     let (_, enclosing) = path.split_last()?;
     let mut transform = Affine::default();
     let mut clip = None;

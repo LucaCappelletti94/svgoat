@@ -12,7 +12,7 @@ use crate::animation::{
     StepOutput, Target, TargetPath, parse_easing,
 };
 use crate::asset::{
-    Asset, AssetInfo, PaintedHull, confining_outline, covering_outlines, paint_attributes,
+    Asset, AssetInfo, PaintedHull, Part, confining_outline, covering_outlines, paint_attributes,
     shape_hull,
 };
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
@@ -1390,16 +1390,14 @@ fn pour(drawing: &mut Element, key: &str, outlines: &[Outline]) {
         }
         found
     }
-    let Some(wrapper) = drawing.find_mut(&part_id(key, LIQUID_PART)) else {
-        return;
-    };
+    let wrapper = drawing
+        .find_mut(&part_id(key, LIQUID_PART))
+        .expect("a sloshing liquid part is drawn as an animated part");
     let mut surface = Element::new("path").with("id", surface_id(key));
     let mut path = Vec::new();
-    for child in wrapper.elements() {
-        if first_shape(child, &mut path) {
-            break;
-        }
-    }
+    wrapper
+        .elements()
+        .any(|child| first_shape(child, &mut path));
     for element in path {
         for (name, value) in &element.attrs {
             if !GEOMETRY.contains(&name.as_str()) {
@@ -1417,11 +1415,11 @@ fn pour(drawing: &mut Element, key: &str, outlines: &[Outline]) {
 /// its part's track the channels that do not move or deform it.
 fn add_surface_tracks(surfaces: Vec<(String, Vec<Outline>)>, tracks: &mut BTreeMap<String, Track>) {
     for (key, outlines) in surfaces {
-        if let Some(track) = tracks.get_mut(&part_id(&key, LIQUID_PART)) {
-            track.channels.retain(|channel| {
-                matches!(channel.prop, Prop::Opacity | Prop::Draw | Prop::Stroke)
-            });
-        }
+        tracks
+            .get_mut(&part_id(&key, LIQUID_PART))
+            .expect("a sloshing liquid part has the track of an animated part")
+            .channels
+            .retain(|channel| matches!(channel.prop, Prop::Opacity | Prop::Draw | Prop::Stroke));
         let mut track = Track::new(Point::default());
         track.outlines = outlines;
         tracks.insert(surface_id(&key), track);
@@ -2834,7 +2832,7 @@ impl<'a> Compositor<'a> {
             let info = asset.info();
             let sloshing = self
                 .sloshing(index)
-                .map(|(vessel, liquid)| self.slosh(index, &vessel, liquid));
+                .map(|(vessel, liquid, part)| self.slosh(index, &vessel, liquid, part));
             let mut animated_parts = self.animated_parts(index);
             if sloshing.is_some() {
                 animated_parts.insert(LIQUID_PART.to_owned());
@@ -3904,12 +3902,13 @@ impl<'a> Compositor<'a> {
         )
     }
 
-    /// Inside and liquid of instance `index` when its `liquid` part sits in a clip and its liquid
-    /// moves at the start, or what holds that part is turned at the start or moves.
-    fn sloshing(&self, index: usize) -> Option<(Vessel, Liquid)> {
+    /// Inside, liquid and `liquid` part of instance `index` when that part sits in a clip and its
+    /// liquid moves at the start, or what holds that part is turned at the start or moves.
+    fn sloshing(&self, index: usize) -> Option<(Vessel, Liquid, &'a Part)> {
         let placed = &self.instances[index];
-        let info = placed.asset.info();
-        info.part(LIQUID_PART)?;
+        let asset = placed.asset;
+        let info = asset.info();
+        let part = info.part(LIQUID_PART)?;
         let outline = confining_outline(&placed.asset.render(), LIQUID_PART, info.view_box)?;
         let vessel = Vessel::new(outline)?;
         let tracks = self.slot_tracks();
@@ -3923,7 +3922,7 @@ impl<'a> Compositor<'a> {
                 .sample_times()
                 .iter()
                 .any(|&time| self.holder_frame(index, time, &pose) != first);
-        simulated.then(|| (vessel, placed.spec.liquid.unwrap_or_default()))
+        simulated.then(|| (vessel, placed.spec.liquid.unwrap_or_default(), part))
     }
 
     /// A track for each slot some channel drives, holding its channels.
@@ -3962,10 +3961,16 @@ impl<'a> Compositor<'a> {
     }
 
     /// Outlines of the liquid of instance `index` in `vessel` through the scene, its amount the
-    /// area of the inside the `liquid` part covers in its pose, warning when it still moves at
-    /// the end and when what the container draws over a moving liquid hides most of its surface
-    /// throughout.
-    fn slosh(&mut self, index: usize, vessel: &Vessel, liquid: Liquid) -> Vec<Outline> {
+    /// area of the inside its `liquid` part `part` covers in its pose, warning when it still moves
+    /// at the end and when what the container draws over a moving liquid hides most of its
+    /// surface throughout.
+    fn slosh(
+        &mut self,
+        index: usize,
+        vessel: &Vessel,
+        liquid: Liquid,
+        part: &Part,
+    ) -> Vec<Outline> {
         const KEYS_PER_SECOND: f64 = 30.0;
         const SHOWN: f64 = 0.5;
         let info = self.instances[index].asset.info();
@@ -3974,9 +3979,6 @@ impl<'a> Compositor<'a> {
             LIQUID_PART,
             info.view_box,
         );
-        let Some(part) = info.part(LIQUID_PART) else {
-            return Vec::new();
-        };
         let corners = part.bounds.corners();
         let slot = Slot::Part(index, LIQUID_PART.to_owned());
         let tracks = self.slot_tracks();
