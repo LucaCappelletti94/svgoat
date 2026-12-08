@@ -39,6 +39,10 @@ pub enum DiagnosticCode {
     StillOnScreen,
     /// An animation reported something.
     Animation,
+    /// A liquid still moves in its container when the scene ends.
+    Sloshing,
+    /// Most of the surface of a moving liquid stays behind what its container draws over it.
+    HiddenSurface,
 }
 
 /// Where a diagnostic points.

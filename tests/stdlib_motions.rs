@@ -101,17 +101,14 @@ fn settle_returns_powder_to_rest() {
 }
 
 #[test]
-fn shake_returns_root_and_contents_to_rest() {
-    let scene = scenario("shake", Params::new().with("contents", "liquid"));
+fn shake_returns_root_to_rest() {
+    let scene = scenario("shake", Params::new());
     assert!(scene.timeline().tracks["subject"].is_animated());
     assert!(
         scene.timeline().tracks["subject"]
             .pose_at(4.0)
             .is_identity_transform()
     );
-    let contents = &scene.timeline().tracks["subject--part-liquid"];
-    assert!(contents.pose_at(1.0).opacity < 1.0);
-    assert!(contents.pose_at(4.0).is_identity_transform());
 }
 
 #[test]
@@ -424,7 +421,7 @@ fn variant(
 }
 
 #[test]
-fn move_combines_linear_travel_with_lift_and_directional_slosh() {
+fn move_combines_linear_travel_with_lift() {
     let scene = scenario(
         "move",
         Params::new()
@@ -437,48 +434,19 @@ fn move_combines_linear_travel_with_lift_and_directional_slosh() {
     near(root.pose_at(2.0).translate_y, -5.0);
     near(root.pose_at(3.5).translate_x, 60.0);
     near(root.pose_at(3.5).translate_y, 30.0);
-    let liquid = &scene.timeline().tracks["subject--part-liquid"];
-    near(liquid.pose_at(1.1).skew_x, -14.0);
-    near(liquid.pose_at(2.9).skew_x, 12.6);
-    near(liquid.pose_at(3.5).skew_x, 0.0);
 }
 
 #[test]
-fn absolute_move_overrides_offset_and_can_disable_slosh() {
+fn absolute_move_overrides_offset() {
     let scene = scenario(
         "move",
         Params::new()
             .with("to", [150.0, 170.0])
-            .with("by", [900.0, 900.0])
-            .with("slosh", false),
+            .with("by", [900.0, 900.0]),
     );
     let pose = scene.timeline().tracks["subject"].pose_at(4.0);
     near(pose.translate_x, 30.0);
     near(pose.translate_y, 40.0);
-    assert!(
-        scene
-            .timeline()
-            .tracks
-            .get("subject--part-liquid")
-            .is_none_or(|track| track.pose_at(1.1).is_identity_transform())
-    );
-}
-
-#[test]
-fn slosh_reverses_direction_and_targets_the_selected_part() {
-    for (direction, tilt) in [("left", 10.0), ("right", -10.0)] {
-        let scene = scenario(
-            "slosh",
-            Params::new()
-                .with("part", "powder")
-                .with("direction", direction)
-                .with("intensity", 10.0),
-        );
-        let track = &scene.timeline().tracks["subject--part-powder"];
-        near(track.pose_at(1.1).skew_x, tilt);
-        near(track.pose_at(2.9).skew_x, -tilt * 0.9);
-        near(track.pose_at(4.0).skew_x, 0.0);
-    }
 }
 
 #[test]
@@ -583,12 +551,6 @@ fn invalid_motion_parameters_report_the_cause() {
             "bogus",
         ),
         ("fade", Params::new().with("easing", "bogus"), "bogus"),
-        (
-            "slosh",
-            Params::new().with("direction", "up"),
-            "direction must be left or right",
-        ),
-        ("slosh", Params::new().with("part", "absent"), "absent"),
         ("set-state", Params::new(), "needs `to`"),
         ("set-state", Params::new().with("to", "absent"), "absent"),
         (
@@ -600,7 +562,7 @@ fn invalid_motion_parameters_report_the_cause() {
         let error = variant(motion, params, SUBJECT, &["subject"]).unwrap_err();
         assert!(error.to_string().contains(message), "{motion} {error}");
     }
-    for motion in ["move", "slosh", "cross-fade", "pour", "dispense"] {
+    for motion in ["move", "cross-fade", "pour", "dispense"] {
         assert!(
             matches!(
                 variant(motion, Params::new(), SUBJECT, &[]),
@@ -647,33 +609,24 @@ fn process_rejects_nonfinite_parameters() {
 }
 
 #[test]
-fn shake_selected_part_warns_for_missing_optional_contents() {
+fn shake_moves_the_selected_part_and_rests_without_frequency() {
     let built = variant(
         "shake",
         Params::new()
             .with("part", "solid")
-            .with("contents", "absent")
             .with("frequency", 1.0)
             .with("amplitude", 6.0),
         SUBJECT,
         &["subject"],
     )
     .unwrap();
-    assert!(built.diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .contains("optional contents part `absent` is absent")
-    }));
     near(
         built.output.timeline().tracks["subject--part-solid"]
             .pose_at(1.75)
             .translate_x,
         6.0,
     );
-    let scene = scenario(
-        "shake",
-        Params::new().with("contents", "").with("frequency", 0.0),
-    );
+    let scene = scenario("shake", Params::new().with("frequency", 0.0));
     near(
         scene.timeline().tracks["subject"].pose_at(2.0).translate_x,
         0.0,

@@ -103,7 +103,6 @@ impl Animation for Motion {
             ],
             Self::Shake => vec![
                 text_parameter("part", "", "Part to shake or empty for the root."),
-                text_parameter("contents", "liquid", "Optional contents part."),
                 number_parameter("frequency", 8.0, "Oscillations per second."),
                 number_parameter("amplitude", 3.0, "Peak horizontal displacement."),
             ],
@@ -265,45 +264,19 @@ fn shake(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     } else {
         TargetPath::Part(0, part.into())
     };
-    let samples = |phase: f64, factor: f64| {
-        (0..=count)
-            .map(|index| {
-                let fraction = f64::from(index) / f64::from(count);
-                let envelope = (fraction * 10.0).min(1.0) * ((1.0 - fraction) * 10.0).min(1.0);
-                Key::new(
-                    context.at(fraction),
-                    amplitude
-                        * factor
-                        * envelope
-                        * (std::f64::consts::TAU * frequency * context.length() * fraction - phase)
-                            .sin(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let root_keys = samples(0.0, 1.0);
-    let contents_keys = samples(0.7, 0.4);
-    context.change(path, Prop::TranslateX, root_keys);
-    let contents = context.text("contents", "liquid");
-    if !contents.is_empty() {
-        if context.target(0)?.asset.info().part(contents).is_some() {
-            context.change(
-                TargetPath::Part(0, contents.into()),
-                Prop::TranslateX,
-                contents_keys,
-            );
-            context.change(
-                TargetPath::Part(0, contents.into()),
-                Prop::Opacity,
-                keys(
-                    context,
-                    &[(0.0, 1.0), (0.15, 0.65), (0.85, 0.65), (1.0, 1.0)],
-                ),
-            );
-        } else {
-            context.warn(format!("optional contents part `{contents}` is absent"));
-        }
-    }
+    let keys = (0..=count)
+        .map(|index| {
+            let fraction = f64::from(index) / f64::from(count);
+            let envelope = (fraction * 10.0).min(1.0) * ((1.0 - fraction) * 10.0).min(1.0);
+            Key::new(
+                context.at(fraction),
+                amplitude
+                    * envelope
+                    * (std::f64::consts::TAU * frequency * context.length() * fraction).sin(),
+            )
+        })
+        .collect();
+    context.change(path, Prop::TranslateX, keys);
     Ok(())
 }
 

@@ -11,7 +11,10 @@ use crate::animation::{
     Animation, AnimationContext, Overlay, OverlaySource, Placement, Showing, StateChange,
     StepOutput, Target, TargetPath, parse_easing,
 };
-use crate::asset::{Asset, AssetInfo, PaintedHull, paint_attributes, shape_hull};
+use crate::asset::{
+    Asset, AssetInfo, PaintedHull, Part, confining_outline, covering_outlines, paint_attributes,
+    shape_hull,
+};
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite;
@@ -20,12 +23,13 @@ use crate::diagnostic::{
     Severity,
 };
 use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull, misses};
+use crate::liquid::{LIQUID_PART, Liquid, Sloshed, Swing, Vessel};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
 use crate::theme::{INK, Paint, PaintError, Theme};
 use crate::time::{Easing, fmt_num};
-use crate::timeline::{Basis, Channel, Key, Pose, Prop, Timeline, Track};
+use crate::timeline::{Basis, Channel, Key, Outline, Pose, Prop, Timeline, Track};
 use crate::xml::{Element, Node, Svg};
 
 /// A playable, chainable unit.
@@ -208,6 +212,14 @@ pub struct InstanceSpec {
     /// wholly outside it or moving further out at every sample.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exits: bool,
+    /// How the liquid of its `liquid` part answers the motion of the instance, when that part
+    /// sits in a clip that keeps it inside the container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liquid: Option<Liquid>,
+    /// How its liquid moves at the start, as the scene it continues leaves it, at rest when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swing: Option<Swing>,
 }
 
 /// Where an instance is attached.
@@ -247,6 +259,8 @@ impl InstanceSpec {
             released: BTreeSet::new(),
             enters: false,
             exits: false,
+            liquid: None,
+            swing: None,
         }
     }
 
@@ -296,6 +310,13 @@ impl InstanceSpec {
     #[must_use]
     pub fn pose(mut self, pose: PartState) -> Self {
         self.pose = pose;
+        self
+    }
+
+    /// Sets how the liquid of its `liquid` part answers its motion.
+    #[must_use]
+    pub fn liquid(mut self, liquid: Liquid) -> Self {
+        self.liquid = Some(liquid);
         self
     }
 
@@ -988,6 +1009,8 @@ struct Compositor<'a> {
     camera_steps: Vec<(usize, usize, StepSpec)>,
     /// End of the last `camera` step played.
     camera_end: f64,
+    /// How the liquid of each instance it simulates moves at the start and at the end.
+    swings: BTreeMap<usize, (Option<Swing>, Option<Swing>)>,
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -1327,6 +1350,119 @@ fn stump_id(instance: &str, part: &str) -> String {
     format!("{instance}--stump-{part}")
 }
 
+fn surface_id(instance: &str) -> String {
+    format!("{instance}--surface-{LIQUID_PART}")
+}
+
+/// Attributes of a shape that place or name it rather than paint it.
+const GEOMETRY: [&str; 18] = [
+    "id",
+    "transform",
+    "x",
+    "y",
+    "width",
+    "height",
+    "rx",
+    "ry",
+    "cx",
+    "cy",
+    "r",
+    "d",
+    "points",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "pathLength",
+];
+
+/// Replaces what the wrapper of the `liquid` part of instance `key` holds in `drawing` with a
+/// `<path>` through the first of `outlines`, painted as the first shape the part drew.
+fn pour(drawing: &mut Element, key: &str, outlines: &[Outline]) {
+    fn first_shape<'e>(element: &'e Element, path: &mut Vec<&'e Element>) -> bool {
+        path.push(element);
+        let found = matches!(
+            element.name.as_str(),
+            "path" | "rect" | "circle" | "ellipse" | "polygon"
+        ) || element.elements().any(|child| first_shape(child, path));
+        if !found {
+            path.pop();
+        }
+        found
+    }
+    let wrapper = drawing
+        .find_mut(&part_id(key, LIQUID_PART))
+        .expect("a sloshing liquid part is drawn as an animated part");
+    let mut surface = Element::new("path").with("id", surface_id(key));
+    let mut path = Vec::new();
+    wrapper
+        .elements()
+        .any(|child| first_shape(child, &mut path));
+    for element in path {
+        for (name, value) in &element.attrs {
+            if !GEOMETRY.contains(&name.as_str()) {
+                surface.set(name.as_str(), value.as_str());
+            }
+        }
+    }
+    if let Some(first) = outlines.first() {
+        surface.set("d", crate::timeline::path_data(&first.corners));
+    }
+    wrapper.children = vec![Node::Element(surface)];
+}
+
+/// Gives the liquid of each instance keyed in `surfaces` a track through its outlines, leaving
+/// its part's track the channels that do not move or deform it.
+fn add_surface_tracks(surfaces: Vec<(String, Vec<Outline>)>, tracks: &mut BTreeMap<String, Track>) {
+    for (key, outlines) in surfaces {
+        tracks
+            .get_mut(&part_id(&key, LIQUID_PART))
+            .expect("a sloshing liquid part has the track of an animated part")
+            .channels
+            .retain(|channel| matches!(channel.prop, Prop::Opacity | Prop::Draw | Prop::Stroke));
+        let mut track = Track::new(Point::default());
+        track.outlines = outlines;
+        tracks.insert(surface_id(&key), track);
+    }
+}
+
+/// Distance in asset units within which two corners of a liquid's outline look alike.
+const OUTLINE_TOLERANCE: f64 = 0.01;
+
+/// `outlines` without those the straight move between the outlines kept around them reproduces
+/// within [`OUTLINE_TOLERANCE`], the first and the last kept.
+fn thinned(outlines: impl IntoIterator<Item = Outline>) -> Vec<Outline> {
+    let reproduced = |from: &Outline, to: &Outline, between: &[Outline]| {
+        between.iter().all(|outline| {
+            let progress = (outline.time - from.time) / (to.time - from.time);
+            outline
+                .corners
+                .iter()
+                .zip(from.corners.iter().zip(&to.corners))
+                .all(|(corner, (start, end))| {
+                    corner.distance(Point::new(
+                        start.x + (end.x - start.x) * progress,
+                        start.y + (end.y - start.y) * progress,
+                    )) <= OUTLINE_TOLERANCE
+                })
+        })
+    };
+    let mut outlines = outlines.into_iter();
+    let mut kept: Vec<Outline> = outlines.next().into_iter().collect();
+    let mut pending: Vec<Outline> = Vec::new();
+    for outline in outlines {
+        if let (Some(from), Some(_)) = (kept.last(), pending.last())
+            && !reproduced(from, &outline, &pending)
+        {
+            kept.extend(pending.pop());
+            pending.clear();
+        }
+        pending.push(outline);
+    }
+    kept.extend(pending.pop());
+    kept
+}
+
 fn overlay_id(index: usize) -> String {
     format!("ov{index}")
 }
@@ -1585,6 +1721,7 @@ impl<'a> Compositor<'a> {
             transfers: Vec::new(),
             shots: Shots::new(camera::whole(spec.view_box)),
             camera_steps: Vec::new(),
+            swings: BTreeMap::new(),
             camera_end: 0.0,
         })
     }
@@ -1948,6 +2085,7 @@ impl<'a> Compositor<'a> {
                         ..pose.into()
                     },
                     released,
+                    swing: state.swing.clone(),
                     ..placed.spec.clone()
                 })
             })
@@ -2617,6 +2755,7 @@ impl<'a> Compositor<'a> {
                     .expect("parsing refuses a part its groups flatten"),
                 channels: Vec::new(),
                 poster: Vec::new(),
+                outlines: Vec::new(),
             });
             tracks.insert(part_id(&placed.key, name), track);
         }
@@ -2627,6 +2766,24 @@ impl<'a> Compositor<'a> {
                 tracks.insert(stump_id(&placed.key, part), track);
             }
         }
+    }
+
+    /// Parts of instance `index` some channel drives or some instance rides.
+    fn animated_parts(&self, index: usize) -> BTreeSet<String> {
+        self.channels
+            .iter()
+            .filter_map(|(slot, _)| match slot {
+                Slot::Part(owner, name) if *owner == index => Some(name.clone()),
+                _ => None,
+            })
+            .chain(self.instances.iter().filter_map(|child| {
+                child
+                    .mount
+                    .as_ref()
+                    .filter(|mount| mount.parent == index)
+                    .and_then(|mount| mount.part.clone())
+            }))
+            .collect()
     }
 
     fn compose(
@@ -2663,6 +2820,7 @@ impl<'a> Compositor<'a> {
             }
         }
         let mut pieces = Vec::with_capacity(self.instances.len());
+        let mut surfaces = Vec::new();
         for index in 0..self.instances.len() {
             if self.undrawn(index) {
                 pieces.push(None);
@@ -2672,22 +2830,18 @@ impl<'a> Compositor<'a> {
             let id = self.instances[index].key.clone();
             let slots = self.instances[index].spec.slots.clone();
             let info = asset.info();
-            let animated_parts: BTreeSet<String> = self
-                .channels
-                .iter()
-                .filter_map(|(slot, _)| match slot {
-                    Slot::Part(owner, name) if *owner == index => Some(name.clone()),
-                    _ => None,
-                })
-                .chain(self.instances.iter().filter_map(|child| {
-                    child
-                        .mount
-                        .as_ref()
-                        .filter(|mount| mount.parent == index)
-                        .and_then(|mount| mount.part.clone())
-                }))
-                .collect();
+            let sloshing = self
+                .sloshing(index)
+                .map(|(vessel, liquid, part)| self.slosh(index, &vessel, liquid, part));
+            let mut animated_parts = self.animated_parts(index);
+            if sloshing.is_some() {
+                animated_parts.insert(LIQUID_PART.to_owned());
+            }
             let mut drawing = self.drawing(index, &animated_parts);
+            if let Some(outlines) = sloshing {
+                pour(&mut drawing, &id, &outlines);
+                surfaces.push((id.clone(), outlines));
+            }
             self.finish_drawing(&mut drawing, &id, &slots)?;
             divide_strokes(&mut drawing, self.total_scale(index));
             let affine = placement.affine().matrix();
@@ -2710,6 +2864,7 @@ impl<'a> Compositor<'a> {
             self.add_state_tracks(index, &mut tracks);
         }
         self.attach_channels(&mut tracks);
+        add_surface_tracks(surfaces, &mut tracks);
         let free = self.nest(pieces, &tracks)?;
         root.children.extend(free.into_iter().map(Node::Element));
         root.children
@@ -3747,6 +3902,156 @@ impl<'a> Compositor<'a> {
         )
     }
 
+    /// Inside, liquid and `liquid` part of instance `index` when that part sits in a clip and its
+    /// liquid moves at the start, or what holds that part is turned at the start or moves.
+    fn sloshing(&self, index: usize) -> Option<(Vessel, Liquid, &'a Part)> {
+        let placed = &self.instances[index];
+        let asset = placed.asset;
+        let info = asset.info();
+        let part = info.part(LIQUID_PART)?;
+        let outline = confining_outline(&placed.asset.render(), LIQUID_PART, info.view_box)?;
+        let vessel = Vessel::new(outline)?;
+        let tracks = self.slot_tracks();
+        let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
+        let first = self.holder_frame(index, 0.0, &pose);
+        let [_, sideways, _, down, ..] = first.matrix();
+        let simulated = placed.spec.swing.is_some()
+            || sideways.abs() > 1e-9
+            || down <= 0.0
+            || self
+                .sample_times()
+                .iter()
+                .any(|&time| self.holder_frame(index, time, &pose) != first);
+        simulated.then(|| (vessel, placed.spec.liquid.unwrap_or_default(), part))
+    }
+
+    /// A track for each slot some channel drives, holding its channels.
+    fn slot_tracks(&self) -> BTreeMap<Slot, Track> {
+        let mut tracks: BTreeMap<Slot, Track> = BTreeMap::new();
+        for (slot, channel) in &self.channels {
+            tracks
+                .entry(slot.clone())
+                .or_default()
+                .channels
+                .push(channel.clone());
+        }
+        tracks
+    }
+
+    /// Pose of `slot` at `time` among `tracks`, the drawn pose when none drives it.
+    fn slot_pose(tracks: &BTreeMap<Slot, Track>, slot: &Slot, time: f64) -> Pose {
+        tracks.get(slot).map_or_else(
+            || Track::default().pose_at(time),
+            |track| track.pose_at(time),
+        )
+    }
+
+    /// Scene frame of the asset units the `liquid` part of instance `index` is posed in, its own
+    /// pose left out.
+    fn holder_frame(&self, index: usize, time: f64, pose: &dyn Fn(&Slot, f64) -> Pose) -> Affine {
+        match self.instances[index]
+            .asset
+            .info()
+            .part(LIQUID_PART)
+            .and_then(|part| part.within.as_deref())
+        {
+            Some(within) => self.part_frame(index, within, time, pose).affine,
+            None => self.frame(index, time, pose).affine,
+        }
+    }
+
+    /// Outlines of the liquid of instance `index` in `vessel` through the scene, its amount the
+    /// area of the inside its `liquid` part `part` covers in its pose, warning when it still moves
+    /// at the end and when what the container draws over a moving liquid hides most of its
+    /// surface throughout.
+    fn slosh(
+        &mut self,
+        index: usize,
+        vessel: &Vessel,
+        liquid: Liquid,
+        part: &Part,
+    ) -> Vec<Outline> {
+        const KEYS_PER_SECOND: f64 = 30.0;
+        const SHOWN: f64 = 0.5;
+        let info = self.instances[index].asset.info();
+        let covers = covering_outlines(
+            &self.instances[index].asset.render(),
+            LIQUID_PART,
+            info.view_box,
+        );
+        let corners = part.bounds.corners();
+        let slot = Slot::Part(index, LIQUID_PART.to_owned());
+        let tracks = self.slot_tracks();
+        let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
+        let amount = |time: f64| {
+            let posed = Frame::SCENE
+                .within(&pose(&slot, time), part.pivot, part.axis, None)
+                .affine;
+            vessel.area_within(&corners.map(|corner| posed.apply(corner)))
+        };
+        let frame = |time: f64| self.holder_frame(index, time, &pose);
+        let steps = (self.duration * KEYS_PER_SECOND).ceil().clamp(1.0, 1e6);
+        debug_assert!(steps.is_finite(), "scene durations are finite");
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a whole number clamped to 1..=1e6"
+        )]
+        let count = steps as u32;
+        let times: Vec<f64> = (0..=count)
+            .map(|key| self.duration * f64::from(key) / f64::from(count))
+            .collect();
+        let start = self.instances[index].spec.swing.clone();
+        let sloshing = Sloshed {
+            liquid,
+            vessel,
+            frame: &frame,
+            amount: &amount,
+            pivot: info.pivot,
+            start: start.as_ref(),
+        }
+        .run(&times);
+        let outlines = thinned(
+            times
+                .iter()
+                .zip(&sloshing.surfaces)
+                .map(|(&time, surface)| Outline {
+                    time,
+                    corners: surface.outline(vessel),
+                }),
+        );
+        let id = self.instances[index].spec.id.clone();
+        if sloshing.end.is_some() {
+            let location = self.location(Some(&id), Some((self.duration, self.duration)));
+            self.diagnose(
+                DiagnosticCode::Sloshing,
+                Severity::Warning,
+                "its liquid still moves when the scene ends".to_owned(),
+                location,
+            );
+        }
+        let moves = outlines
+            .windows(2)
+            .any(|pair| pair[0].corners != pair[1].corners);
+        if moves
+            && sloshing
+                .surfaces
+                .iter()
+                .all(|surface| surface.shown(&covers) < SHOWN)
+        {
+            let location = self.location(Some(&id), Some((0.0, self.duration)));
+            self.diagnose(
+                DiagnosticCode::HiddenSurface,
+                Severity::Warning,
+                "what its container draws over its liquid hides most of the surface throughout"
+                    .to_owned(),
+                location,
+            );
+        }
+        self.swings.insert(index, (start, sloshing.end));
+        outlines
+    }
+
     /// Product of the placement scales of instance `index` and of what carries it.
     fn total_scale(&self, index: usize) -> f64 {
         let mut scale = 1.0;
@@ -4138,6 +4443,9 @@ impl<'a> Compositor<'a> {
                     role: self.bound_role(index).map(str::to_owned),
                     part_roles: instance.part_roles.clone(),
                     parts,
+                    swing: self.swings.get(&index).and_then(|(start, end)| {
+                        if time < self.duration { start } else { end }.clone()
+                    }),
                 },
             );
         }
@@ -4210,7 +4518,11 @@ impl<'a> Compositor<'a> {
             .parts
             .iter()
             .filter_map(|part| {
-                let pose = timeline.tracks.get(&part_id(id, &part.name))?.pose_at(time);
+                let pose = if part.name == LIQUID_PART && self.swings.contains_key(&index) {
+                    Self::pose(&self.channels, &Slot::Part(index, part.name.clone()), time)
+                } else {
+                    timeline.tracks.get(&part_id(id, &part.name))?.pose_at(time)
+                };
                 let neutral = pose.is_identity_transform()
                     && (pose.opacity - 1.0).abs() < 1e-6
                     && (pose.draw - 1.0).abs() < 1e-6;

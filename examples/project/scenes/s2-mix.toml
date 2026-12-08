@@ -9,7 +9,6 @@ animation = "shake"
 targets = ["flask"]
 start = 0.5
 end = 2.5
-params = { contents = "liquid" }
 
 [[steps]]
 animation = "cold"

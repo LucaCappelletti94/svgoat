@@ -6,6 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
+use crate::liquid::Swing;
 use crate::timeline::{Basis, Channel, Pose, Prop};
 
 /// Pose of an animated part, recorded only when it differs from the drawing.
@@ -115,6 +116,9 @@ pub struct InstanceState {
     /// Parts posed away from the drawing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<String, PartState>,
+    /// How the liquid of its `liquid` part moves, absent when it lies still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swing: Option<Swing>,
 }
 
 /// An indicator, placeholder display or other overlay on screen.
@@ -258,6 +262,8 @@ pub enum DifferenceKind {
     Order,
     /// The camera frames another centre or zoom.
     Camera,
+    /// How the liquid in a container moves.
+    Liquid,
 }
 
 /// One difference between an exit state and the next entry state.
@@ -284,6 +290,32 @@ fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
         && close(before.skew_x, after.skew_x, 0.5)
         && close(before.opacity, after.opacity, 0.02)
         && close(before.draw, after.draw, 0.02)
+}
+
+/// How the liquid of `before` and of `after` move as text, when they move apart.
+fn liquid_difference(
+    before: &InstanceState,
+    after: &InstanceState,
+    tolerance: f64,
+) -> Option<String> {
+    let matched = match (&before.swing, &after.swing) {
+        (None, None) => true,
+        (Some(before), Some(after)) => before.close(after, tolerance),
+        _ => false,
+    };
+    let text = |swing: Option<&Swing>| {
+        swing.map_or_else(
+            || "at rest".to_owned(),
+            |swing| format!("tilted {:.1}°", swing.tilt.to_degrees()),
+        )
+    };
+    (!matched).then(|| {
+        format!(
+            "liquid {} → {}",
+            text(before.swing.as_ref()),
+            text(after.swing.as_ref())
+        )
+    })
 }
 
 /// State group, parent, slot and role bindings that differ, with before and after as text.
@@ -434,6 +466,9 @@ impl SceneState {
                     break;
                 }
             }
+            if let Some(detail) = liquid_difference(before, after, tolerance) {
+                push(id, DifferenceKind::Liquid, detail);
+            }
         }
         for (id, after) in &next.instances {
             if !self.instances.contains_key(id) {
@@ -569,6 +604,7 @@ mod tests {
             role: None,
             part_roles: BTreeMap::new(),
             parts: BTreeMap::new(),
+            swing: None,
         }
     }
 
