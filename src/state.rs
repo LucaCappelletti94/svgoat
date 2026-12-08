@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
-use crate::timeline::{Channel, Pose, Prop};
+use crate::timeline::{Basis, Channel, Pose, Prop};
 
 /// Pose of an animated part, recorded only when it differs from the drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -52,7 +52,7 @@ impl Default for PartState {
 }
 
 impl PartState {
-    /// One constant channel per property away from the drawing.
+    /// One constant absolute channel per property away from the drawing.
     pub(crate) fn channels(&self) -> impl Iterator<Item = Channel> {
         let identity = Self::default();
         [
@@ -67,7 +67,7 @@ impl PartState {
         ]
         .into_iter()
         .filter(|(_, value, drawn)| (value - drawn).abs() > 1e-9)
-        .map(|(prop, value, _)| Channel::constant(prop, value))
+        .map(|(prop, value, _)| Channel::constant(prop, Basis::Absolute, value))
     }
 }
 

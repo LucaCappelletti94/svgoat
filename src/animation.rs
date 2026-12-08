@@ -9,7 +9,7 @@ use crate::geom::{Affine, Point, ViewBox};
 use crate::params::{ParamValue, Params, Values};
 use crate::registry::Registry;
 use crate::time::{Ease, Easing, Spring};
-use crate::timeline::{Channel, Key, Pose, Prop};
+use crate::timeline::{Basis, Channel, Key, Pose, Prop};
 use crate::xml::Element;
 
 /// Whether an animation moves things or overlays a cue.
@@ -560,9 +560,21 @@ impl<'a> AnimationContext<'a> {
         ))
     }
 
-    /// Adds a channel.
-    pub fn animate(&mut self, path: TargetPath, prop: Prop, keys: Vec<Key>) {
-        self.out.channels.push((path, Channel::new(prop, keys)));
+    /// Adds a channel giving the values of `prop` itself. From its first key on it takes the place
+    /// of the absolute channels of `prop` on `path` that start earlier, such as an earlier `set`.
+    /// Before its first key those govern, and when none starts earlier its first value holds.
+    pub fn set(&mut self, path: TargetPath, prop: Prop, keys: Vec<Key>) {
+        self.out
+            .channels
+            .push((path, Channel::new(prop, Basis::Absolute, keys)));
+    }
+
+    /// Adds a channel moving `prop` from what the other channels give, adding offsets, turns and
+    /// skews and multiplying sizes, opacities, drawn fractions and stroke factors, at every time.
+    pub fn change(&mut self, path: TargetPath, prop: Prop, keys: Vec<Key>) {
+        self.out
+            .channels
+            .push((path, Channel::new(prop, Basis::Relative, keys)));
     }
 
     /// Switches target `index` to `state` at `time`, cross-fading over `fade` seconds.
@@ -618,7 +630,7 @@ impl<'a> AnimationContext<'a> {
             keys.push(Key::new(to + 1e-3, 0.0));
             keys
         };
-        self.animate(path, Prop::Opacity, keys);
+        self.set(path, Prop::Opacity, keys);
     }
 
     /// Records a warning for the scene's diagnostics.

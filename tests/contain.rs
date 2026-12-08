@@ -1437,7 +1437,7 @@ impl svgoat::animation::Animation for TranslateAtStart {
         } else {
             svgoat::animation::TargetPath::Root(0)
         };
-        context.animate(
+        context.change(
             target,
             svgoat::timeline::Prop::TranslateX,
             vec![svgoat::timeline::Key::new(context.start(), 10.0)],

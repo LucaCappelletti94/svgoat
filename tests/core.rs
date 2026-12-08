@@ -13,7 +13,7 @@ use svgoat::{
     geom::Affine,
     state::{DifferenceKind, PartState},
     theme::{Paint, PaintError, Pattern, Resolved, Role, ThemeError},
-    timeline::{Channel, Key, Prop, Timeline, Track},
+    timeline::{Basis, Channel, Key, Prop, Timeline, Track},
     xml::{Element, XmlError},
 };
 
@@ -548,6 +548,7 @@ fn timeline() -> Timeline {
         channels: vec![
             Channel::new(
                 Prop::TranslateX,
+                Basis::Relative,
                 vec![
                     Key::new(0.0, 0.0).eased(Easing::Custom(Arc::new(|progress: f64| {
                         progress * progress
@@ -555,8 +556,12 @@ fn timeline() -> Timeline {
                     Key::new(2.0, 8.0),
                 ],
             ),
-            Channel::new(Prop::Opacity, vec![Key::new(0.0, 0.0), Key::new(2.0, 1.0)]),
-            Channel::constant(Prop::SkewX, 15.0),
+            Channel::new(
+                Prop::Opacity,
+                Basis::Relative,
+                vec![Key::new(0.0, 0.0), Key::new(2.0, 1.0)],
+            ),
+            Channel::constant(Prop::SkewX, Basis::Relative, 15.0),
         ],
         poster: Vec::new(),
     };
@@ -688,17 +693,19 @@ fn nested_stroke_factors_multiply_in_animated_and_still_frames() {
                 "outer".into(),
                 stroke(Channel::new(
                     Prop::Stroke,
+                    Basis::Relative,
                     vec![Key::new(0.0, 1.0), Key::new(2.0, 0.5)],
                 )),
             ),
             (
                 "middle".into(),
-                stroke(Channel::constant(Prop::Stroke, 0.25)),
+                stroke(Channel::constant(Prop::Stroke, Basis::Relative, 0.25)),
             ),
             (
                 "inner".into(),
                 stroke(Channel::new(
                     Prop::Stroke,
+                    Basis::Relative,
                     vec![Key::new(0.0, 2.0), Key::new(2.0, 3.0)],
                 )),
             ),
@@ -825,7 +832,7 @@ impl Animation for InvalidChannel {
         Vec::new()
     }
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-        context.animate(self.0.clone(), Prop::Rotate, vec![Key::new(0.0, 20.0)]);
+        context.change(self.0.clone(), Prop::Rotate, vec![Key::new(0.0, 20.0)]);
         Ok(())
     }
 }
@@ -963,7 +970,7 @@ impl Animation for ParameterMotion {
         let amount = context.number("amount", 7.0);
         let easing = context.easing("easing", Easing::Linear)?;
         for index in 0..context.targets().len() {
-            context.animate(
+            context.change(
                 TargetPath::Root(index),
                 Prop::TranslateX,
                 vec![
@@ -1076,12 +1083,12 @@ fn empty_channels_preserve_neutral_composition() {
         axis: 0.0,
         to_parent: Affine::default(),
         channels: vec![
-            Channel::constant(Prop::TranslateX, 7.0),
-            Channel::new(Prop::TranslateX, vec![]),
-            Channel::constant(Prop::ScaleX, 2.0),
-            Channel::new(Prop::ScaleX, vec![]),
-            Channel::constant(Prop::Opacity, 0.4),
-            Channel::new(Prop::Opacity, vec![]),
+            Channel::constant(Prop::TranslateX, Basis::Relative, 7.0),
+            Channel::new(Prop::TranslateX, Basis::Relative, vec![]),
+            Channel::constant(Prop::ScaleX, Basis::Relative, 2.0),
+            Channel::new(Prop::ScaleX, Basis::Relative, vec![]),
+            Channel::constant(Prop::Opacity, Basis::Relative, 0.4),
+            Channel::new(Prop::Opacity, Basis::Relative, vec![]),
         ],
         poster: Vec::new(),
     };
@@ -1306,7 +1313,7 @@ impl Animation for HiddenParent {
         Vec::new()
     }
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-        context.animate(TargetPath::Root(0), Prop::Opacity, vec![Key::new(0.0, 0.0)]);
+        context.change(TargetPath::Root(0), Prop::Opacity, vec![Key::new(0.0, 0.0)]);
         context.overlay(svgoat::Overlay::asset("box", Point::default()).on(0));
         Ok(())
     }

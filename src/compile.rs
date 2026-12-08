@@ -306,12 +306,7 @@ fn group_frames(
     sample_rate: f64,
 ) -> Option<Vec<Frame>> {
     let in_group = |channel: &&Channel| Group::of(channel.prop) == group;
-    let varying: Vec<&Channel> = track
-        .channels
-        .iter()
-        .filter(in_group)
-        .filter(|channel| !channel.is_constant())
-        .collect();
+    let varying: Vec<&Channel> = track.moving().filter(in_group).collect();
     let held = group == Group::Opacity && !track.poster.is_empty();
     if varying.is_empty() && !held {
         return None;
@@ -684,12 +679,7 @@ pub fn is_animated(timeline: &Timeline) -> bool {
 /// Properties a track animates, for diagnostics and tests.
 #[must_use]
 pub fn animated_props(track: &Track) -> Vec<Prop> {
-    let mut props: Vec<Prop> = track
-        .channels
-        .iter()
-        .filter(|channel| !channel.is_constant())
-        .map(|channel| channel.prop)
-        .collect();
+    let mut props: Vec<Prop> = track.moving().map(|channel| channel.prop).collect();
     props.sort();
     props.dedup();
     props

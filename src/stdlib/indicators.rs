@@ -277,7 +277,7 @@ impl Indicator {
                         )
                     })
                     .collect();
-                context.animate(path, Prop::TranslateX, keys);
+                context.change(path, Prop::TranslateX, keys);
             }
             Self::Spinning => channel(
                 context,
@@ -340,7 +340,7 @@ fn channel(
         .iter()
         .map(|(fraction, value)| Key::new(context.at(*fraction), *value))
         .collect();
-    context.animate(path.clone(), property, keys);
+    context.change(path.clone(), property, keys);
 }
 
 fn timer(
@@ -627,7 +627,7 @@ fn cold(
                         })
                 })
                 .collect();
-            context.animate(path.clone(), prop, keys);
+            context.change(path.clone(), prop, keys);
         }
     }
     Ok(())

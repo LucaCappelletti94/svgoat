@@ -1071,6 +1071,33 @@ fn sequences_fade_on_mismatch_or_refuse() {
 }
 
 #[test]
+fn a_part_carried_in_empty_fills_again() {
+    let (registry, theme) = (registry(), theme());
+    let drained = SceneBuilder::new("drain", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]))
+        .step("drain", &["jar"], 0.0, 2.0, Params::new().with("to", 0.0))
+        .build()
+        .unwrap()
+        .output;
+    let empty = drained.exit_state().instances["jar"].parts["liquid"];
+    assert_eq!(empty.scale_y, 0.0);
+    let refilled = SceneBuilder::new("refill", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(jar([100.0, 250.0]).part("liquid", empty))
+        .step("fill", &["jar"], 1.0, 2.0, Params::new().with("to", 1.0))
+        .build()
+        .unwrap()
+        .output;
+    let level = |state: &svgoat::state::SceneState| {
+        state.instances["jar"]
+            .parts
+            .get("liquid")
+            .map_or(1.0, |liquid| liquid.scale_y)
+    };
+    assert_eq!(level(refilled.entry_state()), 0.0);
+    assert_eq!(level(refilled.exit_state()), 1.0);
+}
+
+#[test]
 fn declared_part_pose_continues_a_drained_scene() {
     let (registry, theme) = (registry(), theme());
     let drained = SceneBuilder::new("drain", VIEW, Duration::from_secs(2), &registry, &theme)
@@ -1112,7 +1139,11 @@ fn declared_part_pose_continues_a_drained_scene() {
         .unwrap()
         .output;
     let entry = &posed.entry_state().instances["jar"];
-    assert_eq!((entry.rotate, entry.opacity), (30.0, 0.5));
+    assert_eq!(
+        (entry.rotate, entry.opacity),
+        (30.0, 1.0),
+        "the fade states its starting opacity in place of the declared one"
+    );
     assert_eq!(posed.exit_state().instances.get("jar"), None);
 }
 
@@ -1470,7 +1501,7 @@ impl Animation for Tag {
         let skew = context.number("skew", 0.0);
         let lid = context.text("lid", "open");
         let (start, end) = (context.start(), context.end());
-        context.animate(
+        context.change(
             TargetPath::Root(0),
             Prop::SkewX,
             vec![Key::new(start, skew), Key::new(end, skew)],

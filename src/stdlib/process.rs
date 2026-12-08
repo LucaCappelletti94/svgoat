@@ -152,18 +152,20 @@ impl Animation for Motion {
                 let part = context.text("part", "powder");
                 let amplitude = finite(context, "amplitude", 4.0)?;
                 for (property, multiplier) in [(Prop::TranslateY, 1.0), (Prop::SkewX, 1.5)] {
-                    keys(
-                        context,
+                    context.change(
                         TargetPath::Part(0, part.into()),
                         property,
-                        &[
-                            (0.0, 0.0),
-                            (0.15, -amplitude * multiplier),
-                            (0.35, amplitude * multiplier * 0.5),
-                            (0.55, -amplitude * multiplier * 0.25),
-                            (0.75, amplitude * multiplier * 0.1),
-                            (1.0, 0.0),
-                        ],
+                        keys(
+                            context,
+                            &[
+                                (0.0, 0.0),
+                                (0.15, -amplitude * multiplier),
+                                (0.35, amplitude * multiplier * 0.5),
+                                (0.55, -amplitude * multiplier * 0.25),
+                                (0.75, amplitude * multiplier * 0.1),
+                                (1.0, 0.0),
+                            ],
+                        ),
                     );
                 }
                 Ok(())
@@ -177,11 +179,10 @@ impl Animation for Motion {
                 let from =
                     finite(context, "from", if draining { 1.0 } else { 0.0 })?.clamp(0.0, 1.0);
                 let to = finite(context, "to", if draining { 0.0 } else { 1.0 })?.clamp(0.0, 1.0);
-                keys(
-                    context,
+                context.set(
                     TargetPath::Part(0, context.text("part", "liquid").into()),
                     Prop::ScaleY,
-                    &[(0.0, from), (1.0, to)],
+                    keys(context, &[(0.0, from), (1.0, to)]),
                 );
                 Ok(())
             }
@@ -203,26 +204,23 @@ fn finite(context: &mut AnimationContext<'_>, name: &str, default: f64) -> Resul
     }
 }
 
-fn keys(
-    context: &mut AnimationContext<'_>,
-    path: TargetPath,
-    property: Prop,
-    values: &[(f64, f64)],
-) {
-    let frames = values
+/// Keys at fractions of the step.
+fn keys(context: &AnimationContext<'_>, values: &[(f64, f64)]) -> Vec<Key> {
+    values
         .iter()
         .map(|&(fraction, value)| Key::new(context.at(fraction), value))
-        .collect();
-    context.animate(path, property, frames);
+        .collect()
 }
 
 fn window(context: &mut AnimationContext<'_>, path: TargetPath, from: f64, to: f64) {
     let edge = (to - from) * 0.15;
-    keys(
-        context,
+    context.set(
         path,
         Prop::Opacity,
-        &[(from, 0.0), (from + edge, 1.0), (to - edge, 1.0), (to, 0.0)],
+        keys(
+            context,
+            &[(from, 0.0), (from + edge, 1.0), (to - edge, 1.0), (to, 0.0)],
+        ),
     );
 }
 
@@ -285,20 +283,22 @@ fn shake(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     };
     let root_keys = samples(0.0, 1.0);
     let contents_keys = samples(0.7, 0.4);
-    context.animate(path, Prop::TranslateX, root_keys);
+    context.change(path, Prop::TranslateX, root_keys);
     let contents = context.text("contents", "liquid");
     if !contents.is_empty() {
         if context.target(0)?.asset.info().part(contents).is_some() {
-            context.animate(
+            context.change(
                 TargetPath::Part(0, contents.into()),
                 Prop::TranslateX,
                 contents_keys,
             );
-            keys(
-                context,
+            context.change(
                 TargetPath::Part(0, contents.into()),
                 Prop::Opacity,
-                &[(0.0, 1.0), (0.15, 0.65), (0.85, 0.65), (1.0, 1.0)],
+                keys(
+                    context,
+                    &[(0.0, 1.0), (0.15, 0.65), (0.85, 0.65), (1.0, 1.0)],
+                ),
             );
         } else {
             context.warn(format!("optional contents part `{contents}` is absent"));
@@ -310,7 +310,7 @@ fn shake(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
 fn spin(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let part = context.text("part", "rotor");
     let angle = finite(context, "turns", 6.0)? * 360.0;
-    context.animate(
+    context.change(
         TargetPath::Part(0, part.into()),
         Prop::Rotate,
         vec![
@@ -320,11 +320,10 @@ fn spin(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
             Key::new(context.end(), angle),
         ],
     );
-    keys(
-        context,
+    context.change(
         TargetPath::Part(0, part.into()),
         Prop::Opacity,
-        &[(0.0, 1.0), (0.2, 0.45), (0.8, 0.45), (1.0, 1.0)],
+        keys(context, &[(0.0, 1.0), (0.2, 0.45), (0.8, 0.45), (1.0, 1.0)]),
     );
     Ok(())
 }
@@ -354,13 +353,16 @@ fn separate(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let mut overlay = Overlay::drawing(rectangle(layer, context.text(name, default))).on(0);
         overlay.slots.clone_from(context.target(0)?.slots);
         let path = context.overlay(overlay);
-        keys(context, path, Prop::Opacity, &[(0.0, 0.0), (1.0, 1.0)]);
+        context.set(
+            path,
+            Prop::Opacity,
+            keys(context, &[(0.0, 0.0), (1.0, 1.0)]),
+        );
     }
-    keys(
-        context,
+    context.set(
         TargetPath::Part(0, "liquid".into()),
         Prop::Opacity,
-        &[(0.0, 1.0), (1.0, 0.0)],
+        keys(context, &[(0.0, 1.0), (1.0, 0.0)]),
     );
     Ok(())
 }
@@ -388,26 +390,27 @@ fn transfer(context: &mut AnimationContext<'_>, drops: bool) -> Result<(), AnimE
     let from = finite(context, "from", 0.0)?.clamp(0.0, 1.0);
     let to = finite(context, "to", 1.0)?.clamp(0.0, 1.0);
     if context.target(1)?.asset.info().part("liquid").is_some() {
-        keys(
-            context,
+        context.set(
             TargetPath::Part(1, "liquid".into()),
             Prop::ScaleY,
-            &[(0.0, from), (0.2, from), (0.85, to), (1.0, to)],
+            keys(context, &[(0.0, from), (0.2, from), (0.85, to), (1.0, to)]),
         );
     } else {
         context.warn("destination has no liquid part");
     }
     if context.target(0)?.asset.info().part("liquid").is_some() {
-        keys(
-            context,
+        context.change(
             TargetPath::Part(0, "liquid".into()),
             Prop::ScaleY,
-            &[
-                (0.0, 1.0),
-                (0.2, 1.0),
-                (0.85, (1.0 - (to - from)).clamp(0.0, 1.0)),
-                (1.0, (1.0 - (to - from)).clamp(0.0, 1.0)),
-            ],
+            keys(
+                context,
+                &[
+                    (0.0, 1.0),
+                    (0.2, 1.0),
+                    (0.85, (1.0 - (to - from)).clamp(0.0, 1.0)),
+                    (1.0, (1.0 - (to - from)).clamp(0.0, 1.0)),
+                ],
+            ),
         );
     }
     if drops {
@@ -424,17 +427,15 @@ fn transfer(context: &mut AnimationContext<'_>, drops: bool) -> Result<(), AnimE
             let TargetPath::Overlay(index) = path else {
                 unreachable!()
             };
-            keys(
-                context,
+            context.change(
                 TargetPath::Overlay(index),
                 Prop::TranslateX,
-                &[(start, 0.0), (finish, destination.x - source.x)],
+                keys(context, &[(start, 0.0), (finish, destination.x - source.x)]),
             );
-            keys(
-                context,
+            context.change(
                 TargetPath::Overlay(index),
                 Prop::TranslateY,
-                &[(start, 0.0), (finish, destination.y - source.y)],
+                keys(context, &[(start, 0.0), (finish, destination.y - source.y)]),
             );
             window(context, TargetPath::Overlay(index), start, finish);
         }
@@ -444,11 +445,13 @@ fn transfer(context: &mut AnimationContext<'_>, drops: bool) -> Result<(), AnimE
         } else {
             -55.0
         };
-        keys(
-            context,
+        context.change(
             TargetPath::Root(0),
             Prop::Rotate,
-            &[(0.0, 0.0), (0.2, angle), (0.8, angle), (1.0, 0.0)],
+            keys(
+                context,
+                &[(0.0, 0.0), (0.2, angle), (0.8, angle), (1.0, 0.0)],
+            ),
         );
         let tilted = mouth(context, 0, angle)?;
         let drawing = stroke(
@@ -469,19 +472,17 @@ fn transfer(context: &mut AnimationContext<'_>, drops: bool) -> Result<(), AnimE
 
 fn fragment(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let bounds = part_bounds(context, "solid")?;
-    keys(
-        context,
+    context.set(
         TargetPath::Part(0, "solid".into()),
         Prop::Opacity,
-        &[(0.0, 1.0), (0.25, 0.0), (1.0, 0.0)],
+        keys(context, &[(0.0, 1.0), (0.25, 0.0), (1.0, 0.0)]),
     );
     let powder = context.target(0)?.asset.info().part("powder");
     if powder.is_some() {
-        keys(
-            context,
+        context.set(
             TargetPath::Part(0, "powder".into()),
             Prop::Opacity,
-            &[(0.0, 0.0), (0.4, 0.0), (1.0, 1.0)],
+            keys(context, &[(0.0, 0.0), (0.4, 0.0), (1.0, 1.0)]),
         );
     }
     for index in 0..12 {
@@ -511,33 +512,32 @@ fn fragment(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
             unreachable!()
         };
         for property in [Prop::ScaleX, Prop::ScaleY] {
-            keys(
-                context,
+            context.change(
                 TargetPath::Overlay(overlay),
                 property,
-                &[(0.0, 1.0), (0.2, 1.0), (1.0, 0.15)],
+                keys(context, &[(0.0, 1.0), (0.2, 1.0), (1.0, 0.15)]),
             );
         }
-        keys(
-            context,
+        context.change(
             TargetPath::Overlay(overlay),
             Prop::TranslateY,
-            &[(0.0, 0.0), (1.0, bounds.bottom() - vertical)],
+            keys(context, &[(0.0, 0.0), (1.0, bounds.bottom() - vertical)]),
         );
-        keys(
-            context,
+        context.change(
             TargetPath::Overlay(overlay),
             Prop::TranslateX,
-            &[(0.0, 0.0), (1.0, (horizontal - bounds.center().x) * 0.25)],
+            keys(
+                context,
+                &[(0.0, 0.0), (1.0, (horizontal - bounds.center().x) * 0.25)],
+            ),
         );
         if powder.is_some() {
             window(context, TargetPath::Overlay(overlay), 0.1, 1.0);
         } else {
-            keys(
-                context,
+            context.set(
                 TargetPath::Overlay(overlay),
                 Prop::Opacity,
-                &[(0.0, 0.0), (0.2, 1.0), (1.0, 1.0)],
+                keys(context, &[(0.0, 0.0), (0.2, 1.0), (1.0, 1.0)]),
             );
         }
     }
@@ -546,21 +546,19 @@ fn fragment(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
 
 fn wither(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     for property in [Prop::ScaleX, Prop::ScaleY] {
-        keys(
-            context,
+        context.change(
             TargetPath::Part(0, "solid".into()),
             property,
-            &[(0.0, 1.0), (1.0, 0.85)],
+            keys(context, &[(0.0, 1.0), (1.0, 0.85)]),
         );
     }
     if context.target(0)?.asset.info().has_state("dried") {
         context.set_state(0, context.at(0.7), "dried", context.length() * 0.3)?;
     } else {
-        keys(
-            context,
+        context.change(
             TargetPath::Part(0, "solid".into()),
             Prop::Opacity,
-            &[(0.0, 1.0), (1.0, 0.45)],
+            keys(context, &[(0.0, 1.0), (1.0, 0.45)]),
         );
         let target = context.target(0)?;
         let mut drawing = target.asset.render();
@@ -584,18 +582,16 @@ fn wither(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let TargetPath::Overlay(index) = path else {
             unreachable!()
         };
-        keys(
-            context,
+        context.set(
             TargetPath::Overlay(index),
             Prop::Opacity,
-            &[(0.0, 0.0), (1.0, 0.55)],
+            keys(context, &[(0.0, 0.0), (1.0, 0.55)]),
         );
         for property in [Prop::ScaleX, Prop::ScaleY] {
-            keys(
-                context,
+            context.change(
                 TargetPath::Overlay(index),
                 property,
-                &[(0.0, 1.0), (1.0, 0.85)],
+                keys(context, &[(0.0, 1.0), (1.0, 0.85)]),
             );
         }
     }
@@ -615,11 +611,10 @@ fn retain_solid(element: &mut Element) {
 
 fn pulse(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     for property in [Prop::ScaleX, Prop::ScaleY] {
-        keys(
-            context,
+        context.change(
             TargetPath::Root(0),
             property,
-            &[(0.0, 1.0), (0.5, 1.08), (1.0, 1.0)],
+            keys(context, &[(0.0, 1.0), (0.5, 1.08), (1.0, 1.0)]),
         );
     }
     let outline = stroke(
@@ -664,11 +659,13 @@ fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let TargetPath::Overlay(beam) = path else {
         unreachable!()
     };
-    keys(
-        context,
+    context.change(
         TargetPath::Overlay(beam),
         Prop::TranslateY,
-        &[(0.0, 0.0), (0.65, radius * 2.0), (1.0, radius * 2.0)],
+        keys(
+            context,
+            &[(0.0, 0.0), (0.65, radius * 2.0), (1.0, radius * 2.0)],
+        ),
     );
     window(context, TargetPath::Overlay(beam), 0.0, 0.65);
     let check = if let Some(asset) = context.registry().asset("check-mark") {
@@ -710,17 +707,19 @@ fn snap(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         context.set_state(0, context.start(), "viewfinder", context.length() * 0.1)?;
     }
     let flash = context.overlay(Overlay::drawing(rectangle(bounds, "role:paper")).on(0));
-    keys(
-        context,
+    context.set(
         flash,
         Prop::Opacity,
-        &[
-            (0.0, 0.0),
-            (0.38, 0.0),
-            (0.42, 0.95),
-            (0.5, 0.0),
-            (1.0, 0.0),
-        ],
+        keys(
+            context,
+            &[
+                (0.0, 0.0),
+                (0.38, 0.0),
+                (0.42, 0.95),
+                (0.5, 0.0),
+                (1.0, 0.0),
+            ],
+        ),
     );
     let view = context.view_box();
     let corner = context.text("corner", "bottom-right");
@@ -756,25 +755,29 @@ fn snap(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let TargetPath::Overlay(thumbnail) = path else {
         unreachable!()
     };
-    keys(
-        context,
+    context.change(
         TargetPath::Overlay(thumbnail),
         Prop::TranslateX,
-        &[
-            (0.5, 0.0),
-            (0.9, destination.x - source.x),
-            (1.0, destination.x - source.x),
-        ],
+        keys(
+            context,
+            &[
+                (0.5, 0.0),
+                (0.9, destination.x - source.x),
+                (1.0, destination.x - source.x),
+            ],
+        ),
     );
-    keys(
-        context,
+    context.change(
         TargetPath::Overlay(thumbnail),
         Prop::TranslateY,
-        &[
-            (0.5, 0.0),
-            (0.9, destination.y - source.y),
-            (1.0, destination.y - source.y),
-        ],
+        keys(
+            context,
+            &[
+                (0.5, 0.0),
+                (0.9, destination.y - source.y),
+                (1.0, destination.y - source.y),
+            ],
+        ),
     );
     window(context, TargetPath::Overlay(thumbnail), 0.5, 1.0);
     Ok(())
