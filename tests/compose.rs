@@ -90,10 +90,7 @@ fn moving_jar_compiles_to_keyframes_and_reports_states() {
     let exit = &scene.exit_state().instances["jar"];
     assert_eq!((entry.x, entry.state.as_deref()), (100.0, Some("open")));
     assert_eq!((exit.x, exit.state.as_deref()), (300.0, Some("closed")));
-    assert!(
-        exit.parts.is_empty(),
-        "slosh settles by the end of the move"
-    );
+    assert!(exit.parts.is_empty(), "the move leaves no part posed");
     let svg = scene.render(&RenderCtx::default()).into_string();
     assert!(svg.contains("@keyframes"));
     assert!(svg.contains("prefers-reduced-motion"));
@@ -133,7 +130,7 @@ fn unknown_names_and_missing_parts_fail() {
     let missing_part = builder()
         .instance_spec(jar([50.0, 100.0]))
         .step(
-            "slosh",
+            "settle",
             &["jar"],
             0.0,
             1.0,
@@ -1017,7 +1014,7 @@ fn painted_bounds_include_rotated_rectangle_miters() {
 #[test]
 fn sequences_fade_on_mismatch_or_refuse() {
     let (registry, theme) = (registry(), theme());
-    let first = SceneBuilder::new("a", VIEW, Duration::from_secs(2), &registry, &theme)
+    let first = SceneBuilder::new("a", VIEW, Duration::from_secs(3), &registry, &theme)
         .instance_spec(jar([100.0, 250.0]))
         .step(
             "move",
@@ -1049,7 +1046,7 @@ fn sequences_fade_on_mismatch_or_refuse() {
         .build()
         .unwrap();
     assert_eq!(clean.diagnostics, []);
-    assert_eq!(clean.output.offsets(), [0.0, 2.0]);
+    assert_eq!(clean.output.offsets(), [0.0, 3.0]);
 
     let faded = SequenceBuilder::new("fade")
         .scene(joined.clone())
@@ -1823,16 +1820,21 @@ fn keyframes_of(svg: &str, id: &str) -> String {
 
 fn travelling(identifier: &str, back: bool, seam: Option<(f64, f64)>) -> svgoat::StandardScene {
     let (registry, theme) = (registry(), theme());
-    let mut builder =
-        SceneBuilder::new(identifier, VIEW, Duration::from_secs(2), &registry, &theme)
-            .instance_spec(jar([100.0, 250.0]))
-            .step(
-                "move",
-                &["jar"],
-                0.0,
-                1.0,
-                Params::new().with("to", [300.0, 250.0]),
-            );
+    let mut builder = SceneBuilder::new(
+        identifier,
+        VIEW,
+        Duration::from_secs(if back { 4 } else { 2 }),
+        &registry,
+        &theme,
+    )
+    .instance_spec(jar([100.0, 250.0]))
+    .step(
+        "move",
+        &["jar"],
+        0.0,
+        1.0,
+        Params::new().with("to", [300.0, 250.0]),
+    );
     if back {
         builder = builder.step(
             "move",
@@ -1941,7 +1943,7 @@ fn scenes_that_end_where_they_start_loop_without_a_seam() {
 #[test]
 fn relative_round_trips_loop_without_a_seam() {
     let (registry, theme) = (registry(), theme());
-    let builder = SceneBuilder::new("round", VIEW, Duration::from_secs(2), &registry, &theme)
+    let builder = SceneBuilder::new("round", VIEW, Duration::from_secs(3), &registry, &theme)
         .instance_spec(jar([100.4, 250.0]))
         .step(
             "move",

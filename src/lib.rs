@@ -9,6 +9,7 @@ pub mod composite;
 pub mod diagnostic;
 pub mod gallery;
 pub mod geom;
+pub mod liquid;
 pub mod manifest;
 pub mod params;
 pub mod playlist;

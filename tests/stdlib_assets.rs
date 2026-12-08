@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use svgoat::theme::{Role, ThemeSpec};
-use svgoat::timeline::Prop;
 use svgoat::{InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, Theme};
 
 type Contract = (
@@ -162,7 +161,7 @@ fn standard_assets_compose_in_every_state() {
 }
 
 #[test]
-fn moving_tube_sloshes_liquid_and_settles() {
+fn moving_tube_reshapes_its_liquid() {
     let registry = Registry::standard();
     let theme = theme();
     let scene = SceneBuilder::new(
@@ -188,19 +187,8 @@ fn moving_tube_sloshes_liquid_and_settles() {
     .build()
     .unwrap()
     .output;
-    let liquid = scene
-        .timeline()
-        .tracks
-        .iter()
-        .find(|(name, _)| name.contains("part-liquid"))
-        .unwrap()
-        .1;
-    assert!(
-        liquid
-            .channels
-            .iter()
-            .any(|channel| channel.prop == Prop::SkewX && !channel.is_constant())
-    );
-    assert!(liquid.pose_at(0.4).skew_x.abs() > 1.0);
+    assert!(scene.timeline().tracks["tube--surface-liquid"].reshapes());
+    let rendered = scene.render(&RenderCtx::default()).into_string();
+    assert!(rendered.contains("d:path(\"M"), "{rendered}");
     assert!(scene.exit_state().instances["tube"].parts.is_empty());
 }

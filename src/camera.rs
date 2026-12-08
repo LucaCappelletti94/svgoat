@@ -7,7 +7,7 @@ use crate::scene::Scene;
 use crate::sequence::CameraMove;
 use crate::state::CameraState;
 use crate::time::Easing;
-use crate::timeline::{Basis, Channel, Key, Pose, Prop, Timeline, Track};
+use crate::timeline::{Basis, Channel, Key, Outline, Pose, Prop, Timeline, Track};
 use crate::xml::Element;
 
 /// Id of the group the camera moves, which no instance, part or overlay can take.
@@ -276,11 +276,15 @@ pub(crate) fn hold(
     clip
 }
 
-/// Holds `track` still at its pose at `time`.
+/// Holds `track` still at its pose and outline at `time`.
 pub(crate) fn freeze(track: &mut Track, time: f64) {
     let pose = track.pose_at(time);
     track.poster.clear();
     track.channels = still(&pose).collect();
+    track.outlines = track
+        .outline_at(time)
+        .map(|corners| vec![Outline { time: 0.0, corners }])
+        .unwrap_or_default();
 }
 
 /// Constant channels holding `pose`.

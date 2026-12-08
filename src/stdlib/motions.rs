@@ -15,7 +15,6 @@ use crate::timeline::{Key, Prop};
 pub fn register(registry: &mut Registry) {
     registry
         .register_animation("move", Move)
-        .register_animation("slosh", Slosh)
         .register_animation("fade", Fade)
         .register_animation("cross-fade", CrossFade)
         .register_animation("set-state", SetState)
@@ -25,36 +24,7 @@ pub fn register(registry: &mut Registry) {
         .register_animation("draw-on", DrawOn);
 }
 
-/// Name of the liquid part `move` sloshes and `slosh` targets by default.
-pub const LIQUID_PART: &str = "liquid";
-
-/// Writes slosh keys on `part` of target `index`: the surface tilts against the travel direction,
-/// overshoots when the move stops, and settles by `end`.
-pub fn slosh_keys(
-    context: &mut AnimationContext<'_>,
-    index: usize,
-    part: &str,
-    direction: f64,
-    intensity: f64,
-) {
-    let (start, length) = (context.start(), context.length());
-    let tilt = -direction.signum() * intensity;
-    let at = |fraction: f64| start + length * fraction;
-    context.change(
-        TargetPath::Part(index, part.to_owned()),
-        Prop::SkewX,
-        vec![
-            Key::new(start, 0.0).eased(Easing::Quadratic(Ease::Out)),
-            Key::new(at(0.2), tilt).eased(Easing::SMOOTH),
-            Key::new(at(0.55), tilt * 0.3).eased(Easing::SMOOTH),
-            Key::new(at(0.8), -tilt * 0.9).eased(Easing::SMOOTH),
-            Key::new(at(0.92), tilt * 0.35).eased(Easing::SMOOTH),
-            Key::new(start + length, 0.0),
-        ],
-    );
-}
-
-/// Path move of one instance with ease-in/out; contents with a `liquid` part slosh.
+/// Path move of one instance with ease-in/out.
 pub struct Move;
 
 impl Animation for Move {
@@ -87,18 +57,6 @@ impl Animation for Move {
                 ParamKind::Easing,
                 Some("quad-in-out".into()),
                 "Progress curve.",
-            ),
-            ParamSpec::new(
-                "slosh",
-                ParamKind::Bool,
-                Some(true.into()),
-                "Slosh a `liquid` part, when present.",
-            ),
-            ParamSpec::new(
-                "intensity",
-                ParamKind::Number,
-                Some(ParamValue::Number(14.0)),
-                "Slosh tilt in degrees.",
             ),
         ]
     }
@@ -138,63 +96,6 @@ impl Animation for Move {
                 ],
             );
         }
-        let has_liquid = context.target(0)?.asset.info().part(LIQUID_PART).is_some();
-        if context.flag("slosh", true) && has_liquid && dx.abs() > 0.5 {
-            let intensity = context.number("intensity", 14.0) * (dx.abs() / 60.0).min(1.0);
-            slosh_keys(context, 0, LIQUID_PART, dx, intensity);
-        }
-        Ok(())
-    }
-}
-
-/// Liquid surface tilts, overshoots and settles, without moving the container.
-pub struct Slosh;
-
-impl Animation for Slosh {
-    fn requirements(&self, params: &Params) -> Requirements {
-        let part = match params.get("part") {
-            Some(ParamValue::Text(part)) => part.clone(),
-            _ => LIQUID_PART.to_owned(),
-        };
-        Requirements::exactly(vec![TargetReq::new("container").part(part)])
-    }
-
-    fn params(&self) -> Vec<ParamSpec> {
-        vec![
-            ParamSpec::new(
-                "part",
-                ParamKind::Text,
-                Some(LIQUID_PART.into()),
-                "Part holding the liquid.",
-            ),
-            ParamSpec::new(
-                "direction",
-                ParamKind::Text,
-                Some("right".into()),
-                "Travel direction the liquid reacts to: left or right.",
-            ),
-            ParamSpec::new(
-                "intensity",
-                ParamKind::Number,
-                Some(ParamValue::Number(14.0)),
-                "Peak tilt in degrees.",
-            ),
-        ]
-    }
-
-    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-        let part = context.text("part", LIQUID_PART);
-        let direction = match context.text("direction", "right") {
-            "right" => 1.0,
-            "left" => -1.0,
-            other => {
-                return Err(AnimError(format!(
-                    "direction must be left or right, got `{other}`"
-                )));
-            }
-        };
-        let intensity = context.number("intensity", 14.0);
-        slosh_keys(context, 0, part, direction, intensity);
         Ok(())
     }
 }

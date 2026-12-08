@@ -518,6 +518,117 @@ fn path_to<'e>(element: &'e Element, id: &str, path: &mut Vec<&'e Element>) -> b
     found
 }
 
+/// Outline in asset units of the one shape of the `clipPath` on the innermost group around part
+/// `name` of `drawing`, absent when no such clip confines the part.
+pub(crate) fn confining_outline(
+    drawing: &Element,
+    name: &str,
+    view_box: Rect,
+) -> Option<Vec<Point>> {
+    let mut path = Vec::new();
+    if !path_to(drawing, &format!("part-{name}"), &mut path) {
+        return None;
+    }
+    let (_, enclosing) = path.split_last()?;
+    let mut transform = Affine::default();
+    let mut clip = None;
+    for group in enclosing {
+        transform = transform.then(&local_transform(group));
+        if let Some(id) = property(group, "clip-path")
+            .and_then(|value| value.strip_prefix("url(#")?.split_once(')'))
+            .map(|(id, _)| id)
+        {
+            clip = Some((id, transform));
+        }
+    }
+    let (id, transform) = clip?;
+    let mut sources = BTreeMap::new();
+    clip_sources(drawing, Paint::INITIAL, &mut sources);
+    let &(source, _) = sources.get(id)?;
+    if source.name != "clipPath" || source.get("clipPathUnits") == Some("objectBoundingBox") {
+        return None;
+    }
+    let mut shapes = source.elements();
+    let (Some(shape), None) = (shapes.next(), shapes.next()) else {
+        return None;
+    };
+    let mut points = Vec::new();
+    shape_points(
+        shape,
+        transform.then(&local_transform(source)),
+        view_box,
+        &mut points,
+    );
+    Some(points)
+}
+
+/// Outlines in asset units of the opaque filled shapes `drawing` paints after its part `name`.
+pub(crate) fn covering_outlines(drawing: &Element, name: &str, view_box: Rect) -> Vec<Vec<Point>> {
+    struct Inherited {
+        transform: Affine,
+        paint: Paint,
+        opaque: bool,
+    }
+    fn visit(
+        element: &Element,
+        id: &str,
+        around: &Inherited,
+        view_box: Rect,
+        after: &mut bool,
+        found: &mut Vec<Vec<Point>>,
+    ) {
+        if skips_geometry(element) || property(element, "display") == Some("none") {
+            return;
+        }
+        if element.id() == Some(id) {
+            *after = true;
+            return;
+        }
+        let paint = around.paint.inherited(element);
+        let opaque = around.opaque
+            && ["opacity", "fill-opacity"].into_iter().all(|name| {
+                property(element, name)
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .is_none_or(|value| value >= 1.0)
+            });
+        if *after
+            && opaque
+            && paint.fill
+            && paint.visible
+            && matches!(
+                element.name.as_str(),
+                "path" | "rect" | "circle" | "ellipse" | "polygon"
+            )
+        {
+            let mut points = Vec::new();
+            shape_points(element, around.transform, view_box, &mut points);
+            found.push(points);
+        }
+        let inner = Inherited {
+            transform: around.transform.then(&local_transform(element)),
+            paint,
+            opaque,
+        };
+        for child in element.elements() {
+            visit(child, id, &inner, view_box, after, found);
+        }
+    }
+    let mut found = Vec::new();
+    visit(
+        drawing,
+        &format!("part-{name}"),
+        &Inherited {
+            transform: Affine::default(),
+            paint: Paint::INITIAL,
+            opaque: true,
+        },
+        view_box,
+        &mut false,
+        &mut found,
+    );
+    found
+}
+
 /// Cuts part `name` out of `asset`, retaining inherited transforms, paints, definitions and nested parts.
 ///
 /// Returns `None` when the part has no drawing or bounds.

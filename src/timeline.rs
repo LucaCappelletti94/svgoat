@@ -289,6 +289,33 @@ impl Pose {
     }
 }
 
+/// Corners of the closed outline of a `<path>` at one time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outline {
+    /// Seconds from the start of the timeline.
+    pub time: f64,
+    /// Corners in the element's units, as many at every outline of a track.
+    pub corners: Vec<Point>,
+}
+
+/// SVG path data of the closed polygon through `corners`.
+#[must_use]
+pub fn path_data(corners: &[Point]) -> String {
+    use std::fmt::Write as _;
+    let mut data = String::new();
+    for (index, corner) in corners.iter().enumerate() {
+        let command = if index == 0 { 'M' } else { 'L' };
+        let _ = write!(
+            data,
+            "{command}{} {}",
+            crate::time::fmt_num(corner.x),
+            crate::time::fmt_num(corner.y)
+        );
+    }
+    data.push('Z');
+    data
+}
+
 /// Channels driving one element, posed about a fixed pivot in the units `to_parent` maps to the
 /// element's parent units.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -305,6 +332,10 @@ pub struct Track {
     /// Opacity channels the static poster frame composes in place of those in `channels`, empty when
     /// the poster is the animation's frame at the poster time.
     pub poster: Vec<Channel>,
+    /// Outlines the element, a `<path>`, takes over time, sorted by time, its drawn outline
+    /// holding when empty. Before the first the first holds, after the last the last, and between
+    /// two each corner moves straight from one to the other.
+    pub outlines: Vec<Outline>,
 }
 
 impl Track {
@@ -317,6 +348,7 @@ impl Track {
             to_parent: Affine::default(),
             channels: Vec::new(),
             poster: Vec::new(),
+            outlines: Vec::new(),
         }
     }
 
@@ -328,6 +360,42 @@ impl Track {
                 .iter()
                 .fold(1.0, |opacity, channel| opacity * channel.value_at(time))
         })
+    }
+
+    /// Corners of the outline at `time`, `None` when the element keeps its drawn outline.
+    #[must_use]
+    pub fn outline_at(&self, time: f64) -> Option<Vec<Point>> {
+        let first = self.outlines.first()?;
+        if time <= first.time {
+            return Some(first.corners.clone());
+        }
+        for pair in self.outlines.windows(2) {
+            let (from, to) = (&pair[0], &pair[1]);
+            if time < to.time {
+                let progress = (time - from.time) / (to.time - from.time);
+                return Some(
+                    from.corners
+                        .iter()
+                        .zip(&to.corners)
+                        .map(|(start, end)| {
+                            Point::new(
+                                start.x + (end.x - start.x) * progress,
+                                start.y + (end.y - start.y) * progress,
+                            )
+                        })
+                        .collect(),
+                );
+            }
+        }
+        self.outlines.last().map(|last| last.corners.clone())
+    }
+
+    /// Whether the outline changes over time.
+    #[must_use]
+    pub fn reshapes(&self) -> bool {
+        self.outlines
+            .windows(2)
+            .any(|pair| pair[0].corners != pair[1].corners)
     }
 
     /// Composed pose at `time`: for each property, every relative channel combined with the
@@ -375,10 +443,10 @@ impl Track {
         })
     }
 
-    /// Whether the composed pose changes over time.
+    /// Whether the composed pose or the outline changes over time.
     #[must_use]
     pub fn is_animated(&self) -> bool {
-        self.moving().next().is_some()
+        self.moving().next().is_some() || self.reshapes()
     }
 }
 
@@ -419,11 +487,14 @@ impl Timeline {
             .collect();
     }
 
-    /// Delays every channel by `offset` seconds.
+    /// Delays every channel and outline by `offset` seconds.
     pub fn shift(&mut self, offset: f64) {
         for track in self.tracks.values_mut() {
             for channel in track.channels.iter_mut().chain(&mut track.poster) {
                 channel.shift(offset);
+            }
+            for outline in &mut track.outlines {
+                outline.time += offset;
             }
         }
     }

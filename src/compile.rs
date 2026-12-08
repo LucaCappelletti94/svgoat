@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use crate::geom::Affine;
 use crate::time::fmt_num;
-use crate::timeline::{Channel, Pose, Prop, Timeline, Track};
+use crate::timeline::{Channel, Pose, Prop, Timeline, Track, path_data};
 use crate::xml::{Element, Node, Svg};
 
 /// Class of caption groups, which [`RenderCtx::captions`] can drop.
@@ -196,6 +196,34 @@ fn scale_strokes<'factors>(
         scale_strokes(child, factors, (poster, fixed), properties);
     }
     properties.truncate(depth);
+}
+
+/// Sets the `d` of an element whose track reshapes it to its outline at `time`.
+fn outline_attribute(element: &mut Element, track: &Track, time: f64) {
+    if let Some(corners) = track.outline_at(time) {
+        element.set("d", path_data(&corners));
+    }
+}
+
+/// Keyframes `name` of the outlines of `track`, one frame at each, straight between them.
+fn outline_keyframes(name: &str, track: &Track, duration: f64, css: &mut String) {
+    let _ = write!(css, "@keyframes {name}{{");
+    let mut frame = |time: f64, corners: &[crate::geom::Point]| {
+        let _ = write!(
+            css,
+            "{}%{{d:path(\"{}\")}}",
+            fmt_num(time / duration * 100.0),
+            path_data(corners)
+        );
+    };
+    frame(0.0, &track.outline_at(0.0).unwrap_or_default());
+    for outline in &track.outlines {
+        if outline.time > 0.0 && outline.time < duration {
+            frame(outline.time, &outline.corners);
+        }
+    }
+    frame(duration, &track.outline_at(duration).unwrap_or_default());
+    css.push('}');
 }
 
 /// Applies a static pose to an element's attributes, leaving its strokes to [`scale_strokes`].
@@ -486,6 +514,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
             still.opacity = opacity;
         }
         pose_attributes(element, &still, track);
+        outline_attribute(element, track, poster);
         let mut stroke = None;
         let mut names = Vec::new();
         let groups = if duration > 0.0 {
@@ -506,6 +535,11 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
                 keyframes_css(&name, &frames, duration, group, track, &mut css);
                 names.push(name);
             }
+        }
+        if duration > 0.0 && track.reshapes() {
+            let name = format!("{prefix}k{counter}p");
+            outline_keyframes(&name, track, duration, &mut css);
+            names.push(name);
         }
         if scales_strokes(track) {
             factors.insert(
@@ -642,6 +676,7 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
         {
             let pose = track.pose_at(time);
             pose_attributes(element, &pose, track);
+            outline_attribute(element, track, time);
             if scales_strokes(track) {
                 let factor = StrokeFactor {
                     value: pose.stroke,

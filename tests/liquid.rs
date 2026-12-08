@@ -1,0 +1,333 @@
+//! Liquids answer the motion of the containers holding them.
+
+use core::time::Duration;
+use std::collections::BTreeMap;
+
+use svgoat::diagnostic::DiagnosticCode;
+use svgoat::state::{DifferenceKind, PartState};
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::{
+    Built, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset,
+    Theme,
+};
+
+fn theme() -> Theme {
+    let roles = [
+        ("ink", "#0F172B"),
+        ("paper", "#FFFFFF"),
+        ("liquid", "#7039D0"),
+    ]
+    .into_iter()
+    .map(|(name, color)| {
+        (
+            name.to_owned(),
+            Role {
+                color: color.parse().expect("A color parses."),
+                pattern: None,
+            },
+        )
+    })
+    .collect::<BTreeMap<_, _>>();
+    Theme::new(ThemeSpec {
+        min_delta_e: 8.0,
+        roles,
+    })
+    .expect("The theme holds.")
+}
+
+fn bottle(full: f64) -> InstanceSpec {
+    InstanceSpec::new("bottle", "bottle", [120.0, 210.0])
+        .scale(1.8)
+        .slot("liquid", "liquid")
+        .part(
+            "liquid",
+            PartState {
+                scale_y: full,
+                ..PartState::default()
+            },
+        )
+}
+
+fn jolted(
+    registry: &Registry,
+    instance: InstanceSpec,
+    seconds: u64,
+    distance: f64,
+) -> Built<StandardScene> {
+    let theme = theme();
+    SceneBuilder::new(
+        "jolt",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(seconds),
+        registry,
+        &theme,
+    )
+    .instance_spec(instance)
+    .step(
+        "move",
+        &["bottle"],
+        0.2,
+        0.4,
+        Params::new().with("by", [distance, 0.0]),
+    )
+    .build()
+    .expect("The scene builds.")
+}
+
+fn warned(built: &Built<StandardScene>, code: DiagnosticCode) -> bool {
+    built
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == code)
+}
+
+#[test]
+fn a_label_hiding_most_of_a_moving_surface_is_reported() {
+    let registry = Registry::standard();
+    assert!(warned(
+        &jolted(&registry, bottle(0.6), 6, 4.0),
+        DiagnosticCode::HiddenSurface
+    ));
+    assert!(!warned(
+        &jolted(&registry, bottle(0.85), 6, 4.0),
+        DiagnosticCode::HiddenSurface
+    ));
+}
+
+#[test]
+fn a_liquid_still_moving_at_the_end_is_reported() {
+    let registry = Registry::standard();
+    assert!(warned(
+        &jolted(&registry, bottle(0.85), 1, 30.0),
+        DiagnosticCode::Sloshing
+    ));
+    assert!(!warned(
+        &jolted(&registry, bottle(0.85), 6, 30.0),
+        DiagnosticCode::Sloshing
+    ));
+}
+
+#[test]
+fn a_bottle_lying_still_on_its_side_holds_its_liquid_level() {
+    let registry = Registry::standard();
+    let theme = theme();
+    let lying = bottle(0.4).pose(PartState {
+        rotate: 90.0,
+        ..PartState::default()
+    });
+    let scene = SceneBuilder::new(
+        "lying",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .instance_spec(lying)
+    .build()
+    .expect("The scene builds.")
+    .output;
+    let corners = scene.timeline().tracks["bottle--surface-liquid"]
+        .outline_at(0.5)
+        .expect("The liquid has an outline.");
+    let (surface, deep) = corners.split_at(corners.len() - 2);
+    for corner in surface {
+        assert!((corner.x - surface[0].x).abs() < 1e-6, "{corners:?}");
+    }
+    assert!(
+        deep.iter().all(|corner| corner.x > surface[0].x),
+        "{corners:?}"
+    );
+}
+
+#[test]
+fn a_liquid_outside_a_clip_rides_its_container_unchanged() {
+    let mut registry = Registry::standard();
+    registry.register_asset(
+        "open-tray",
+        SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="role:paper" stroke="role:ink">
+<rect x="2" y="2" width="36" height="36"/>
+<g id="part-liquid"><rect x="4" y="20" width="32" height="16" fill="slot:liquid" stroke="none"/></g>
+</svg>"#,
+        )
+        .expect("The tray parses."),
+    );
+    let tray = InstanceSpec::new("bottle", "open-tray", [120.0, 210.0]).slot("liquid", "liquid");
+    let scene = jolted(&registry, tray, 2, 30.0).output;
+    assert!(
+        !scene
+            .timeline()
+            .tracks
+            .contains_key("bottle--surface-liquid")
+    );
+}
+
+#[test]
+fn a_continued_scene_moves_its_liquid_on_from_where_the_last_left_it() {
+    let registry = Registry::standard();
+    let theme = theme();
+    let first = jolted(&registry, bottle(0.85), 1, 30.0).output;
+    let next = SceneBuilder::new(
+        "next",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .continues(&first)
+    .build()
+    .expect("The continued scene builds.")
+    .output;
+    let swing = first.exit_state().instances["bottle"].swing.clone();
+    assert!(swing.is_some());
+    assert_eq!(next.entry_state().instances["bottle"].swing, swing);
+    assert_eq!(first.exit_state().diff(next.entry_state(), 1e-9), []);
+    let outline = |scene: &StandardScene, time: f64| {
+        scene.timeline().tracks["bottle--surface-liquid"]
+            .outline_at(time)
+            .expect("The liquid has an outline.")
+    };
+    for (end, start) in outline(&first, 1.0).iter().zip(outline(&next, 0.0)) {
+        assert!(end.distance(start) < 1e-6, "{end:?} {start:?}");
+    }
+    assert!(next.timeline().tracks["bottle--surface-liquid"].reshapes());
+}
+
+#[test]
+fn a_bottle_popping_in_keeps_its_liquid_on_time() {
+    let registry = Registry::standard();
+    let theme = theme();
+    let scene = SceneBuilder::new(
+        "pop",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(bottle(0.85))
+    .step("pop", &["bottle"], 1.0, 1.4, Params::new())
+    .step(
+        "move",
+        &["bottle"],
+        1.6,
+        2.0,
+        Params::new().with("by", [30.0, 0.0]),
+    )
+    .build()
+    .expect("The scene builds.")
+    .output;
+    let track = &scene.timeline().tracks["bottle--surface-liquid"];
+    let last = track.outlines.last().expect("The liquid has outlines.");
+    assert!((last.time - 3.0).abs() < 1e-9, "{}", last.time);
+    let resting = track.outline_at(0.5).expect("The liquid has an outline.");
+    let before = track.outline_at(1.55).expect("The liquid has an outline.");
+    for (one, other) in resting.iter().zip(&before) {
+        assert!(one.distance(*other) < 0.05, "{one:?} {other:?}");
+    }
+}
+
+#[test]
+fn a_liquid_tilted_apart_at_a_join_is_a_difference() {
+    let registry = Registry::standard();
+    let exit = jolted(&registry, bottle(0.85), 1, 30.0)
+        .output
+        .exit_state()
+        .clone();
+    let mut entry = exit.clone();
+    let bottle = entry
+        .instances
+        .get_mut("bottle")
+        .expect("The bottle is on screen.");
+    let swing = bottle.swing.as_mut().expect("The liquid moves.");
+    swing.tilt += 3.0_f64.to_radians();
+    let differences = exit.diff(&entry, 0.5);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DifferenceKind::Liquid);
+}
+
+#[test]
+fn a_settled_liquid_writes_no_more_keyframes() {
+    let registry = Registry::standard();
+    let scene = jolted(&registry, bottle(0.85), 20, 30.0).output;
+    let late = scene.timeline().tracks["bottle--surface-liquid"]
+        .outlines
+        .iter()
+        .filter(|outline| outline.time > 8.0 && outline.time < 20.0)
+        .count();
+    assert_eq!(late, 0);
+}
+
+/// Largest slope of the surface of the bottle's liquid over the scene, in scene units.
+fn steepest(built: &Built<StandardScene>) -> f64 {
+    let timeline = built.output.timeline();
+    let track = &timeline.tracks["bottle--surface-liquid"];
+    (0..=30)
+        .filter_map(|tenth| {
+            let time = 3.0 * f64::from(tenth) / 30.0;
+            let outline = track.outline_at(time)?;
+            let pose = timeline.tracks["bottle"].pose_at(time);
+            let (first, last) = (
+                outline.first()?,
+                outline.get(outline.len().checked_sub(3)?)?,
+            );
+            let (across, down) = (last.x - first.x, last.y - first.y);
+            let turn = pose.rotate.to_radians();
+            let level = (across * turn.cos() - down * turn.sin()).abs();
+            let slope = (across * turn.sin() + down * turn.cos()).abs();
+            (level > 1e-9).then(|| slope / level)
+        })
+        .fold(0.0, f64::max)
+}
+
+fn scene_of(instance: InstanceSpec, step: (&str, f64, f64, Params)) -> Built<StandardScene> {
+    let registry = Registry::standard();
+    let theme = theme();
+    let (animation, start, end, params) = step;
+    SceneBuilder::new(
+        "still",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(instance)
+    .step(animation, &["bottle"], start, end, params)
+    .build()
+    .expect("The scene builds.")
+}
+
+#[test]
+fn a_turned_bottle_popping_in_keeps_its_liquid_level() {
+    let mut turned = bottle(0.6);
+    turned.pose.rotate = 90.0;
+    let built = scene_of(turned, ("pop", 0.5, 1.5, Params::new()));
+    assert!(!warned(&built, DiagnosticCode::Sloshing));
+    assert!(
+        built.output.exit_state().instances["bottle"]
+            .swing
+            .is_none()
+    );
+}
+
+#[test]
+fn a_bottle_flipped_about_its_pivot_keeps_its_liquid_level() {
+    let built = scene_of(
+        bottle(0.6),
+        ("tween", 0.2, 1.0, Params::new().with("scale", [-1.0, 1.0])),
+    );
+    assert!(steepest(&built) < 0.05, "{}", steepest(&built));
+}
+
+#[test]
+fn a_bottle_moving_off_at_the_start_has_its_liquid_level_at_first() {
+    let built = scene_of(
+        bottle(0.6),
+        ("move", 0.0, 1.0, Params::new().with("by", [30.0, 0.0])),
+    );
+    let timeline = built.output.timeline();
+    let outline = timeline.tracks["bottle--surface-liquid"]
+        .outline_at(0.0)
+        .expect("The liquid has an outline.");
+    let (first, last) = (outline[0], outline[outline.len() - 3]);
+    assert!((first.y - last.y).abs() < 0.5, "{first:?} {last:?}");
+}
