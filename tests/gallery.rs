@@ -345,6 +345,7 @@ fn animated_scene(name: &str) -> ReportScene {
             to_parent: svgoat::geom::Affine::default(),
             channels: vec![svgoat::timeline::Channel::new(
                 svgoat::timeline::Prop::TranslateX,
+                svgoat::timeline::Basis::Relative,
                 vec![
                     svgoat::timeline::Key::new(0.0, 0.0),
                     svgoat::timeline::Key::new(2.0, 10.0),
@@ -502,7 +503,7 @@ fn playlist_links_point_to_downloaded_data_and_preserve_player_queries() {
 
 #[test]
 fn animated_previews_on_one_page_keep_their_own_keyframes() {
-    use svgoat::timeline::{Channel, Key, Prop, Track};
+    use svgoat::timeline::{Basis, Channel, Key, Prop, Track};
     let mut moving = scene("moving");
     moving.timeline.tracks.insert(
         "subject".into(),
@@ -512,6 +513,7 @@ fn animated_previews_on_one_page_keep_their_own_keyframes() {
             to_parent: svgoat::geom::Affine::default(),
             channels: vec![Channel::new(
                 Prop::TranslateX,
+                Basis::Relative,
                 vec![Key::new(0.0, 0.0), Key::new(2.0, 40.0)],
             )],
             poster: Vec::new(),

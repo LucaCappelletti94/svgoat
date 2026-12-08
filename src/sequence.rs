@@ -12,7 +12,7 @@ use crate::geom::{Point, Rect, ViewBox};
 use crate::scene::{Scene, valid_id};
 use crate::state::{CameraState, SceneState, StateDifference};
 use crate::time::Easing;
-use crate::timeline::{Channel, Key, Prop, Timeline, Track};
+use crate::timeline::{Basis, Channel, Key, Prop, Timeline, Track};
 use crate::xml::{Element, Node};
 
 /// A cross-fade inserted between two scenes.
@@ -401,28 +401,17 @@ impl Reframe {
             )
         });
         for (instances, (start, finish), easing) in ahead.chain(during) {
-            let keys = |held: f64| {
-                [
-                    Key::new(start, held).eased(easing.clone()),
-                    Key::new(finish, 0.0),
-                ]
-            };
             for instance in instances {
                 let id = format!("{prefix}{}", outgoing.exit_instance_track(instance));
                 if let Some(track) = tracks.get_mut(&id) {
-                    match track
-                        .channels
-                        .iter_mut()
-                        .find(|channel| channel.prop == Prop::Opacity)
-                    {
-                        Some(channel) => {
-                            let held = channel.value_at(start);
-                            channel.keys.extend(keys(held));
-                        }
-                        None => track
-                            .channels
-                            .push(Channel::new(Prop::Opacity, keys(1.0).into())),
-                    }
+                    track.channels.push(Channel::new(
+                        Prop::Opacity,
+                        Basis::Relative,
+                        vec![
+                            Key::new(start, 1.0).eased(easing.clone()),
+                            Key::new(finish, 0.0),
+                        ],
+                    ));
                 }
             }
         }
@@ -441,6 +430,7 @@ fn hold_captions(timeline: &mut Timeline, prefix: &str, time: f64) {
             let mut track = Track::new(Point::default());
             track.channels.push(Channel::new(
                 Prop::Opacity,
+                Basis::Relative,
                 vec![step_key(0.0, 0.0), step_key(time, 1.0)],
             ));
             tracks.insert(id.clone(), track);
@@ -910,7 +900,9 @@ impl Stack {
         self.tracks.extend(timeline.tracks);
         let id = format!("s{index}");
         let mut track = Track::new(Point::default());
-        track.channels.push(Channel::new(Prop::Opacity, keys));
+        track
+            .channels
+            .push(Channel::new(Prop::Opacity, Basis::Relative, keys));
         self.tracks.insert(id.clone(), track);
         let mut group = Element::new("g").with("id", id);
         group.children.push(Node::Element(timeline.root));

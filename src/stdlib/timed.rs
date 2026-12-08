@@ -151,10 +151,10 @@ fn given(landing: f64, depth: f64, back: f64) -> [Key; 3] {
     ]
 }
 
-/// Sizes `path` by `keys` along both axes.
+/// States the size of `path` along both axes by `keys`.
 fn size(context: &mut AnimationContext<'_>, path: TargetPath, keys: Vec<Key>) {
-    context.animate(path.clone(), Prop::ScaleX, keys.clone());
-    context.animate(path, Prop::ScaleY, keys);
+    context.set(path.clone(), Prop::ScaleX, keys.clone());
+    context.set(path, Prop::ScaleY, keys);
 }
 
 /// Refuses a step shorter than `beats` seconds.
@@ -254,7 +254,7 @@ impl Bracket {
             (true, true) => 2.0,
             (false, true) => 3.0,
         };
-        context.animate(
+        context.change(
             self.path.clone(),
             Prop::Rotate,
             vec![Key::new(time, 90.0 * quarters)],
@@ -306,7 +306,7 @@ fn close_in(context: &mut AnimationContext<'_>, brackets: Vec<Bracket>, open: f6
         bracket.turn(context, start);
         let away = bracket.outward(open);
         for (prop, away) in [(Prop::TranslateX, away.x), (Prop::TranslateY, away.y)] {
-            context.animate(
+            context.change(
                 bracket.path.clone(),
                 prop,
                 vec![
@@ -385,7 +385,7 @@ impl Animation for DropIn {
         let depth = context.number("give", GIVE_DEPTH);
         let (start, landed) = (context.start(), context.end() - GIVE);
         for (prop, tipped) in [(Prop::TranslateX, tip.x), (Prop::Rotate, tilt)] {
-            context.animate(
+            context.change(
                 TargetPath::Root(0),
                 prop,
                 vec![
@@ -395,7 +395,7 @@ impl Animation for DropIn {
                 ],
             );
         }
-        context.animate(
+        context.change(
             TargetPath::Root(0),
             Prop::TranslateY,
             vec![
@@ -405,7 +405,7 @@ impl Animation for DropIn {
             ],
         );
         let container = giving(context);
-        context.animate(
+        context.change(
             container,
             Prop::TranslateY,
             given(landed, depth, GIVE).into(),
@@ -460,12 +460,12 @@ impl Animation for Seat {
         let (shows, lowers) = (start + REVEAL, seated - LOWER);
         let hovers = lowers - HOVER;
         let lid = TargetPath::Root(0);
-        context.animate(
+        context.set(
             lid.clone(),
             Prop::Opacity,
             vec![Key::new(start, 0.0), Key::new(shows, 1.0)],
         );
-        context.animate(
+        context.change(
             lid.clone(),
             Prop::TranslateX,
             vec![
@@ -476,7 +476,7 @@ impl Animation for Seat {
             ],
         );
         let [landed, sunk, back] = given(seated, depth, GIVE);
-        context.animate(
+        context.change(
             lid.clone(),
             Prop::TranslateY,
             vec![
@@ -489,14 +489,14 @@ impl Animation for Seat {
             ],
         );
         if turn.abs() > f64::EPSILON {
-            context.animate(
+            context.change(
                 lid,
                 Prop::Rotate,
                 vec![Key::new(lowers, turn).eased(GLIDE), Key::new(seated, 0.0)],
             );
         }
         let container = giving(context);
-        context.animate(
+        context.change(
             container,
             Prop::TranslateY,
             given(seated, depth, GIVE).into(),
@@ -544,7 +544,7 @@ impl Animation for ReadCode {
             TargetPath::Root(0),
             shown(start + LINE_IN, crossed, crossed + LINE_OUT),
         );
-        context.animate(
+        context.change(
             TargetPath::Root(0),
             Prop::TranslateY,
             vec![
@@ -614,7 +614,7 @@ impl Animation for Frame {
                 (Prop::TranslateX, away.x, bracket.place.x),
                 (Prop::TranslateY, away.y, bracket.place.y),
             ] {
-                context.animate(
+                context.change(
                     bracket.path.clone(),
                     prop,
                     vec![
@@ -623,7 +623,7 @@ impl Animation for Frame {
                     ],
                 );
             }
-            context.animate(
+            context.change(
                 bracket.path,
                 Prop::TranslateY,
                 vec![
@@ -698,7 +698,7 @@ impl Animation for Shutter {
         for bracket in brackets(context, 1, start) {
             let out = bracket.outward(pinch);
             for (prop, out) in [(Prop::TranslateX, out.x), (Prop::TranslateY, out.y)] {
-                context.animate(
+                context.change(
                     bracket.path.clone(),
                     prop,
                     vec![
@@ -775,12 +775,12 @@ impl Animation for Print {
             card.clone(),
             vec![Key::new(start, 0.0).eased(GLIDE), Key::new(landed, 1.0)],
         );
-        context.animate(
+        context.change(
             card.clone(),
             Prop::TranslateX,
             vec![Key::new(start, from.x).eased(GLIDE), Key::new(landed, 0.0)],
         );
-        context.animate(
+        context.change(
             card.clone(),
             Prop::TranslateY,
             vec![
@@ -790,7 +790,7 @@ impl Animation for Print {
                 Key::new(end, 0.0),
             ],
         );
-        context.animate(
+        context.change(
             card,
             Prop::Rotate,
             vec![
@@ -858,7 +858,7 @@ impl Animation for Nod {
         let dip = required_number(context, "dip")?;
         let (start, end) = (context.start(), context.end());
         let landed = start + STRIKE;
-        context.animate(
+        context.change(
             part_or_root(context),
             Prop::Rotate,
             vec![
@@ -952,7 +952,7 @@ impl Animation for Wet {
             (Prop::TranslateY, from.y, 0.0, ARRIVE),
             (Prop::Rotate, 0.0, tilt, GLIDE),
         ] {
-            context.animate(
+            context.change(
                 bottle.clone(),
                 prop,
                 vec![
@@ -960,7 +960,7 @@ impl Animation for Wet {
                     Key::new(over, pouring),
                 ],
             );
-            context.animate(
+            context.change(
                 bottle.clone(),
                 prop,
                 vec![
@@ -971,7 +971,7 @@ impl Animation for Wet {
         }
         for (drop, squeezed) in squeezes {
             let (beaded, landed) = (squeezed + BEAD, squeezed + BEAD + DRIP);
-            context.animate(
+            context.change(
                 bottle.clone(),
                 Prop::ScaleX,
                 vec![
@@ -993,12 +993,12 @@ impl Animation for Wet {
                     Key::new(landed + SINK, 0.0),
                 ],
             );
-            context.animate(
+            context.change(
                 drop,
                 Prop::TranslateY,
                 vec![Key::new(beaded, 0.0).eased(GRAVITY), Key::new(landed, fall)],
             );
-            context.animate(
+            context.change(
                 subject.clone(),
                 Prop::TranslateY,
                 given(landed, depth, SINK + RISE).into(),
@@ -1035,7 +1035,7 @@ impl Animation for Fold {
         if part.is_empty() {
             return Err(AnimError("needs the text `part`".to_owned()));
         }
-        context.animate(
+        context.change(
             TargetPath::Part(0, part.to_owned()),
             Prop::ScaleY,
             vec![
@@ -1119,13 +1119,13 @@ impl Animation for Wipe {
                 .into_iter()
                 .filter(|&(_, along)| along != 0.0)
             {
-                context.animate(
+                context.change(
                     cloth.clone(),
                     prop,
                     vec![Key::new(begins, 0.0).eased(GLIDE), Key::new(ends, along)],
                 );
                 if returns {
-                    context.animate(
+                    context.change(
                         cloth.clone(),
                         prop,
                         vec![
@@ -1134,7 +1134,7 @@ impl Animation for Wipe {
                         ],
                     );
                 }
-                context.animate(
+                context.change(
                     subject.clone(),
                     prop,
                     vec![
@@ -1145,7 +1145,7 @@ impl Animation for Wipe {
                 );
             }
             if returns {
-                context.animate(
+                context.change(
                     cloth.clone(),
                     Prop::TranslateY,
                     vec![
@@ -1211,7 +1211,7 @@ impl Animation for Toss {
             (Prop::TranslateY, back.y, to.y),
             (Prop::Rotate, cock, turn),
         ] {
-            context.animate(
+            context.change(
                 TargetPath::Root(0),
                 prop,
                 vec![
@@ -1270,15 +1270,13 @@ impl Animation for Twinkle {
         for (glint, popping) in glints {
             size(context, glint.clone(), popped(popping).into());
             let dims = popping + lit;
-            size(
-                context,
-                glint,
-                vec![
-                    Key::new(dims, 1.0).eased(SWAY),
-                    Key::new(dims + BLINK / 2.0, dim).eased(SWAY),
-                    Key::new(dims + BLINK, 1.0),
-                ],
-            );
+            let blink = vec![
+                Key::new(dims, 1.0).eased(SWAY),
+                Key::new(dims + BLINK / 2.0, dim).eased(SWAY),
+                Key::new(dims + BLINK, 1.0),
+            ];
+            context.change(glint.clone(), Prop::ScaleX, blink.clone());
+            context.change(glint, Prop::ScaleY, blink);
         }
         Ok(())
     }
@@ -1360,7 +1358,7 @@ impl Animation for Slice {
             (Prop::TranslateY, [reach.y, press.y, draw.y, lift.y]),
             (Prop::Rotate, [lean, dig, 0.0, roll]),
         ] {
-            context.animate(
+            context.change(
                 TargetPath::Root(0),
                 prop,
                 vec![
@@ -1419,7 +1417,7 @@ impl Animation for Recoil {
             Key::new(kicked + f64::from(count) * swing, share * kick).eased(SWAY)
         }))
         .collect();
-        context.animate(part_or_root(context), Prop::Rotate, keys);
+        context.change(part_or_root(context), Prop::Rotate, keys);
         Ok(())
     }
 }
@@ -1468,7 +1466,7 @@ impl Animation for Catch {
         let (start, end) = (context.start(), context.end());
         let (landed, sunk) = (end - CUSHION - SETTLE, end - SETTLE);
         for (prop, fallen) in [(Prop::TranslateX, by.x), (Prop::TranslateY, by.y)] {
-            context.animate(
+            context.change(
                 TargetPath::Root(0),
                 prop,
                 vec![
@@ -1477,7 +1475,7 @@ impl Animation for Catch {
                 ],
             );
         }
-        context.animate(
+        context.change(
             TargetPath::Root(0),
             Prop::Rotate,
             vec![
@@ -1487,7 +1485,7 @@ impl Animation for Catch {
                 Key::new(end, turn),
             ],
         );
-        context.animate(
+        context.change(
             TargetPath::Root(1),
             Prop::TranslateY,
             vec![
@@ -1554,7 +1552,7 @@ impl Animation for Cap {
                 (Prop::TranslateY, from.y, to.y),
             ] {
                 if (to - from).abs() > ON_SEAT {
-                    context.animate(
+                    context.change(
                         root.clone(),
                         prop,
                         vec![Key::new(start, from), Key::new(end, to)],
@@ -1574,13 +1572,13 @@ impl Animation for Cap {
         };
         if self.closing {
             if away.x.abs() > ON_SEAT {
-                context.animate(
+                context.change(
                     root.clone(),
                     Prop::TranslateX,
                     vec![Key::new(start, 0.0).eased(GLIDE), Key::new(from, -away.x)],
                 );
             }
-            context.animate(
+            context.change(
                 root,
                 Prop::TranslateY,
                 vec![
@@ -1590,7 +1588,7 @@ impl Animation for Cap {
                 ],
             );
         } else {
-            context.animate(
+            context.change(
                 root,
                 Prop::TranslateY,
                 vec![
@@ -1706,8 +1704,8 @@ impl<'a> Face<'a> {
                 ));
                 previous = progress;
             }
-            context.animate(path.clone(), Prop::TranslateX, along);
-            context.animate(path, Prop::ScaleX, width);
+            context.change(path.clone(), Prop::TranslateX, along);
+            context.change(path, Prop::ScaleX, width);
         }
     }
 }

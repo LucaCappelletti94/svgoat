@@ -7,7 +7,7 @@ use crate::scene::Scene;
 use crate::sequence::CameraMove;
 use crate::state::CameraState;
 use crate::time::Easing;
-use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
+use crate::timeline::{Basis, Channel, Key, Pose, Prop, Timeline, Track};
 use crate::xml::Element;
 
 /// Id of the group the camera moves, which no instance, part or overlay can take.
@@ -122,7 +122,7 @@ impl Shots {
                 .iter()
                 .map(|(time, camera)| Key::new(*time, value(prop, *camera, view)))
                 .collect();
-            let mut channel = Channel::new(prop, keys);
+            let mut channel = Channel::new(prop, Basis::Relative, keys);
             if channel.is_constant() {
                 channel.keys.truncate(1);
             }
@@ -298,7 +298,7 @@ fn still(pose: &Pose) -> impl Iterator<Item = Channel> {
     ]
     .into_iter()
     .filter(|(prop, value)| (value - prop.neutral()).abs() > 1e-12)
-    .map(|(prop, value)| Channel::constant(prop, value))
+    .map(|(prop, value)| Channel::constant(prop, Basis::Relative, value))
 }
 
 /// Framing camera `track` shows in `view` at `time`.

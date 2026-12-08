@@ -40,7 +40,7 @@ pub fn slosh_keys(
     let (start, length) = (context.start(), context.length());
     let tilt = -direction.signum() * intensity;
     let at = |fraction: f64| start + length * fraction;
-    context.animate(
+    context.change(
         TargetPath::Part(index, part.to_owned()),
         Prop::SkewX,
         vec![
@@ -113,7 +113,7 @@ impl Animation for Move {
         let easing = context.easing("easing", Easing::SMOOTH)?;
         let (start, end) = (context.start(), context.end());
         let (dx, dy) = (to.x - from.x, to.y - from.y);
-        context.animate(
+        context.change(
             TargetPath::Root(0),
             Prop::TranslateX,
             vec![
@@ -121,14 +121,14 @@ impl Animation for Move {
                 Key::new(end, dx),
             ],
         );
-        context.animate(
+        context.change(
             TargetPath::Root(0),
             Prop::TranslateY,
             vec![Key::new(start, 0.0).eased(easing), Key::new(end, dy)],
         );
         let lift = context.number("lift", 0.0);
         if lift.abs() > f64::EPSILON {
-            context.animate(
+            context.change(
                 TargetPath::Root(0),
                 Prop::TranslateY,
                 vec![
@@ -199,7 +199,8 @@ impl Animation for Slosh {
     }
 }
 
-/// Opacity ramp; before the step the starting opacity holds, so a fade-in hides its target until then.
+/// Opacity ramp stating the opacity of its targets. Before the step an earlier stated opacity
+/// holds, else the starting one, so a first fade-in hides its target until then.
 pub struct Fade;
 
 impl Animation for Fade {
@@ -236,7 +237,7 @@ impl Animation for Fade {
         let easing = context.easing("easing", Easing::SMOOTH)?;
         let (start, end) = (context.start(), context.end());
         for index in 0..context.targets().len() {
-            context.animate(
+            context.set(
                 TargetPath::Root(index),
                 Prop::Opacity,
                 vec![
@@ -269,7 +270,7 @@ impl Animation for CrossFade {
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let easing = context.easing("easing", Easing::SMOOTH)?;
         let (start, end) = (context.start(), context.end());
-        context.animate(
+        context.set(
             TargetPath::Root(0),
             Prop::Opacity,
             vec![
@@ -277,7 +278,7 @@ impl Animation for CrossFade {
                 Key::new(end, 0.0),
             ],
         );
-        context.animate(
+        context.set(
             TargetPath::Root(1),
             Prop::Opacity,
             vec![Key::new(start, 0.0).eased(easing), Key::new(end, 1.0)],
@@ -390,7 +391,7 @@ impl Animation for Tween {
             (Prop::TranslateY, translate.y),
         ] {
             if (value - prop.neutral()).abs() > f64::EPSILON {
-                context.animate(
+                context.change(
                     path.clone(),
                     prop,
                     vec![
@@ -434,7 +435,7 @@ impl Animation for Sway {
         let lean = required_number(context, "lean")?;
         let path = part_or_root(context);
         let (start, end) = (context.start(), context.end());
-        context.animate(
+        context.change(
             path,
             Prop::Rotate,
             vec![
@@ -481,7 +482,7 @@ impl Animation for CopyPose {
                 (Prop::SkewX, pose.skew_x),
             ] {
                 if (held - prop.neutral()).abs() > f64::EPSILON {
-                    context.animate(
+                    context.change(
                         TargetPath::Part(0, part.name.clone()),
                         prop,
                         vec![Key::new(time, held)],
@@ -520,7 +521,7 @@ impl Animation for DrawOn {
         };
         let easing = context.easing("easing", Easing::Linear)?;
         let (start, end) = (context.start(), context.end());
-        context.animate(
+        context.set(
             TargetPath::Part(0, part),
             Prop::Draw,
             vec![Key::new(start, 0.0).eased(easing), Key::new(end, 1.0)],

@@ -25,7 +25,7 @@ use crate::registry::Registry;
 use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
 use crate::theme::{INK, Paint, PaintError, Theme};
 use crate::time::{Easing, fmt_num};
-use crate::timeline::{Channel, Key, Pose, Prop, Timeline, Track};
+use crate::timeline::{Basis, Channel, Key, Pose, Prop, Timeline, Track};
 use crate::xml::{Element, Node, Svg};
 
 /// A playable, chainable unit.
@@ -126,6 +126,7 @@ fn seamed(timeline: &Timeline, seam: Seam) -> Timeline {
         let mut track = Track::new(Point::default());
         track.channels.push(Channel::new(
             Prop::Opacity,
+            Basis::Relative,
             vec![
                 Key::new(0.0, 0.0),
                 Key::new(fade, 1.0),
@@ -1186,7 +1187,7 @@ fn toggle_channel(mut shown: bool, switches: &[f64]) -> Channel {
     }
     let last = keys.len() - 1;
     keys[last].easing = Easing::Linear;
-    Channel::new(Prop::Opacity, keys)
+    Channel::new(Prop::Opacity, Basis::Relative, keys)
 }
 
 /// Whether `track` starts turned over, its two scales of opposite signs, and the times it turns
@@ -1467,7 +1468,7 @@ fn state_channel(state: &str, initial: &str, changes: &[&StateChange]) -> Channe
         keys.push(Key::new(change.time + change.fade.max(1e-3), target));
         current = target;
     }
-    Channel::new(Prop::Opacity, keys)
+    Channel::new(Prop::Opacity, Basis::Relative, keys)
 }
 
 impl<'a> Compositor<'a> {
@@ -1610,7 +1611,10 @@ impl<'a> Compositor<'a> {
             let slot = || Slot::Part(index, part.clone());
             match pose {
                 Some(pose) => channels.extend(pose.channels().map(|channel| (slot(), channel))),
-                None => channels.push((slot(), Channel::constant(Prop::Opacity, 0.0))),
+                None => channels.push((
+                    slot(),
+                    Channel::constant(Prop::Opacity, Basis::Relative, 0.0),
+                )),
             }
         }
         Ok(channels)
@@ -2504,10 +2508,18 @@ impl<'a> Compositor<'a> {
         let mut track = Track::new(overlay.pivot.unwrap_or(overlay.at));
         match overlay.showing {
             Showing::Both => {}
-            Showing::Animation => track.poster.push(Channel::constant(Prop::Opacity, 0.0)),
+            Showing::Animation => {
+                track
+                    .poster
+                    .push(Channel::constant(Prop::Opacity, Basis::Relative, 0.0));
+            }
             Showing::Poster => {
-                track.poster.push(Channel::constant(Prop::Opacity, 1.0));
-                track.channels.push(Channel::constant(Prop::Opacity, 0.0));
+                track
+                    .poster
+                    .push(Channel::constant(Prop::Opacity, Basis::Relative, 1.0));
+                track
+                    .channels
+                    .push(Channel::constant(Prop::Opacity, Basis::Relative, 0.0));
             }
         }
         Ok((wrapper, track))
@@ -3278,6 +3290,7 @@ impl<'a> Compositor<'a> {
             let keys = times.into_iter().zip(values);
             Channel::new(
                 prop,
+                Basis::Relative,
                 keys.map(|(time, value)| Key::new(time, value)).collect(),
             )
         };
@@ -3341,7 +3354,11 @@ impl<'a> Compositor<'a> {
             for (prop, offset) in [(Prop::TranslateX, offset.x), (Prop::TranslateY, offset.y)] {
                 self.channels.push((
                     Slot::Root(copy),
-                    Channel::new(prop, vec![Key::new(over, offset), Key::new(end, 0.0)]),
+                    Channel::new(
+                        prop,
+                        Basis::Relative,
+                        vec![Key::new(over, offset), Key::new(end, 0.0)],
+                    ),
                 ));
             }
         }

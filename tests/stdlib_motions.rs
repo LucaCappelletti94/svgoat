@@ -505,6 +505,29 @@ fn fade_clamps_opacity_and_applies_to_every_target() {
 }
 
 #[test]
+fn an_instance_faded_out_shows_again_when_faded_in() {
+    let scene = packet(&[
+        (
+            "fade",
+            0.5,
+            1.0,
+            Params::new().with("from", 1.0).with("to", 0.0),
+        ),
+        (
+            "fade",
+            2.0,
+            2.5,
+            Params::new().with("from", 0.0).with("to", 1.0),
+        ),
+    ])
+    .unwrap();
+    let track = &scene.timeline().tracks["packet"];
+    for (time, opacity) in [(0.25, 1.0), (1.5, 0.0), (2.0, 0.0), (3.0, 1.0)] {
+        near(track.pose_at(time).opacity, opacity);
+    }
+}
+
+#[test]
 fn cross_fade_exchanges_visibility() {
     let built = variant(
         "cross-fade",

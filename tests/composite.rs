@@ -75,7 +75,7 @@ impl Animation for Route {
                 _ => Err(AnimError("`via` needs points".to_owned())),
             })
             .collect::<Result<_, _>>()?;
-        context.animate(TargetPath::Root(0), Prop::TranslateX, keys);
+        context.change(TargetPath::Root(0), Prop::TranslateX, keys);
         Ok(())
     }
 }

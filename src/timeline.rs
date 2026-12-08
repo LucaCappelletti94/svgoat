@@ -8,7 +8,8 @@ use crate::geom::{Affine, Point, ViewBox};
 use crate::time::Easing;
 use crate::xml::Element;
 
-/// An animatable property. Translations, rotation and skew add up across channels; scales and opacity multiply.
+/// An animatable property. Across relative channels, translations, rotation and skew add up while
+/// scales and opacity multiply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Prop {
@@ -33,6 +34,23 @@ pub enum Prop {
 }
 
 impl Prop {
+    const COUNT: usize = 9;
+
+    /// Place below [`Self::COUNT`], distinct for each property.
+    fn index(self) -> usize {
+        match self {
+            Self::TranslateX => 0,
+            Self::TranslateY => 1,
+            Self::Rotate => 2,
+            Self::ScaleX => 3,
+            Self::ScaleY => 4,
+            Self::SkewX => 5,
+            Self::Opacity => 6,
+            Self::Draw => 7,
+            Self::Stroke => 8,
+        }
+    }
+
     /// Value meaning "no change".
     #[must_use]
     pub fn neutral(self) -> f64 {
@@ -50,6 +68,17 @@ impl Prop {
             _ => accumulated + value,
         }
     }
+}
+
+/// How the values of a channel join the other channels of its property on one track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Basis {
+    /// The values are the property's own. From its first key on, the channel takes the place of
+    /// every absolute channel of its property that starts before it. Before its first key it
+    /// holds its first value only when no absolute channel of its property starts earlier.
+    Absolute,
+    /// The values add to or multiply what the other channels give, at every time.
+    Relative,
 }
 
 /// A value at a time; `easing` shapes the way to the next key.
@@ -87,6 +116,8 @@ impl Key {
 pub struct Channel {
     /// Driven property.
     pub prop: Prop,
+    /// How the values join the other channels of the property.
+    pub basis: Basis,
     /// Keys sorted by time.
     pub keys: Vec<Key>,
     /// Index of the scene step that produced it, used for conflict warnings.
@@ -96,10 +127,11 @@ pub struct Channel {
 impl Channel {
     /// Builds a channel, sorting keys by time.
     #[must_use]
-    pub fn new(prop: Prop, mut keys: Vec<Key>) -> Self {
+    pub fn new(prop: Prop, basis: Basis, mut keys: Vec<Key>) -> Self {
         keys.sort_by(|first, second| first.time.total_cmp(&second.time));
         Self {
             prop,
+            basis,
             keys,
             step: None,
         }
@@ -107,8 +139,14 @@ impl Channel {
 
     /// A channel holding one value for all time.
     #[must_use]
-    pub fn constant(prop: Prop, value: f64) -> Self {
-        Self::new(prop, vec![Key::new(0.0, value)])
+    pub fn constant(prop: Prop, basis: Basis, value: f64) -> Self {
+        Self::new(prop, basis, vec![Key::new(0.0, value)])
+    }
+
+    /// Time of the first key, `None` without keys.
+    #[must_use]
+    pub fn start(&self) -> Option<f64> {
+        self.keys.first().map(|key| key.time)
     }
 
     /// Value at `time`.
@@ -292,21 +330,55 @@ impl Track {
         })
     }
 
-    /// Composed pose at `time`.
+    /// Composed pose at `time`: for each property, every relative channel combined with the
+    /// absolute one in force, the last to start by then, the later one on a tie, else the first to
+    /// start.
     #[must_use]
     pub fn pose_at(&self, time: f64) -> Pose {
         let mut pose = Pose::default();
+        let mut started: [Option<(f64, &Channel)>; Prop::COUNT] = [None; Prop::COUNT];
+        let mut first: [Option<(f64, &Channel)>; Prop::COUNT] = [None; Prop::COUNT];
         for channel in &self.channels {
-            let field = pose.field(channel.prop);
-            *field = channel.prop.combine(*field, channel.value_at(time));
+            if channel.basis == Basis::Relative {
+                let field = pose.field(channel.prop);
+                *field = channel.prop.combine(*field, channel.value_at(time));
+            } else if let Some(start) = channel.start() {
+                let index = channel.prop.index();
+                if start <= time && started[index].is_none_or(|(latest, _)| start >= latest) {
+                    started[index] = Some((start, channel));
+                }
+                if first[index].is_none_or(|(earliest, _)| start < earliest) {
+                    first[index] = Some((start, channel));
+                }
+            }
+        }
+        for (started, first) in started.into_iter().zip(first) {
+            if let Some((_, channel)) = started.or(first) {
+                let field = pose.field(channel.prop);
+                *field = channel.prop.combine(*field, channel.value_at(time));
+            }
         }
         pose
     }
 
-    /// Whether any channel changes over time.
+    /// Channels that can change the composed pose over time: those whose value changes, and
+    /// absolute ones that take over from another absolute channel of their property.
+    pub fn moving(&self) -> impl Iterator<Item = &Channel> {
+        self.channels.iter().filter(|channel| {
+            !channel.is_constant()
+                || (channel.basis == Basis::Absolute
+                    && self.channels.iter().any(|other| {
+                        !std::ptr::eq(other, *channel)
+                            && other.prop == channel.prop
+                            && other.basis == Basis::Absolute
+                    }))
+        })
+    }
+
+    /// Whether the composed pose changes over time.
     #[must_use]
     pub fn is_animated(&self) -> bool {
-        self.channels.iter().any(|channel| !channel.is_constant())
+        self.moving().next().is_some()
     }
 }
 
@@ -365,6 +437,7 @@ mod tests {
     fn channels_hold_outside_their_keys_and_ease_inside() {
         let channel = Channel::new(
             Prop::TranslateX,
+            Basis::Relative,
             vec![Key::new(1.0, 0.0), Key::new(3.0, 10.0)],
         );
         assert_eq!(channel.value_at(0.0), 0.0);
@@ -378,15 +451,74 @@ mod tests {
         let mut track = Track::new(Point::default());
         track
             .channels
-            .push(Channel::constant(Prop::TranslateX, 2.0));
+            .push(Channel::constant(Prop::TranslateX, Basis::Relative, 2.0));
         track
             .channels
-            .push(Channel::constant(Prop::TranslateX, 3.0));
-        track.channels.push(Channel::constant(Prop::Opacity, 0.5));
-        track.channels.push(Channel::constant(Prop::Opacity, 0.5));
+            .push(Channel::constant(Prop::TranslateX, Basis::Relative, 3.0));
+        track
+            .channels
+            .push(Channel::constant(Prop::Opacity, Basis::Relative, 0.5));
+        track
+            .channels
+            .push(Channel::constant(Prop::Opacity, Basis::Relative, 0.5));
         let pose = track.pose_at(0.0);
         assert_eq!(pose.translate_x, 5.0);
         assert_eq!(pose.opacity, 0.25);
+    }
+
+    #[test]
+    fn a_constant_absolute_channel_animates_its_property_from_its_key() {
+        for prop in [
+            Prop::TranslateX,
+            Prop::TranslateY,
+            Prop::Rotate,
+            Prop::ScaleX,
+            Prop::ScaleY,
+            Prop::SkewX,
+            Prop::Opacity,
+            Prop::Draw,
+            Prop::Stroke,
+        ] {
+            let mut track = Track::new(Point::default());
+            track
+                .channels
+                .push(Channel::constant(prop, Basis::Absolute, 0.5));
+            track.channels.push(Channel::new(
+                prop,
+                Basis::Absolute,
+                vec![Key::new(2.0, 0.25)],
+            ));
+            assert!(track.is_animated(), "{prop:?}");
+            for (time, value) in [(1.0, 0.5), (2.0, 0.25)] {
+                assert_eq!(
+                    *track.pose_at(time).field(prop),
+                    value,
+                    "{prop:?} at {time} s"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_absolute_channel_takes_over_while_relative_ones_still_combine() {
+        let mut track = Track::new(Point::default());
+        for start in [1.0, 3.0] {
+            track.channels.push(Channel::new(
+                Prop::ScaleY,
+                Basis::Absolute,
+                vec![
+                    Key::new(start, 0.0),
+                    Key::new(start + 0.25, 1.0),
+                    Key::new(start + 0.5, 0.0),
+                ],
+            ));
+        }
+        track
+            .channels
+            .push(Channel::constant(Prop::ScaleY, Basis::Relative, 2.0));
+        for (time, scale) in [(0.0, 0.0), (1.25, 2.0), (2.0, 0.0), (3.25, 2.0), (4.0, 0.0)] {
+            assert_eq!(track.pose_at(time).scale_y, scale, "at {time} s");
+        }
     }
 
     #[test]
