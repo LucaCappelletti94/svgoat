@@ -347,9 +347,11 @@ pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
         let Some(first) = polygon.first().copied() else {
             return true;
         };
-        let Some(second) = polygon.iter().copied().find(|point| *point != first) else {
-            return true;
-        };
+        let second = polygon
+            .iter()
+            .copied()
+            .find(|point| *point != first)
+            .unwrap_or(first);
         polygon.iter().copied().all(|point| {
             let cross = (second.x - first.x) * (point.y - first.y)
                 - (second.y - first.y) * (point.x - first.x);
