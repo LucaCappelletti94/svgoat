@@ -339,21 +339,17 @@ impl Track {
         let mut started: [Option<(f64, &Channel)>; Prop::COUNT] = [None; Prop::COUNT];
         let mut first: [Option<(f64, &Channel)>; Prop::COUNT] = [None; Prop::COUNT];
         for channel in &self.channels {
-            match (channel.basis, channel.start()) {
-                (Basis::Relative, _) => {
-                    let field = pose.field(channel.prop);
-                    *field = channel.prop.combine(*field, channel.value_at(time));
+            if channel.basis == Basis::Relative {
+                let field = pose.field(channel.prop);
+                *field = channel.prop.combine(*field, channel.value_at(time));
+            } else if let Some(start) = channel.start() {
+                let index = channel.prop.index();
+                if start <= time && started[index].is_none_or(|(latest, _)| start >= latest) {
+                    started[index] = Some((start, channel));
                 }
-                (Basis::Absolute, Some(start)) => {
-                    let index = channel.prop.index();
-                    if start <= time && started[index].is_none_or(|(latest, _)| start >= latest) {
-                        started[index] = Some((start, channel));
-                    }
-                    if first[index].is_none_or(|(earliest, _)| start < earliest) {
-                        first[index] = Some((start, channel));
-                    }
+                if first[index].is_none_or(|(earliest, _)| start < earliest) {
+                    first[index] = Some((start, channel));
                 }
-                (Basis::Absolute, None) => {}
             }
         }
         for (started, first) in started.into_iter().zip(first) {
@@ -468,6 +464,39 @@ mod tests {
         let pose = track.pose_at(0.0);
         assert_eq!(pose.translate_x, 5.0);
         assert_eq!(pose.opacity, 0.25);
+    }
+
+    #[test]
+    fn a_constant_absolute_channel_animates_its_property_from_its_key() {
+        for prop in [
+            Prop::TranslateX,
+            Prop::TranslateY,
+            Prop::Rotate,
+            Prop::ScaleX,
+            Prop::ScaleY,
+            Prop::SkewX,
+            Prop::Opacity,
+            Prop::Draw,
+            Prop::Stroke,
+        ] {
+            let mut track = Track::new(Point::default());
+            track
+                .channels
+                .push(Channel::constant(prop, Basis::Absolute, 0.5));
+            track.channels.push(Channel::new(
+                prop,
+                Basis::Absolute,
+                vec![Key::new(2.0, 0.25)],
+            ));
+            assert!(track.is_animated(), "{prop:?}");
+            for (time, value) in [(1.0, 0.5), (2.0, 0.25)] {
+                assert_eq!(
+                    *track.pose_at(time).field(prop),
+                    value,
+                    "{prop:?} at {time} s"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1085,10 +1085,13 @@ fn empty_channels_preserve_neutral_composition() {
         channels: vec![
             Channel::constant(Prop::TranslateX, Basis::Relative, 7.0),
             Channel::new(Prop::TranslateX, Basis::Relative, vec![]),
+            Channel::new(Prop::TranslateX, Basis::Absolute, vec![]),
             Channel::constant(Prop::ScaleX, Basis::Relative, 2.0),
             Channel::new(Prop::ScaleX, Basis::Relative, vec![]),
+            Channel::new(Prop::ScaleX, Basis::Absolute, vec![]),
             Channel::constant(Prop::Opacity, Basis::Relative, 0.4),
             Channel::new(Prop::Opacity, Basis::Relative, vec![]),
+            Channel::new(Prop::Opacity, Basis::Absolute, vec![]),
         ],
         poster: Vec::new(),
     };
