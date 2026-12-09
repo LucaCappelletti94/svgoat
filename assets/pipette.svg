@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 120" data-tags="tool" fill="role:paper" stroke="role:ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <defs><clipPath id="inner"><path d="M5 24H11V84L8.5 115H7.5L5 84Z"/></clipPath></defs>
+  <g id="part-bulb"><ellipse cx="8" cy="13" rx="6" ry="11" fill="role:ink/25"/></g>
+  <path d="M4 24H12V84L9 116H7L4 84Z"/>
+  <g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="24" width="8" height="92" fill="slot:liquid" stroke="none"/></g></g>
+  <g id="front">
+    <path d="M4 24H12V84L9 116H7L4 84Z" fill="none"/>
+    <path d="M12 40H9M12 56H9M12 72H9" fill="none"/>
+  </g>
+  <circle id="anchor-origin" cx="8" cy="116" r="1"/>
+  <circle id="anchor-tip" cx="8" cy="116" r="1"/>
+  <circle id="anchor-pivot-bulb" cx="8" cy="13" r="1"/>
+  <circle id="anchor-pivot-liquid" cx="8" cy="116" r="1"/>
+</svg>

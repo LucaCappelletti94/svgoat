@@ -420,9 +420,59 @@ pub(crate) fn misses(polygon: &(impl Iterator<Item = Point> + Clone), window: &[
             })
 }
 
+/// Area, centroid, and second moment about the centroid of the polygon `polygon`, absent when it
+/// encloses no area.
+pub(crate) fn moments(polygon: &[Point]) -> Option<(f64, Point, f64)> {
+    let &origin = polygon.first()?;
+    let (mut twice, mut x, mut y, mut spread) = (0.0, 0.0, 0.0, 0.0);
+    for (&corner, &next) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        let start = Point::new(corner.x - origin.x, corner.y - origin.y);
+        let end = Point::new(next.x - origin.x, next.y - origin.y);
+        let cross = start.x * end.y - end.x * start.y;
+        twice += cross;
+        x += (start.x + end.x) * cross;
+        y += (start.y + end.y) * cross;
+        spread += (start.x * start.x
+            + start.x * end.x
+            + end.x * end.x
+            + start.y * start.y
+            + start.y * end.y
+            + end.y * end.y)
+            * cross;
+    }
+    let area = twice / 2.0;
+    (area.abs() > 1e-9).then(|| {
+        let centre = Point::new(x / (6.0 * area), y / (6.0 * area));
+        let about = spread / 12.0 - area * (centre.x * centre.x + centre.y * centre.y);
+        (
+            area.abs(),
+            Point::new(origin.x + centre.x, origin.y + centre.y),
+            about.abs(),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_square_has_its_area_middle_and_spread_whichever_way_it_winds() {
+        let square = [
+            Point::new(2.0, 2.0),
+            Point::new(6.0, 2.0),
+            Point::new(6.0, 6.0),
+            Point::new(2.0, 6.0),
+        ];
+        let mut reversed = square;
+        reversed.reverse();
+        for polygon in [square, reversed] {
+            let (area, centre, spread) = moments(&polygon).expect("A square encloses area.");
+            assert!((area - 16.0).abs() < 1e-9, "{area}");
+            assert!(centre.distance(Point::new(4.0, 4.0)) < 1e-9, "{centre:?}");
+            assert!((spread - 16.0 * 32.0 / 12.0).abs() < 1e-9, "{spread}");
+        }
+    }
 
     #[test]
     fn composition_matches_svg_nesting_order() {

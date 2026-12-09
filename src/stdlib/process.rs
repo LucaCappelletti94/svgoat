@@ -1,14 +1,17 @@
 //! Parametric motions for generic objects and their contents.
 
+use std::sync::Arc;
+
 use crate::animation::{
     AnimError, Animation, AnimationContext, Overlay, ParamKind, ParamSpec, Requirements,
     TargetPath, TargetReq,
 };
-use crate::geom::{Point, Rect};
+use crate::geom::{Affine, Point, Rect};
+use crate::liquid::{LIQUID_PART, Opening, covered, pouring_turn, vessel_of};
 use crate::params::{ParamValue, Params};
 use crate::registry::Registry;
 use crate::time::{Ease, Easing};
-use crate::timeline::{Key, Prop};
+use crate::timeline::{Key, Pose, Prop};
 use crate::xml::Element;
 
 /// Registers the standard process motions.
@@ -18,7 +21,8 @@ pub fn register(registry: &mut Registry) {
         ("shake", Motion::Shake),
         ("spin", Motion::Spin),
         ("pour", Motion::Pour),
-        ("dispense", Motion::Dispense),
+        ("draw", Motion::Draw),
+        ("expel", Motion::Expel),
         ("fill", Motion::Fill),
         ("drain", Motion::Drain),
         ("wither", Motion::Wither),
@@ -36,7 +40,8 @@ enum Motion {
     Shake,
     Spin,
     Pour,
-    Dispense,
+    Draw,
+    Expel,
     Fill,
     Drain,
     Wither,
@@ -79,12 +84,13 @@ impl Animation for Motion {
             Self::Shake if !selected_part(params, "").is_empty() => {
                 TargetReq::new("subject").part(selected_part(params, ""))
             }
-            Self::Pour | Self::Dispense => {
+            Self::Pour => {
                 return Requirements::exactly(vec![
                     TargetReq::new("source").anchor("mouth"),
                     TargetReq::new("destination").anchor("mouth"),
                 ]);
             }
+            Self::Draw | Self::Expel => TargetReq::new("tool").anchor("tip").part(LIQUID_PART),
             _ => TargetReq::new("subject"),
         };
         Requirements::exactly(vec![requirement])
@@ -110,9 +116,9 @@ impl Animation for Motion {
                     "`out` of the drawing, or `upright` in it as a rotor drawn in section.",
                 ),
             ],
-            Self::Pour | Self::Dispense | Self::Fill | Self::Drain => {
+            Self::Fill | Self::Drain => {
                 let draining = matches!(self, Self::Drain);
-                let mut params = vec![
+                vec![
                     number_parameter(
                         "from",
                         if draining { 1.0 } else { 0.0 },
@@ -123,15 +129,25 @@ impl Animation for Motion {
                         if draining { 0.0 } else { 1.0 },
                         "Final destination fraction.",
                     ),
-                ];
-                if matches!(self, Self::Fill | Self::Drain) {
-                    params.push(text_parameter("part", "liquid", "Liquid part."));
-                }
-                if matches!(self, Self::Dispense) {
-                    params.push(number_parameter("drops", 5.0, "Number of falling drops."));
-                }
-                params
+                    text_parameter("part", "liquid", "Liquid part."),
+                ]
             }
+            Self::Pour => vec![ParamSpec::new(
+                "keep",
+                ParamKind::Number,
+                None,
+                "Share of its liquid part the source keeps, by default what the destination has no room for.",
+            )],
+            Self::Draw => vec![number_parameter(
+                "amount",
+                1.0,
+                "Share of its liquid part the tool draws up.",
+            )],
+            Self::Expel => vec![number_parameter(
+                "amount",
+                1.0,
+                "Share of its liquid part the tool lets out.",
+            )],
             Self::Snap => vec![text_parameter(
                 "corner",
                 "bottom-right",
@@ -167,7 +183,8 @@ impl Animation for Motion {
             }
             Self::Shake => shake(context),
             Self::Spin => spin(context),
-            Self::Pour | Self::Dispense => transfer(context, matches!(self, Self::Dispense)),
+            Self::Pour => pour(context),
+            Self::Draw | Self::Expel => tool(context, matches!(self, Self::Draw)),
             Self::Fill | Self::Drain => {
                 let draining = matches!(self, Self::Drain);
                 let from =
@@ -317,91 +334,244 @@ fn mouth(context: &AnimationContext<'_>, index: usize, rotation: f64) -> Result<
         .apply(placed))
 }
 
-fn transfer(context: &mut AnimationContext<'_>, drops: bool) -> Result<(), AnimError> {
-    let source = mouth(context, 0, 0.0)?;
+/// Moves and turns the source towards the destination until its liquid reaches its lower lip,
+/// with that lip over the side of the destination's mouth nearer the source, turns it about that
+/// lip on to the angle at which it keeps no more than `keep` of its `liquid` part, or else what the
+/// destination has no room for, holds it, turns it back about the lip and brings it back. What
+/// flows out of it is left to the liquid.
+fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+    let keep = if context.param("keep").is_some() {
+        Some(finite(context, "keep", 0.0)?.clamp(0.0, 1.0))
+    } else {
+        None
+    };
+    let source = context.target(0)?;
+    let info = source.asset.info();
+    let (vessel, opening, part) = vessel_of(source.asset)
+        .zip(info.part(LIQUID_PART))
+        .and_then(|(vessel, part)| {
+            let opening = Opening::new(&vessel, *info.anchors.get("mouth")?)?;
+            Some((vessel, opening, part))
+        })
+        .ok_or_else(|| AnimError("source has no liquid inside a clip its mouth crosses".into()))?;
+    let held = covered(
+        &vessel,
+        part,
+        &context.pose_before(&TargetPath::Part(0, LIQUID_PART.into()), context.start()),
+    );
+    let receiver = context.target(1)?;
+    let receiver_info = receiver.asset.info();
+    let receiver_frame = context
+        .pose_before(&TargetPath::Root(1), context.start())
+        .affine(receiver.placement.to_scene(receiver_info.pivot))
+        .then(&receiver.placement.affine());
+    let receiver_vessel = vessel_of(receiver.asset);
+    let width = receiver_vessel
+        .as_ref()
+        .and_then(|vessel| {
+            let opening = Opening::new(vessel, *receiver_info.anchors.get("mouth")?)?;
+            let [first, last] = opening.ends().map(|end| receiver_frame.apply(end));
+            Some(first.distance(last))
+        })
+        .unwrap_or_default();
     let destination = mouth(context, 1, 0.0)?;
-    let from = finite(context, "from", 0.0)?.clamp(0.0, 1.0);
-    let to = finite(context, "to", 1.0)?.clamp(0.0, 1.0);
-    if context.target(1)?.asset.info().part("liquid").is_some() {
-        context.set(
-            TargetPath::Part(1, "liquid".into()),
-            Prop::ScaleY,
-            keys(context, &[(0.0, from), (0.2, from), (0.85, to), (1.0, to)]),
-        );
+    let side = if destination.x >= mouth(context, 0, 0.0)?.x {
+        1.0
     } else {
-        context.warn("destination has no liquid part");
-    }
-    if context.target(0)?.asset.info().part("liquid").is_some() {
-        context.change(
-            TargetPath::Part(0, "liquid".into()),
-            Prop::ScaleY,
-            keys(
-                context,
-                &[
-                    (0.0, 1.0),
-                    (0.2, 1.0),
-                    (0.85, (1.0 - (to - from)).clamp(0.0, 1.0)),
-                    (1.0, (1.0 - (to - from)).clamp(0.0, 1.0)),
-                ],
-            ),
-        );
-    }
-    if drops {
-        let count = bounded_count(finite(context, "drops", 5.0)?, 64);
-        for index in 0..count {
-            let start = 0.15 + 0.5 * f64::from(index) / f64::from(count);
-            let finish = start + 0.2;
-            let drawing = Element::new("circle")
-                .with("cx", source.x.to_string())
-                .with("cy", source.y.to_string())
-                .with("r", "2.5")
-                .with("fill", "role:ink/60");
-            let path = context.overlay(Overlay::drawing(drawing));
-            let TargetPath::Overlay(index) = path else {
-                unreachable!()
-            };
-            context.change(
-                TargetPath::Overlay(index),
-                Prop::TranslateX,
-                keys(context, &[(start, 0.0), (finish, destination.x - source.x)]),
-            );
-            context.change(
-                TargetPath::Overlay(index),
-                Prop::TranslateY,
-                keys(context, &[(start, 0.0), (finish, destination.y - source.y)]),
-            );
-            window(context, TargetPath::Overlay(index), start, finish);
+        -1.0
+    };
+    let pose = context.pose_before(&TargetPath::Root(0), context.start());
+    let pivot = source.placement.to_scene(info.pivot);
+    let placed = source.placement.affine();
+    let frame = move |turn: f64| {
+        Pose {
+            rotate: pose.rotate + side * turn,
+            ..pose
         }
-    } else {
-        let angle = if destination.x >= source.x {
-            55.0
-        } else {
-            -55.0
+        .affine(pivot)
+        .then(&placed)
+    };
+    let kept = match keep {
+        Some(keep) => covered(
+            &vessel,
+            part,
+            &Pose {
+                scale_y: keep,
+                ..Pose::default()
+            },
+        ),
+        None => receiver_vessel.map_or(0.0, |receiver_vessel| {
+            let filled = receiver_info.part(LIQUID_PART).map_or(0.0, |part| {
+                covered(
+                    &receiver_vessel,
+                    part,
+                    &context.pose_before(&TargetPath::Part(1, LIQUID_PART.into()), context.start()),
+                )
+            });
+            let room = (receiver_vessel.capacity() - filled).max(0.0) * area_scale(&receiver_frame);
+            (held - room / area_scale(&frame(0.0))).max(0.0)
+        }),
+    };
+    let (turn, lip) = pouring_turn(&vessel, &opening, frame, kept);
+    let brim = pouring_turn(&vessel, &opening, frame, held).0.min(turn);
+    let target = Point::new(
+        destination.x - 0.3 * width * side,
+        destination.y - (width / 4.0).max(4.0),
+    );
+    let offset = move |angle: f64| {
+        let at = frame(angle).apply(lip);
+        [target.x - at.x, target.y - at.y]
+    };
+    key_pour(context, side, (brim, turn), offset);
+    Ok(())
+}
+
+/// Keys the source of a pour from rest to the turn `brim`, about its lip on to `turn`, held, back
+/// about its lip to `brim` and back to rest, turned towards `side` and moved by what `offset`
+/// gives for each turn. Every stretch starts and ends at rest so the liquid feels no jolt.
+fn key_pour(
+    context: &mut AnimationContext<'_>,
+    side: f64,
+    (brim, turn): (f64, f64),
+    offset: impl Fn(f64) -> [f64; 2] + Copy + Send + Sync + 'static,
+) {
+    for (index, property) in [Prop::Rotate, Prop::TranslateX, Prop::TranslateY]
+        .into_iter()
+        .enumerate()
+    {
+        let value = move |angle: f64| {
+            if index == 0 {
+                side * angle
+            } else {
+                offset(angle)[index - 1]
+            }
         };
-        context.change(
-            TargetPath::Root(0),
-            Prop::Rotate,
-            keys(
-                context,
-                &[(0.0, 0.0), (0.2, angle), (0.8, angle), (1.0, 0.0)],
-            ),
-        );
-        let tilted = mouth(context, 0, angle)?;
-        let drawing = stroke(
-            Element::new("path").with(
-                "d",
-                format!(
-                    "M{} {} Q{} {} {} {}",
-                    tilted.x, tilted.y, destination.x, tilted.y, destination.x, destination.y
-                ),
-            ),
-            2.0,
-        );
-        let path = context.overlay(Overlay::drawing(drawing));
-        window(context, path, 0.2, 0.8);
+        let mut keyed =
+            vec![Key::new(context.at(0.0), 0.0).eased(Easing::Custom(Arc::new(in_out)))];
+        keyed.extend(about_lip(
+            context,
+            (0.25, 0.5),
+            Arc::new(move |progress| value(brim + (turn - brim) * in_out(progress))),
+        ));
+        keyed.extend(about_lip(
+            context,
+            (0.8, 0.9),
+            Arc::new(move |progress| value(turn + (brim - turn) * in_out(progress))),
+        ));
+        if let Some(key) = keyed.pop() {
+            keyed.push(key.eased(Easing::Custom(Arc::new(in_out))));
+        }
+        keyed.push(Key::new(context.at(1.0), 0.0));
+        context.change(TargetPath::Root(0), property, keyed);
+    }
+}
+
+/// Factor by which `frame` scales areas.
+fn area_scale(frame: &Affine) -> f64 {
+    let [a, b, c, d, ..] = frame.matrix();
+    (a * d - b * c).abs()
+}
+
+/// Quadratic easing in and out of `progress`.
+fn in_out(progress: f64) -> f64 {
+    if progress < 0.5 {
+        2.0 * progress * progress
+    } else {
+        1.0 - 2.0 * (1.0 - progress) * (1.0 - progress)
+    }
+}
+
+/// Keys running a value through `curve` of the progress over the step's fractions `span`, its
+/// last value held to the end of `span`. A stretch whose ends match is split so every key's
+/// easing reaches its next key.
+fn about_lip(
+    context: &AnimationContext<'_>,
+    span: (f64, f64),
+    curve: Arc<dyn Fn(f64) -> f64 + Send + Sync>,
+) -> Vec<Key> {
+    let (first, last) = (curve(0.0), curve(1.0));
+    if (last - first).abs() > 1e-9 {
+        let easing = Easing::Custom(Arc::new(move |progress: f64| {
+            (curve(progress) - first) / (last - first)
+        }));
+        return vec![
+            Key::new(context.at(span.0), first).eased(easing),
+            Key::new(context.at(span.1), last),
+        ];
+    }
+    let middle = f64::midpoint(span.0, span.1);
+    if span.1 - span.0 < 1e-3 {
+        return vec![
+            Key::new(context.at(span.0), first),
+            Key::new(context.at(span.1), last),
+        ];
+    }
+    let (early, late) = (Arc::clone(&curve), curve);
+    let mut keys = about_lip(
+        context,
+        (span.0, middle),
+        Arc::new(move |progress| early(progress / 2.0)),
+    );
+    keys.pop();
+    keys.extend(about_lip(
+        context,
+        (middle, span.1),
+        Arc::new(move |progress| late(0.5 + progress / 2.0)),
+    ));
+    keys
+}
+
+/// Keys the tool's `liquid` part up by `amount` when it `draws`, else down, from where it stands
+/// at the start, the liquid drawing the rise from what its intake lies in and letting the fall out
+/// at its tip. A `bulb` part squeezes in as the tool empties and a `plunger` part goes down by the
+/// height of the `liquid` part, both swelling or springing back as it fills.
+fn tool(context: &mut AnimationContext<'_>, draws: bool) -> Result<(), AnimError> {
+    let amount = finite(context, "amount", 1.0)?.max(0.0);
+    let path = TargetPath::Part(0, LIQUID_PART.into());
+    let from = context.pose_before(&path, context.start()).scale_y;
+    let to = if draws {
+        (from + amount).min(1.0)
+    } else {
+        (from - amount).max(0.0)
+    };
+    let easing = Easing::Quadratic(if draws { Ease::Out } else { Ease::InOut });
+    let keyed = |pose: &dyn Fn(f64) -> f64| {
+        vec![
+            Key::new(context.at(0.0), pose(from)).eased(easing.clone()),
+            Key::new(context.at(1.0), pose(to)),
+        ]
+    };
+    let info = context.target(0)?.asset.info();
+    let travel = info
+        .part(LIQUID_PART)
+        .map_or(0.0, |part| part.bounds.height);
+    let mut channels = vec![(path, Prop::ScaleY, keyed(&|full| full))];
+    if info.part(BULB).is_some() {
+        channels.push((
+            TargetPath::Part(0, BULB.into()),
+            Prop::ScaleX,
+            keyed(&|full| 1.0 - SQUEEZE * (1.0 - full)),
+        ));
+    }
+    if info.part(PLUNGER).is_some() {
+        channels.push((
+            TargetPath::Part(0, PLUNGER.into()),
+            Prop::TranslateY,
+            keyed(&|full| travel * (1.0 - full)),
+        ));
+    }
+    for (path, property, keys) in channels {
+        context.set(path, property, keys);
     }
     Ok(())
 }
+
+/// Part of a tool squeezed to let its liquid out.
+const BULB: &str = "bulb";
+/// Part of a tool pushed down to let its liquid out.
+const PLUNGER: &str = "plunger";
+/// Share of its width an empty tool's `bulb` loses.
+const SQUEEZE: f64 = 0.55;
 
 fn wither(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     for property in [Prop::ScaleX, Prop::ScaleY] {

@@ -13,7 +13,13 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use serde::{Deserialize, Serialize};
 
+use crate::asset::{Asset, Part, confining_outline};
 use crate::geom::{Affine, Point, clip_convex};
+use crate::timeline::Pose;
+
+mod flow;
+
+pub(crate) use flow::flow;
 
 /// Name of the part a container draws its liquid in.
 pub const LIQUID_PART: &str = "liquid";
@@ -27,6 +33,9 @@ pub struct Liquid {
     pub gravity: f64,
     /// Fraction of the damping that would stop a swing without overshoot.
     pub damping: f64,
+    /// Kinematic viscosity in square scene units per second, which takes height off a wave the
+    /// faster the shorter it is.
+    pub viscosity: f64,
     /// Waves bending the surface besides its swing, none for a straight surface. Each is an odd
     /// mode the container's motion stirs and an even mode only bodies stir.
     pub waves: u8,
@@ -45,6 +54,7 @@ impl Default for Liquid {
         Self {
             gravity: 4000.0,
             damping: 0.1,
+            viscosity: 30.0,
             waves: 3,
             density: 1.0,
             drag: 10.0,
@@ -155,6 +165,13 @@ const WAVE_COLUMNS: u32 = 24;
 
 const SETTLED: f64 = 0.5;
 
+/// Share of the mean depth the waves and ripples of a surface reach together at most, past which
+/// they break.
+const BREAKING: f64 = 0.5;
+
+/// Seconds over which the bottom takes up a push that does not last.
+const SETTLING: f64 = 0.25;
+
 fn dot(first: Point, second: Point) -> f64 {
     first.x * second.x + first.y * second.y
 }
@@ -162,6 +179,23 @@ fn dot(first: Point, second: Point) -> f64 {
 fn unit(vector: Point) -> Point {
     let length = vector.x.hypot(vector.y);
     Point::new(vector.x / length, vector.y / length)
+}
+
+fn plus(first: Point, second: Point) -> Point {
+    Point::new(first.x + second.x, first.y + second.y)
+}
+
+fn minus(first: Point, second: Point) -> Point {
+    Point::new(first.x - second.x, first.y - second.y)
+}
+
+fn scaled(vector: Point, factor: f64) -> Point {
+    Point::new(vector.x * factor, vector.y * factor)
+}
+
+/// Point `fraction` of the way from `from` to `to`.
+fn between(from: Point, to: Point, fraction: f64) -> Point {
+    plus(from, scaled(minus(to, from), fraction))
 }
 
 /// Angle in `(-π, π]` turning by `angle`.
@@ -209,10 +243,10 @@ fn clip(polygon: &[Point], normal: Point, level: f64) -> Vec<Point> {
 }
 
 /// Least and greatest `point · axis` over `points`.
-fn extent(points: &[Point], axis: Point) -> (f64, f64) {
+fn extent(points: impl IntoIterator<Item = Point>, axis: Point) -> (f64, f64) {
     points
-        .iter()
-        .map(|&point| dot(point, axis))
+        .into_iter()
+        .map(|point| dot(point, axis))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
             (low.min(value), high.max(value))
         })
@@ -230,15 +264,29 @@ impl Vessel {
         (area(&outline) > 1e-9).then_some(Self { outline })
     }
 
+    /// Area of the whole inside.
+    pub(crate) fn capacity(&self) -> f64 {
+        area(&self.outline)
+    }
+
     /// Area of the inside lying where `point · normal` is at least `level`.
     fn area_beyond(&self, normal: Point, level: f64) -> f64 {
         area(&clip(&self.outline, normal, level))
     }
 
+    /// Area of the inside lying where `point · normal` is at least `level` for both pairs.
+    fn area_beyond_both(&self, first: (Point, f64), second: (Point, f64)) -> f64 {
+        area(&clip(
+            &clip(&self.outline, first.0, first.1),
+            second.0,
+            second.1,
+        ))
+    }
+
     /// Level of a surface across `normal` holding `amount` beyond it beside the polygons
     /// `displaced`, which lie inside it and apart.
     fn level(&self, normal: Point, amount: f64, displaced: &[Vec<Point>]) -> f64 {
-        let (mut low, mut high) = extent(&self.outline, normal);
+        let (mut low, mut high) = extent(self.outline.iter().copied(), normal);
         for _ in 0..60 {
             let middle = f64::midpoint(low, high);
             let taken: f64 = displaced
@@ -297,6 +345,61 @@ impl Vessel {
             -level,
         ))
     }
+
+    /// Whether `point` lies inside.
+    fn contains(&self, point: Point) -> bool {
+        encloses(&self.outline, point)
+    }
+}
+
+/// Inside of the clip confining the `liquid` part of `asset`, absent when no clip confines it.
+pub(crate) fn vessel_of(asset: &dyn Asset) -> Option<Vessel> {
+    Vessel::new(confining_outline(
+        &asset.render(),
+        LIQUID_PART,
+        asset.info().view_box,
+    )?)
+}
+
+/// Area of `vessel` that its `liquid` part `part` covers drawn in `pose`.
+pub(crate) fn covered(vessel: &Vessel, part: &Part, pose: &Pose) -> f64 {
+    let posed = pose.affine_along(part.pivot, part.axis);
+    vessel.area_within(&part.bounds.corners().map(|corner| posed.apply(corner)))
+}
+
+/// Turn in degrees, from none to a half turn, after which `vessel` holds no more than `keep`
+/// under the lower end of `opening` while `frame` gives the scene frame of its units turned by
+/// that much, with that lower end in the vessel's units. Gravity pulls down the scene.
+pub(crate) fn pouring_turn(
+    vessel: &Vessel,
+    opening: &Opening,
+    frame: impl Fn(f64) -> Affine,
+    keep: f64,
+) -> (f64, Point) {
+    let lip = |turn: f64| {
+        let [_, b, _, d, ..] = frame(turn).matrix();
+        let normal = unit(Point::new(b, d));
+        let [first, last] = opening.ends;
+        let lower = if dot(first, normal) >= dot(last, normal) {
+            first
+        } else {
+            last
+        };
+        (vessel.area_beyond(normal, dot(lower, normal)), lower)
+    };
+    let (mut low, mut high) = (0.0, 180.0);
+    if lip(high).0 > keep {
+        return (high, lip(high).1);
+    }
+    for _ in 0..50 {
+        let middle = f64::midpoint(low, high);
+        if lip(middle).0 > keep {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    (high, lip(high).1)
 }
 
 /// The surface of a liquid at one instant, in the units of its vessel.
@@ -333,6 +436,19 @@ impl Surface {
         )
     }
 
+    /// Level across its normal of the surface where it passes `point`, the level of the nearer
+    /// end beyond the chord.
+    fn level_at(&self, point: Point) -> f64 {
+        let along = Point::new(self.normal.y, -self.normal.x);
+        let (start, width) = self.chord;
+        let across = if width > 1e-9 {
+            ((dot(point, along) - start) / width).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        dot(self.at(across, 0.0), self.normal)
+    }
+
     /// Corners of a polygon whose overlap with `vessel` is the liquid, the surface drawn through
     /// as many of them as `waves` asks for, the same count at every instant.
     pub(crate) fn outline(&self, vessel: &Vessel) -> Vec<Point> {
@@ -354,8 +470,8 @@ impl Surface {
     fn sunk(&self, vessel: &Vessel, sunk: f64) -> Vec<Point> {
         let normal = self.normal;
         let along = Point::new(normal.y, -normal.x);
-        let (first, last) = extent(&vessel.outline, along);
-        let (_, deepest) = extent(&vessel.outline, normal);
+        let (first, last) = extent(vessel.outline.iter().copied(), along);
+        let (_, deepest) = extent(vessel.outline.iter().copied(), normal);
         let pad = 1.0 + (last - first) * 0.05;
         let (left, right) = (self.at(0.0, sunk), self.at(1.0, sunk));
         let mut corners = vec![placed(normal, first - pad, dot(left, normal))];
@@ -402,8 +518,8 @@ impl Bed {
     pub(crate) fn pellet(&self, vessel: &Vessel) -> Vec<Point> {
         let towards = self.towards;
         let along = Point::new(towards.y, -towards.x);
-        let (first, last) = extent(&vessel.outline, along);
-        let (_, deepest) = extent(&vessel.outline, towards);
+        let (first, last) = extent(vessel.outline.iter().copied(), along);
+        let (_, deepest) = extent(vessel.outline.iter().copied(), towards);
         let pad = 1.0 + (last - first) * 0.05;
         vec![
             placed(towards, first - pad, self.level),
@@ -490,7 +606,7 @@ impl Swing {
 /// when it carries none.
 pub(crate) type Instant = (Surface, Option<Bed>);
 
-/// The surfaces of a liquid at the instants asked for, and how it moves after the last.
+/// What the liquid of one vessel does at the instants asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sloshing {
     /// One surface per instant, an instant whose frame leaves the vessel no area taking the
@@ -506,13 +622,28 @@ pub(crate) struct Sloshing {
     /// Where the solid the liquid carries lies after the last instant, absent when it carries
     /// none.
     pub(crate) sediment: Option<Sediment>,
+    /// Area of the liquid at each instant, in the vessel's units.
+    pub(crate) amounts: Vec<f64>,
+    /// Whether liquid left the vessel or came into it.
+    pub(crate) flowed: bool,
+    /// Corners of the stream leaving the vessel at each instant in scene units, as many at every
+    /// instant, none when nothing leaves it.
+    pub(crate) stream: Vec<Vec<Point>>,
+    /// When liquid that falls out of view left the vessel first and when such liquid left the
+    /// view last, absent when all of it lands.
+    pub(crate) spilled: Option<(f64, f64)>,
+    /// Whether liquid that left the vessel still falls at the last instant.
+    pub(crate) falling: bool,
+    /// When the tool first and last drew up or let out less than its amount asks, absent when
+    /// it never did or is no tool.
+    pub(crate) short: Option<(f64, f64)>,
 }
 
 impl Sloshing {
     /// The surface and where the solid lies at each instant of `instants`, each instant without
     /// them taking the one before, or the first present, with how the liquid moves after the
     /// last, `end`, and where the solid lies at the first instant and after the last, absent
-    /// when it carries none.
+    /// when it carries none, with nothing coming in or leaving.
     pub(crate) fn new(
         instants: Vec<Option<Instant>>,
         end: Option<Swing>,
@@ -539,6 +670,12 @@ impl Sloshing {
             end,
             initial,
             sediment,
+            amounts: Vec::new(),
+            flowed: false,
+            stream: Vec::new(),
+            spilled: None,
+            falling: false,
+            short: None,
         }
     }
 }
@@ -572,17 +709,28 @@ impl Pull {
     }
 }
 
-/// A force in the scene a body puts on the liquid, and the point of the scene it acts at.
+/// A force in the scene a body puts on the liquid, the point of the scene it acts at, the width
+/// across the surface and the depth under that point it spreads over evenly, none at a point.
+/// Liquid holds against a `lasting` push for as long as it lasts, and the bottom takes what stays
+/// of one that does not, as of liquid falling in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Push {
     pub(crate) at: Point,
     pub(crate) force: Point,
+    pub(crate) width: f64,
+    pub(crate) plunge: f64,
+    pub(crate) lasting: bool,
 }
 
 /// Whether `frame` flattens the plane onto a line or a point.
 fn flattens(frame: &Affine) -> bool {
+    determinant(frame) <= 1e-9
+}
+
+/// Factor by which `frame` scales areas.
+fn determinant(frame: &Affine) -> f64 {
     let [a, b, c, d, ..] = frame.matrix();
-    (a * d - b * c).abs() <= 1e-9
+    (a * d - b * c).abs()
 }
 
 /// Angle in the scene of the first axis of `frame`, `None` while `frame` flattens the plane.
@@ -606,10 +754,55 @@ fn inward(frame: &Affine, angle: f64) -> Option<(Point, f64)> {
     Some((unit(pulled), pulled.x.hypot(pulled.y)))
 }
 
+/// Where liquid leaves a vessel and comes into it, in the units of the vessel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Opening {
+    /// Ends of the chord across the inside.
+    ends: [Point; 2],
+    /// Unit vector across the chord out of the vessel.
+    outward: Point,
+}
+
+impl Opening {
+    /// The chord across `vessel` at the height of `mouth`, facing the side of it holding less of
+    /// the inside, absent when that height misses the inside.
+    pub(crate) fn new(vessel: &Vessel, mouth: Point) -> Option<Self> {
+        let down = Point::new(0.0, 1.0);
+        let (left, right) = vessel.chord(down, mouth.y)?;
+        let below = vessel.area_beyond(down, mouth.y);
+        Some(Self {
+            ends: [Point::new(left, mouth.y), Point::new(right, mouth.y)],
+            outward: if 2.0 * below >= vessel.capacity() {
+                Point::new(0.0, -1.0)
+            } else {
+                down
+            },
+        })
+    }
+
+    /// Ends of the chord across the inside.
+    pub(crate) fn ends(&self) -> [Point; 2] {
+        self.ends
+    }
+}
+
+/// A tool drawing liquid up at its intake and letting it out at its tip, in the units of the
+/// vessel it holds the liquid in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Tool {
+    pub(crate) tip: Point,
+    pub(crate) intake: Point,
+}
+
 /// A liquid in a vessel whose units `frame` maps to the scene at every instant, holding the area
-/// `amount` gives in those units at every instant, pushed by the motion of the vessel's `pivot`
-/// and its turning, and moving as `start` says at the first instant, else at rest. What it
-/// carries lies as `sediment` says at the first instant, else afloat in all of it.
+/// `amount` gives in those units at every instant and what came in through `opening` less what
+/// left through it, pushed by the motion of the vessel's `pivot` and its turning, and moving as
+/// `start` says at the first instant, else at rest. What it carries lies as `sediment` says at
+/// the first instant, else afloat in all of it. Nothing passes the opening while `closed`
+/// holds. A vessel that is a `tool` holds `amount` by drawing the rise of it from the liquid its
+/// intake lies in and letting the fall of it out at its tip. Outside `present` the vessel is not
+/// drawn and nothing passes in or out of it or stands in it. Once present, it carries on with the
+/// liquid of the vessel it `succeeds` among those moved at once.
 pub(crate) struct Sloshed<'a> {
     pub(crate) liquid: &'a Liquid,
     pub(crate) vessel: &'a Vessel,
@@ -623,10 +816,15 @@ pub(crate) struct Sloshed<'a> {
     pub(crate) pivot: Point,
     pub(crate) start: Option<&'a Swing>,
     pub(crate) sediment: Option<&'a Sediment>,
+    pub(crate) opening: Option<&'a Opening>,
+    pub(crate) closed: &'a dyn Fn(f64) -> bool,
+    pub(crate) tool: Option<&'a Tool>,
+    pub(crate) present: core::ops::Range<f64>,
+    pub(crate) succeeds: Option<usize>,
 }
 
 /// Geometry of the liquid under a surface across one direction.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Shape {
     normal: Point,
     level: f64,
@@ -699,10 +897,23 @@ impl Shape {
         self.depth > 1e-6
     }
 
+    /// Wavenumber in the scene of the mode of `half_waves`.
+    fn number(&self, half_waves: f64) -> f64 {
+        half_waves * PI / self.width
+    }
+
     /// Angular frequency of the mode of `half_waves` under a pull of `strength`.
     fn frequency(&self, strength: f64, half_waves: f64) -> f64 {
-        let number = half_waves * PI / self.width;
+        let number = self.number(half_waves);
         (strength * number * (number * self.depth).tanh()).sqrt()
+    }
+
+    /// Resistance of `liquid` to the rate of the mode of `half_waves` under a pull of
+    /// `strength`, its viscosity taking off height the faster the shorter the wave.
+    fn damping(&self, liquid: &Liquid, strength: f64, half_waves: f64) -> f64 {
+        let number = self.number(half_waves);
+        2.0 * liquid.damping * self.frequency(strength, half_waves)
+            + 4.0 * liquid.viscosity * number * number
     }
 
     /// Unit vector in the scene along the surface, the way its modes count across it.
@@ -710,13 +921,29 @@ impl Shape {
         Point::new(self.inward.y, -self.inward.x)
     }
 
-    /// Share of a push `depth` scene units under the surface that reaches the mode of
-    /// `half_waves`, whose flow fades with depth as `cosh(k (h - depth)) / cosh(k h)`.
-    fn reach(&self, half_waves: f64, depth: f64) -> f64 {
-        let number = half_waves * PI / self.width;
-        let depth = depth.clamp(0.0, self.depth);
-        (-number * depth).exp() * (1.0 + (-2.0 * number * (self.depth - depth)).exp())
-            / (1.0 + (-2.0 * number * self.depth).exp())
+    /// Width across the surface of the scene points `corners`.
+    pub(crate) fn breadth(&self, corners: impl IntoIterator<Item = Point>) -> f64 {
+        let (low, high) = extent(corners, self.along());
+        (high - low).max(0.0)
+    }
+
+    /// Share of a push spread evenly from `from` to `to` scene units under the surface that
+    /// reaches the mode of `half_waves`, whose flow fades with depth as
+    /// `cosh(k (h - depth)) / cosh(k h)`.
+    fn reach(&self, half_waves: f64, from: f64, to: f64) -> f64 {
+        let number = self.number(half_waves);
+        let (from, to) = (from.clamp(0.0, self.depth), to.clamp(0.0, self.depth));
+        let bottom = (-2.0 * number * self.depth).exp();
+        if to - from > 1e-9 && number > 1e-12 {
+            let rising = |depth: f64| {
+                ((-number * depth).exp() - (-number * (2.0 * self.depth - depth)).exp())
+                    / (1.0 + bottom)
+            };
+            (rising(from) - rising(to)) / (number * (to - from))
+        } else {
+            (-number * from).exp() * (1.0 + (-2.0 * number * (self.depth - from)).exp())
+                / (1.0 + bottom)
+        }
     }
 }
 
@@ -731,6 +958,81 @@ pub(crate) struct Motion {
     waves: Vec<(f64, f64)>,
     /// Height in scene units and rate of each even mode.
     ripples: Vec<(f64, f64)>,
+    /// Push into the liquid the pushes that do not last have made of late, absent before the
+    /// first step.
+    pressed: Option<f64>,
+}
+
+/// What the pushes on a liquid hold it at.
+#[derive(Debug, Clone, PartialEq)]
+struct Hold {
+    /// Push along the surface.
+    sideways: f64,
+    /// Moment of the push into the liquid about the middle of its surface.
+    moment: f64,
+    /// Height each odd mode is held at.
+    waves: Vec<f64>,
+    /// Height each even mode is held at.
+    ripples: Vec<f64>,
+}
+
+impl Hold {
+    /// Holding nothing over `waves` odd and `ripples` even modes.
+    fn new(waves: usize, ripples: usize) -> Self {
+        Self {
+            sideways: 0.0,
+            moment: 0.0,
+            waves: vec![0.0; waves],
+            ripples: vec![0.0; ripples],
+        }
+    }
+
+    /// Adds what `push` holds the liquid `shape` gives at, against a tilt as stiff as
+    /// `stiffness`.
+    fn add(&mut self, push: &Push, shape: &Shape, stiffness: f64) {
+        let along = shape.along();
+        let offset = Point::new(push.at.x - shape.middle.x, push.at.y - shape.middle.y);
+        let (across, depth) = (dot(offset, along), dot(offset, shape.inward));
+        let down = dot(push.force, shape.inward);
+        let position = (across / shape.width + 0.5).clamp(0.0, 1.0);
+        let bottom = depth + push.plunge;
+        self.sideways += dot(push.force, along);
+        self.moment += across * down * shape.reach(1.0, depth, bottom);
+        let spread = push.width / shape.width;
+        let held = |heights: &mut [f64], half_waves: fn(u32) -> f64| {
+            for (index, height) in (0..).zip(heights.iter_mut()) {
+                let half_waves = half_waves(index);
+                let half_spread = half_waves * PI * spread / 2.0;
+                let averaged = if half_spread > 1e-9 {
+                    half_spread.sin() / half_spread
+                } else {
+                    1.0
+                };
+                *height -= 2.0
+                    * down
+                    * (half_waves * PI * position).cos()
+                    * averaged
+                    * shape.reach(half_waves, depth, bottom)
+                    / stiffness;
+            }
+        };
+        held(&mut self.waves, mode);
+        held(&mut self.ripples, ripple);
+    }
+
+    /// Adds `share` of `other`.
+    fn add_share(&mut self, other: &Self, share: f64) {
+        self.sideways += other.sideways * share;
+        self.moment += other.moment * share;
+        for (own, added) in self
+            .waves
+            .iter_mut()
+            .zip(&other.waves)
+            .chain(self.ripples.iter_mut().zip(&other.ripples))
+        {
+            *own += added * share;
+        }
+    }
 }
 
 impl Motion {
@@ -750,6 +1052,7 @@ impl Motion {
             spin: start.map_or(0.0, |swing| swing.spin),
             waves: modes(start.map(|swing| swing.waves.as_slice())),
             ripples: modes(start.map(|swing| swing.ripples.as_slice())),
+            pressed: None,
         }
     }
 
@@ -763,7 +1066,9 @@ impl Motion {
     ///
     /// A push along the surface moves the liquid as the container speeding up the other way
     /// would. A push into the liquid leans the swing by its moment over the stiffness of a tilt,
-    /// and sets each mode towards the height its share of the push holds it at.
+    /// and sets each mode towards the height its share of the push holds it at. A push that does
+    /// not last holds the liquid only by the share of its strength that strays from what such
+    /// pushes made over the last `SETTLING` seconds.
     pub(crate) fn advance(
         &mut self,
         liquid: &Liquid,
@@ -783,58 +1088,67 @@ impl Motion {
         };
         let along = shape.along();
         let stiffness = liquid.density * pull.strength * shape.width;
-        let (mut sideways, mut moment) = (0.0, 0.0);
-        let mut wave_heights = vec![0.0; self.waves.len()];
-        let mut ripple_heights = vec![0.0; self.ripples.len()];
+        let mut held = Hold::new(self.waves.len(), self.ripples.len());
+        let mut passing = held.clone();
+        let mut pressing = 0.0;
         for push in pushes {
-            let offset = Point::new(push.at.x - shape.middle.x, push.at.y - shape.middle.y);
-            let (across, depth) = (dot(offset, along), dot(offset, shape.inward));
-            let down = dot(push.force, shape.inward);
-            let position = (across / shape.width + 0.5).clamp(0.0, 1.0);
-            sideways += dot(push.force, along);
-            moment += across * down * shape.reach(1.0, depth);
-            let held = |heights: &mut [f64], half_waves: fn(u32) -> f64| {
-                for (index, height) in (0..).zip(heights.iter_mut()) {
-                    let half_waves = half_waves(index);
-                    *height -= 2.0
-                        * down
-                        * (half_waves * PI * position).cos()
-                        * shape.reach(half_waves, depth)
-                        / stiffness;
-                }
-            };
-            held(&mut wave_heights, mode);
-            held(&mut ripple_heights, ripple);
+            if push.lasting {
+                held.add(push, shape, stiffness);
+            } else {
+                passing.add(push, shape, stiffness);
+                pressing += dot(push.force, shape.inward);
+            }
         }
-        let shove = sideways / (liquid.density * shape.area);
+        let settled = self.pressed.get_or_insert(pressing);
+        *settled += (pressing - *settled) * -(-step / SETTLING).exp_m1();
+        if pressing.abs() > 1e-12 {
+            held.add_share(&passing, (pressing - *settled) / pressing);
+        }
+        let shove = held.sideways / (liquid.density * shape.area);
         let felt = Point::new(
             pull.strength * pull.angle.cos() + shove * along.x,
             pull.strength * pull.angle.sin() + shove * along.y,
         );
         let (aim, strength) = (felt.y.atan2(felt.x), felt.x.hypot(felt.y).max(1e-6));
-        let lean = 12.0 * moment / (stiffness * shape.width * shape.width);
-        let damping = liquid.damping;
+        let lean = 12.0 * held.moment / (stiffness * shape.width * shape.width);
         let swing = shape.frequency(strength, 1.0);
         let offset = wrapped(self.angle - aim);
-        let swinging = -swing * swing * (offset - lean).sin()
-            - 2.0 * damping * swing * (self.spin - pull.turn);
-        for ((index, (height, rate)), held) in (0..).zip(&mut self.waves).zip(&wave_heights) {
-            let half_waves = mode(index);
-            let own = shape.frequency(strength, half_waves);
-            let coupling = 4.0 * shape.width / (half_waves * half_waves * PI * PI);
-            let bending = -own * own * (*height - held)
-                - 2.0 * damping * own * *rate
-                - coupling * (own * own * offset.sin() + swinging);
-            *rate += bending * step;
-            *height += *rate * step;
+        let spun = pull.turn
+            + (self.spin - pull.turn - swing * swing * (offset - lean).sin() * step)
+                / (1.0 + shape.damping(liquid, strength, 1.0) * step);
+        let swinging = (spun - self.spin) / step;
+        let settle =
+            |modes: &mut [(f64, f64)], heights: &[f64], half_waves: fn(u32) -> f64, swung: bool| {
+                for ((index, (height, rate)), held) in (0..).zip(modes).zip(heights) {
+                    let half_waves = half_waves(index);
+                    let own = shape.frequency(strength, half_waves);
+                    let mut bending = -own * own * (*height - held);
+                    if swung {
+                        let coupling = 4.0 * shape.width / (half_waves * half_waves * PI * PI);
+                        bending -= coupling * (own * own * offset.sin() + swinging);
+                    }
+                    *rate = (*rate + bending * step)
+                        / (1.0 + shape.damping(liquid, strength, half_waves) * step);
+                    *height += *rate * step;
+                }
+            };
+        settle(&mut self.waves, &held.waves, mode, true);
+        settle(&mut self.ripples, &held.ripples, ripple, false);
+        let reach: f64 = self
+            .waves
+            .iter()
+            .chain(&self.ripples)
+            .map(|(height, _)| height.abs())
+            .sum();
+        let most = BREAKING * shape.depth;
+        if reach > most {
+            let kept = most / reach;
+            for (height, rate) in self.waves.iter_mut().chain(&mut self.ripples) {
+                *height *= kept;
+                *rate *= kept;
+            }
         }
-        for ((index, (height, rate)), held) in (0..).zip(&mut self.ripples).zip(&ripple_heights) {
-            let own = shape.frequency(strength, ripple(index));
-            let bending = -own * own * (*height - held) - 2.0 * damping * own * *rate;
-            *rate += bending * step;
-            *height += *rate * step;
-        }
-        self.spin += swinging * step;
+        self.spin = spun;
         self.angle += self.spin * step;
         let overturned = wrapped(self.angle - aim);
         if overturned.abs() > FRAC_PI_2 {
@@ -1030,7 +1344,7 @@ impl Packing {
             self.level = vessel.level(towards, self.pellet, &[]);
             self.rest = vessel.short_of(towards, self.level);
         } else {
-            self.level = extent(&vessel.outline, towards).1;
+            self.level = extent(vessel.outline.iter().copied(), towards).1;
             self.rest = None;
         }
     }
@@ -1080,22 +1394,6 @@ impl Sloshed<'_> {
         )
     }
 
-    /// The liquid over the pellet `packing` holds, or the whole liquid when it holds none, under
-    /// a straight surface whose normal points at `angle` in the scene while the container holds
-    /// `amount`, `None` while the frame flattens the plane.
-    fn shape(
-        &self,
-        packing: Option<&Packing>,
-        amount: f64,
-        angle: f64,
-        time: f64,
-    ) -> Option<Shape> {
-        let (vessel, amount) = packing.map_or((self.vessel, amount), |packing| {
-            packing.over(self.vessel, amount)
-        });
-        Shape::new(vessel, &(self.frame)(time), angle, amount, &[])
-    }
-
     /// Number of slices of `step` short enough for the fastest swing or wave of the liquid under
     /// `shape` to turn by [`STABLE_TURN`] at most in each under `pull`.
     #[expect(
@@ -1113,88 +1411,31 @@ impl Sloshed<'_> {
         turn.ceil().clamp(1.0, 1e6) as u32
     }
 
-    /// The surface at `time` of `amount` liquid that `motion` gives, with where the solid
-    /// `packing` holds lies under it.
-    fn instant(
+    /// The liquid over the pellet `packing` holds, or the whole liquid when it holds none,
+    /// holding `amount` beside the polygons `displaced` under a straight surface whose normal
+    /// points at `angle` in the scene while the vessel sits in `frame`, `None` while the frame
+    /// flattens the plane.
+    fn shape(
         &self,
         packing: Option<&Packing>,
-        motion: &Motion,
+        frame: &Affine,
+        angle: f64,
         amount: f64,
-        time: f64,
-    ) -> Option<Instant> {
-        let shape = self.shape(packing, amount, motion.angle(), time)?;
-        let surface = motion.surface(&shape);
-        let bed = packing.map(|packing| packing.bed(self.vessel, &surface, &[]));
-        Some((surface, bed))
-    }
-
-    /// Surfaces at every instant of `times`, ascending and at least one.
-    pub(crate) fn run(&self, times: &[f64]) -> Sloshing {
-        let first = times[0];
-        let mut motion = Motion::new(self.liquid, self.start);
-        let mut packing = self.liquid.carries.as_ref().map(|carried| {
-            Packing::new(
-                carried,
-                self.vessel,
-                self.full,
-                self.sediment,
-                (self.amount)(first),
-                (&(self.frame)(first), &self.pull(first)),
-            )
+        displaced: &[Vec<Point>],
+    ) -> Option<Shape> {
+        let (vessel, amount) = packing.map_or((self.vessel, amount), |packing| {
+            packing.over(self.vessel, amount)
         });
-        let initial = packing
-            .as_ref()
-            .map(|packing| self.sediment.cloned().unwrap_or_else(|| packing.sediment()));
-        let mut instants = Vec::with_capacity(times.len());
-        let mut time = first;
-        for &until in times {
-            while time < until - 1e-9 {
-                let step = STEP.min(until - time);
-                let pull = self.pull(time);
-                let amount = (self.amount)(time);
-                if let Some(packing) = packing.as_mut() {
-                    packing.hold(self.vessel, amount);
-                }
-                let shape = self.shape(packing.as_ref(), amount, motion.angle(), time);
-                let slices = shape
-                    .as_ref()
-                    .map_or(1, |shape| self.slices(shape, &pull, step));
-                for _ in 0..slices {
-                    motion.advance(
-                        self.liquid,
-                        &pull,
-                        shape.as_ref(),
-                        &[],
-                        step / f64::from(slices),
-                    );
-                }
-                if let (Some(packing), Some(shape)) = (packing.as_mut(), shape.as_ref()) {
-                    packing.sink(self.vessel, (&(self.frame)(time), &pull), shape, step);
-                }
-                time += step;
-            }
-            let amount = (self.amount)(until);
-            if let Some(packing) = packing.as_mut() {
-                packing.hold(self.vessel, amount);
-            }
-            instants.push(self.instant(packing.as_ref(), &motion, amount, until));
-        }
-        let end = motion.swing(
-            &self.pull(time),
-            self.shape(packing.as_ref(), (self.amount)(time), motion.angle(), time)
-                .as_ref(),
-        );
-        Sloshing::new(
-            instants,
-            end,
-            initial.zip(packing.map(|packing| packing.sediment())),
-        )
+        Shape::new(vessel, frame, angle, amount, displaced)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A liquid of the default kind, for vessels the tests keep past one call.
+    static STILL: std::sync::LazyLock<Liquid> = std::sync::LazyLock::new(Liquid::default);
 
     const WIDTH: f64 = 40.0;
     const HEIGHT: f64 = 100.0;
@@ -1216,19 +1457,34 @@ mod tests {
             .collect()
     }
 
+    /// What a liquid in a vessel with no opening does at every instant of `times`.
+    fn alone(sloshed: &Sloshed<'_>, times: &[f64]) -> Sloshing {
+        let everywhere = crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9);
+        flow(std::slice::from_ref(sloshed), times, everywhere)
+            .pop()
+            .expect("One vessel gives one sloshing.")
+    }
+
     fn run(liquid: &Liquid, frame: &dyn Fn(f64) -> Affine, until: f64) -> Sloshing {
-        Sloshed {
-            liquid,
-            vessel: &tank(),
-            frame,
-            amount: &|_| HALF,
-            whirled: &|_| Point::default(),
-            pivot: Point::new(WIDTH / 2.0, HEIGHT),
-            full: HALF * 2.0,
-            start: None,
-            sediment: None,
-        }
-        .run(&instants(until))
+        alone(
+            &Sloshed {
+                liquid,
+                vessel: &tank(),
+                frame,
+                amount: &|_| HALF,
+                whirled: &|_| Point::default(),
+                full: HALF * 2.0,
+                sediment: None,
+                pivot: Point::new(WIDTH / 2.0, HEIGHT),
+                start: None,
+                opening: None,
+                closed: &|_| false,
+                present: f64::NEG_INFINITY..f64::INFINITY,
+                succeeds: None,
+                tool: None,
+            },
+            &instants(until),
+        )
     }
 
     /// A jolt of `distance` to the right over the first 50 milliseconds.
@@ -1346,18 +1602,25 @@ mod tests {
     fn a_liquid_moving_on_from_its_end_moves_as_one_never_stopped() {
         let vessel = tank();
         let sloshed = |start: Option<&Swing>, times: &[f64]| {
-            Sloshed {
-                liquid: &Liquid::default(),
-                vessel: &vessel,
-                frame: &jolt,
-                amount: &|_| HALF,
-                whirled: &|_| Point::default(),
-                pivot: Point::new(WIDTH / 2.0, HEIGHT),
-                full: HALF * 2.0,
-                start,
-                sediment: None,
-            }
-            .run(times)
+            alone(
+                &Sloshed {
+                    liquid: &Liquid::default(),
+                    vessel: &vessel,
+                    frame: &jolt,
+                    amount: &|_| HALF,
+                    whirled: &|_| Point::default(),
+                    full: HALF * 2.0,
+                    sediment: None,
+                    pivot: Point::new(WIDTH / 2.0, HEIGHT),
+                    start,
+                    opening: None,
+                    closed: &|_| false,
+                    present: f64::NEG_INFINITY..f64::INFINITY,
+                    succeeds: None,
+                    tool: None,
+                },
+                times,
+            )
         };
         let whole = sloshed(None, &[0.0, 0.4, 0.8]);
         let before = sloshed(None, &[0.0, 0.4]);
@@ -1388,5 +1651,281 @@ mod tests {
         ];
         assert!((surface.shown(&[cover]) - 12.0 / 25.0).abs() < 1e-9);
         assert!((surface.shown(&[]) - 1.0).abs() < 1e-9);
+    }
+
+    /// A dropper 6 wide and 80 tall with its tip at the middle of its lower side.
+    fn dropper() -> (Vessel, Tool) {
+        let vessel = Vessel::new(vec![
+            Point::new(0.0, 0.0),
+            Point::new(6.0, 0.0),
+            Point::new(6.0, 80.0),
+            Point::new(0.0, 80.0),
+        ])
+        .expect("The dropper holds an area.");
+        let tip = Point::new(3.0, 80.0);
+        (vessel, Tool { tip, intake: tip })
+    }
+
+    /// The tank in the scene at rest, half full, open at its top when `opening` is given.
+    fn resting<'a>(vessel: &'a Vessel, opening: Option<&'a Opening>) -> Sloshed<'a> {
+        Sloshed {
+            liquid: &STILL,
+            vessel,
+            whirled: &|_| Point::default(),
+            full: vessel.capacity(),
+            sediment: None,
+            frame: &|_| Affine::default(),
+            amount: &|_| HALF,
+            pivot: Point::new(WIDTH / 2.0, HEIGHT),
+            start: None,
+            opening,
+            closed: &|_| false,
+            present: f64::NEG_INFINITY..f64::INFINITY,
+            succeeds: None,
+            tool: None,
+        }
+    }
+
+    /// Furthest the surfaces of `sloshing` from instant `from` on stray from a straight level one.
+    fn stirred(sloshing: &Sloshing, from: usize) -> f64 {
+        sloshing.surfaces[from..]
+            .iter()
+            .map(|surface| {
+                tilt(surface).sin().abs() * surface.chord.1 / 2.0
+                    + surface
+                        .waves
+                        .iter()
+                        .chain(&surface.ripples)
+                        .map(|height| height.abs())
+                        .sum::<f64>()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_dipped_tool_raises_the_level_and_stirs_the_liquid_as_it_leaves() {
+        let vessel = tank();
+        let (tool_vessel, tool) = dropper();
+        let lifted = |time: f64| {
+            let progress = ((time - 0.5) / 0.3).clamp(0.0, 1.0);
+            Affine::translate(
+                17.0,
+                10.0 - 150.0 * progress * progress * (3.0 - 2.0 * progress),
+            )
+        };
+        let times = instants(2.0);
+        let sloshings = flow(
+            &[
+                resting(&vessel, None),
+                Sloshed {
+                    liquid: &STILL,
+                    vessel: &tool_vessel,
+                    whirled: &|_| Point::default(),
+                    full: tool_vessel.capacity(),
+                    sediment: None,
+                    frame: &lifted,
+                    amount: &|_| 0.0,
+                    pivot: tool.tip,
+                    start: None,
+                    opening: None,
+                    closed: &|_| false,
+                    present: f64::NEG_INFINITY..f64::INFINITY,
+                    succeeds: None,
+                    tool: Some(&tool),
+                },
+            ],
+            &times,
+            crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9),
+        );
+        let surfaces = &sloshings[0].surfaces;
+        let fall = surfaces.last().expect("Every instant has a surface.").level - surfaces[0].level;
+        let displaced = 6.0 * 40.0 / (WIDTH - 6.0);
+        assert!((fall - displaced).abs() < displaced * 0.05, "{fall}");
+        let leaving = times
+            .iter()
+            .position(|&time| time >= 0.5)
+            .expect("The scene lasts 2 s.");
+        assert!(
+            stirred(&sloshings[0], leaving) > 1.0,
+            "{}",
+            stirred(&sloshings[0], leaving)
+        );
+        assert!(stirred(&sloshings[0], 0) - stirred(&sloshings[0], leaving) < 1e-9);
+    }
+
+    /// How far the liquid of the tank strays from a straight level surface when a dropper `height`
+    /// over its top lets 300 square units fall into it.
+    fn splashed(height: f64) -> f64 {
+        let vessel = tank();
+        let opening =
+            Opening::new(&vessel, Point::new(WIDTH / 2.0, 0.5)).expect("The top is open.");
+        let (tool_vessel, tool) = dropper();
+        let sloshings = flow(
+            &[
+                resting(&vessel, Some(&opening)),
+                Sloshed {
+                    liquid: &STILL,
+                    vessel: &tool_vessel,
+                    whirled: &|_| Point::default(),
+                    full: tool_vessel.capacity(),
+                    sediment: None,
+                    frame: &|_| Affine::translate(17.0, -80.0 - height),
+                    amount: &|time| 300.0 * (1.0 - ((time - 0.2) / 0.4).clamp(0.0, 1.0)),
+                    pivot: tool.tip,
+                    start: None,
+                    opening: None,
+                    closed: &|_| false,
+                    present: f64::NEG_INFINITY..f64::INFINITY,
+                    succeeds: None,
+                    tool: Some(&tool),
+                },
+            ],
+            &instants(2.0),
+            crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9),
+        );
+        assert!(!sloshings[1].falling && sloshings[1].spilled.is_none());
+        stirred(&sloshings[0], 0)
+    }
+
+    #[test]
+    fn liquid_falling_into_a_tank_stirs_it_the_more_the_further_it_falls() {
+        let (near, far) = (splashed(5.0), splashed(300.0));
+        assert!(near > 0.2, "{near}");
+        assert!(far > 1.3 * near, "{near} {far}");
+    }
+
+    #[test]
+    fn a_narrow_tube_jolted_keeps_its_short_waves_small() {
+        let (vessel, tool) = dropper();
+        let sloshing = alone(
+            &Sloshed {
+                liquid: &STILL,
+                vessel: &vessel,
+                whirled: &|_| Point::default(),
+                full: vessel.capacity(),
+                sediment: None,
+                frame: &jolt,
+                amount: &|_| 240.0,
+                pivot: tool.tip,
+                start: None,
+                opening: None,
+                closed: &|_| false,
+                present: f64::NEG_INFINITY..f64::INFINITY,
+                succeeds: None,
+                tool: None,
+            },
+            &(0..=30_u32)
+                .map(|key| f64::from(key) / 30.0)
+                .collect::<Vec<_>>(),
+        );
+        let tallest = sloshing
+            .surfaces
+            .iter()
+            .flat_map(|surface| surface.waves.iter().chain(&surface.ripples))
+            .fold(0.0, |tallest: f64, height| tallest.max(height.abs()));
+        assert!(tallest < 0.5, "{tallest}");
+    }
+
+    #[test]
+    fn a_vessel_succeeding_another_carries_on_with_its_swing() {
+        let vessel = tank();
+        let tilted = Swing {
+            tilt: 0.3,
+            ..Swing::default()
+        };
+        let vessels = [
+            Sloshed {
+                start: Some(&tilted),
+                present: f64::NEG_INFINITY..0.25,
+                ..resting(&vessel, None)
+            },
+            Sloshed {
+                present: 0.25..f64::INFINITY,
+                succeeds: Some(0),
+                ..resting(&vessel, None)
+            },
+        ];
+        let times = instants(0.5);
+        let sloshings = flow(
+            &vessels,
+            &times,
+            crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9),
+        );
+        let handed = times
+            .iter()
+            .position(|&time| time >= 0.25)
+            .expect("The scene lasts 0.5 s.");
+        let (before, after) = (
+            tilt(&sloshings[0].surfaces[handed - 1]),
+            tilt(&sloshings[1].surfaces[handed + 1]),
+        );
+        assert!(before.abs() > 0.02, "{before}");
+        assert!(
+            (after - before).abs() < before.abs() * 0.2,
+            "{before} {after}"
+        );
+        assert!(sloshings[0].end.is_none());
+    }
+
+    /// The tank half full at rest under `liquid`, and the pull it rests under.
+    fn settled(liquid: &Liquid, start: &Swing) -> (Motion, Pull, Shape) {
+        let pull = Pull::new(liquid.gravity, Point::default(), 0.0);
+        let motion = Motion::new(liquid, Some(start));
+        let shape = Shape::new(&tank(), &Affine::default(), motion.angle, HALF, &[])
+            .expect("The tank holds its liquid.");
+        (motion, pull, shape)
+    }
+
+    #[test]
+    fn short_waves_lose_height_by_the_square_of_their_wavenumber() {
+        let liquid = Liquid {
+            damping: 0.0,
+            ..Liquid::default()
+        };
+        let start = Swing {
+            waves: vec![[1.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+            ..Swing::default()
+        };
+        let (mut motion, pull, shape) = settled(&liquid, &start);
+        for _ in 0..300 {
+            motion.advance(&liquid, &pull, Some(&shape), &[], STEP);
+        }
+        let lost = |index: usize| {
+            let (height, rate) = motion.waves[index];
+            let own = shape.frequency(pull.strength, mode(u32::try_from(index).expect("few")));
+            -height.hypot(rate / own).ln()
+        };
+        let (long, short) = (lost(0), lost(2));
+        assert!(long > 0.5, "{long}");
+        assert!(
+            (short / long / (49.0 / 9.0) - 1.0).abs() < 0.1,
+            "{long} {short}"
+        );
+    }
+
+    #[test]
+    fn a_push_spread_over_the_whole_surface_bends_it_nowhere() {
+        let liquid = Liquid::default();
+        let bent = |width: f64| {
+            let (mut motion, pull, shape) = settled(&liquid, &Swing::default());
+            let push = Push {
+                at: shape.middle,
+                force: Point::new(0.0, 1e5),
+                width,
+                plunge: 0.0,
+                lasting: true,
+            };
+            for _ in 0..30 {
+                motion.advance(&liquid, &pull, Some(&shape), &[push], STEP);
+            }
+            motion
+                .waves
+                .iter()
+                .chain(&motion.ripples)
+                .map(|(height, _)| height.abs())
+                .sum::<f64>()
+        };
+        assert!(bent(0.0) > 0.1, "{}", bent(0.0));
+        assert!(bent(WIDTH) < bent(0.0) * 1e-6, "{}", bent(WIDTH));
     }
 }

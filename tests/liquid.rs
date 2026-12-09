@@ -446,7 +446,13 @@ fn a_bottle_poured_empty_lies_still() {
     )
     .instance_spec(InstanceSpec::new("bottle", "bottle", [60.0, 210.0]).slot("liquid", "liquid"))
     .instance_spec(InstanceSpec::new("beaker", "beaker", [190.0, 210.0]).slot("liquid", "liquid"))
-    .step("pour", &["bottle", "beaker"], 0.5, 3.5, Params::new())
+    .step(
+        "pour",
+        &["bottle", "beaker"],
+        0.5,
+        3.5,
+        Params::new().with("keep", 0.0),
+    )
     .build()
     .expect("The scene builds.");
     assert!(!warned(&built, DiagnosticCode::Sloshing));

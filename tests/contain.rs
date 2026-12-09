@@ -1566,3 +1566,54 @@ fn contain_refuses_running_subtree_state_changes_and_accepts_the_endpoint() {
         }
     }
 }
+
+const BAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 4">
+  <rect width="100" height="4" fill="role:accent"/>
+  <circle id="anchor-origin" cx="50" cy="4" r="1"/>
+</svg>"#;
+
+/// A scene with a jar at `at` holding a bar 100 wide lying across it past its mouth.
+fn barred(at: [f64; 2]) -> svgoat::Built<StandardScene> {
+    let mut registry = registry();
+    registry.register_asset("bar", SvgAsset::parse(BAR).unwrap());
+    SceneBuilder::new("barred", VIEW, Duration::from_secs(1), &registry, &theme())
+        .instance("jar", "jar", at)
+        .instance_spec(InstanceSpec::new("bar", "bar", [0.0, -50.0]).inside("jar"))
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn contents_show_whole_where_they_stick_out_past_the_mouth() {
+    let scene = barred([200.0, 200.0]).output;
+    let frame = svgoat::compile::frame(scene.timeline(), 0.0, &svgoat::RenderCtx::default());
+    let pixels = svgoat::render::Renderer::new()
+        .rasterise(&frame, 400)
+        .unwrap();
+    let accent: f64 = pixels
+        .pixels()
+        .iter()
+        .filter_map(|pixel| {
+            let color = pixel.demultiply();
+            (color.red().abs_diff(0xC6) < 12
+                && color.green().abs_diff(0x28) < 12
+                && color.blue().abs_diff(0x28) < 12)
+                .then(|| f64::from(color.alpha()) / 255.0)
+        })
+        .sum();
+    assert!((accent - 400.0).abs() < 40.0, "{accent}");
+}
+
+#[test]
+fn contents_sticking_out_of_the_view_past_the_mouth_warn() {
+    let warned = |at: [f64; 2]| {
+        barred(at)
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+            .map(|diagnostic| diagnostic.location.instance.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(warned([200.0, 200.0]), Vec::<String>::new());
+    assert_eq!(warned([370.0, 200.0]), ["bar"]);
+}

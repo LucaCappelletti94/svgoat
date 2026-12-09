@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, Theme};
 
@@ -52,6 +53,18 @@ const CONTRACTS: &[Contract] = &[
         &[],
     ),
     ("plug-lid", &[], &[], &[]),
+    (
+        "pipette",
+        &["bulb", "liquid"],
+        &[],
+        &["tip", "pivot-bulb", "pivot-liquid"],
+    ),
+    (
+        "dispenser",
+        &["plunger", "liquid"],
+        &[],
+        &["tip", "intake", "pivot-liquid"],
+    ),
     ("rotor", &["rotor"], &[], &["pivot-rotor"]),
     ("surface", &[], &[], &[]),
     ("lcd", &[], &[], &[]),
@@ -175,7 +188,14 @@ fn moving_tube_reshapes_its_liquid() {
         InstanceSpec::new("tube", "tube", [60.0, 150.0])
             .slot("liquid", "sample")
             .slot("powder", "sample")
-            .slot("solid", "sample"),
+            .slot("solid", "sample")
+            .part(
+                "liquid",
+                PartState {
+                    scale_y: 0.8,
+                    ..PartState::default()
+                },
+            ),
     )
     .step(
         "move",
@@ -190,5 +210,7 @@ fn moving_tube_reshapes_its_liquid() {
     assert!(scene.timeline().tracks["tube--surface-liquid"].reshapes());
     let rendered = scene.render(&RenderCtx::default()).into_string();
     assert!(rendered.contains("d:path(\"M"), "{rendered}");
-    assert!(scene.exit_state().instances["tube"].parts.is_empty());
+    let parts = &scene.exit_state().instances["tube"].parts;
+    assert_eq!(parts.keys().collect::<Vec<_>>(), ["liquid"]);
+    assert!((parts["liquid"].scale_y - 0.8).abs() < 1e-9);
 }

@@ -16,6 +16,8 @@ pub fn register(registry: &mut Registry) {
         ("screw-cap", include_str!("../../assets/screw-cap.svg")),
         ("vented-cap", include_str!("../../assets/vented-cap.svg")),
         ("plug-lid", include_str!("../../assets/plug-lid.svg")),
+        ("pipette", include_str!("../../assets/pipette.svg")),
+        ("dispenser", include_str!("../../assets/dispenser.svg")),
         ("rotor", include_str!("../../assets/rotor.svg")),
         ("surface", include_str!("../../assets/surface.svg")),
         ("lcd", include_str!("../../assets/lcd.svg")),

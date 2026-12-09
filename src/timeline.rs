@@ -272,6 +272,23 @@ impl Pose {
             .then(&Affine::translate(-pivot.x, -pivot.y))
     }
 
+    /// The transform part as an affine map about `pivot`, scaling along the axis at `axis`
+    /// degrees.
+    #[must_use]
+    pub(crate) fn affine_along(&self, pivot: Point, axis: f64) -> Affine {
+        if axis.abs() > 1e-6 {
+            Affine::translate(self.translate_x + pivot.x, self.translate_y + pivot.y)
+                .then(&Affine::rotate(self.rotate))
+                .then(&Affine::skew_x(self.skew_x))
+                .then(&Affine::rotate(axis))
+                .then(&Affine::scale(self.scale_x, self.scale_y))
+                .then(&Affine::rotate(-axis))
+                .then(&Affine::translate(-pivot.x, -pivot.y))
+        } else {
+            self.affine(pivot)
+        }
+    }
+
     /// Whether the transform part is the identity.
     #[must_use]
     pub fn is_identity_transform(&self) -> bool {

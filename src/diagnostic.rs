@@ -47,6 +47,12 @@ pub enum DiagnosticCode {
     Settling,
     /// A joint of the model cannot hold what its drawing hangs on it and starts yielding.
     Overloaded,
+    /// Liquid poured out of a container lands in no open mouth and falls out of view.
+    Spilled,
+    /// Liquid poured out of a container still falls when the scene ends.
+    Pouring,
+    /// A tool draws up or lets out less liquid than its steps state.
+    ShortTransfer,
 }
 
 /// Where a diagnostic points.
