@@ -248,7 +248,7 @@ impl Default for Pose {
 }
 
 impl Pose {
-    fn field(&mut self, prop: Prop) -> &mut f64 {
+    pub(crate) fn field(&mut self, prop: Prop) -> &mut f64 {
         match prop {
             Prop::TranslateX => &mut self.translate_x,
             Prop::TranslateY => &mut self.translate_y,

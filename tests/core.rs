@@ -614,7 +614,10 @@ fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
         Some("original p-a p-a0")
     );
     assert!(root.find("p-paint").is_some());
-    assert!(svg.as_str().contains("25%{transform:translate(2.5px,3px)"));
+    assert!(svg.as_str().contains("25%{--p-k0x:2.5px}"));
+    assert!(svg.as_str().contains(
+        ".p-a0{transform:translate(var(--p-k0x),3px) skewX(15deg) translate(-2px,-3px)}"
+    ));
     assert!(svg.as_str().contains("animation-iteration-count:1;"));
     assert!(svg.as_str().contains("translate(-10 -20)"));
     assert!(!svg.as_str().contains("caption"));

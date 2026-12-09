@@ -95,6 +95,19 @@ impl Precision {
             .zip(expected)
             .all(|(drawn, expected)| drawn.distance(*expected) <= self.slack + 1e-9)
     }
+
+    /// This precision with its slack split evenly among `parts` parts left out of independently.
+    pub(super) fn shared(&self, parts: usize) -> Self {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a transform has at most six parts"
+        )]
+        let parts = parts.max(1) as f64;
+        Self {
+            slack: self.slack / parts,
+            ..*self
+        }
+    }
 }
 
 /// Fewest decimals, up to [`FINEST`], rounding to which moves a point by at most `share` when one
@@ -135,23 +148,6 @@ pub(super) fn stretch(transform: &Affine) -> f64 {
             .sqrt(),
     )
     .sqrt()
-}
-
-/// `first` moved towards `last` by `progress`, field by field as CSS interpolates the functions
-/// the keyframes write.
-pub(super) fn between(first: &Pose, last: &Pose, progress: f64) -> Pose {
-    let mix = |from: f64, to: f64| from + (to - from) * progress;
-    Pose {
-        translate_x: mix(first.translate_x, last.translate_x),
-        translate_y: mix(first.translate_y, last.translate_y),
-        rotate: mix(first.rotate, last.rotate),
-        scale_x: mix(first.scale_x, last.scale_x),
-        scale_y: mix(first.scale_y, last.scale_y),
-        skew_x: mix(first.skew_x, last.skew_x),
-        opacity: mix(first.opacity, last.opacity),
-        draw: mix(first.draw, last.draw),
-        stroke: mix(first.stroke, last.stroke),
-    }
 }
 
 /// Indices of the keyframes to keep out of `count`, at least one. Each one left out lies between

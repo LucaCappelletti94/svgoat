@@ -371,7 +371,7 @@ fn custom_scene_invalid_id_has_matching_css_identifiers() {
         .to_string();
     let prefix = "svgoat-_696e74726f2e7632--";
     let class = format!("{prefix}a0");
-    let keyframes = format!("{prefix}k0t");
+    let keyframes = format!("{prefix}k0x");
     for identifier in [&class, &keyframes] {
         assert!(identifier.starts_with('s'));
         assert!(identifier.chars().all(|character| {
@@ -402,8 +402,8 @@ fn custom_scene_valid_id_keeps_render_prefix() {
         .render(&svgoat::RenderCtx::default())
         .to_string();
     assert!(rendered.contains("class=\"svgoat-intro-v2--a svgoat-intro-v2--a0\""));
-    assert!(rendered.contains(".svgoat-intro-v2--a0{animation-name:svgoat-intro-v2--k0t"));
-    assert!(rendered.contains("@keyframes svgoat-intro-v2--k0t"));
+    assert!(rendered.contains(".svgoat-intro-v2--a0{animation-name:svgoat-intro-v2--k0x"));
+    assert!(rendered.contains("@keyframes svgoat-intro-v2--k0x"));
 }
 
 #[test]

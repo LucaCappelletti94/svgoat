@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, f64::consts::PI, sync::Arc};
 
 use svgoat::{
-    Easing, Point, Rect, RenderCtx, compile,
+    Ease, Easing, Point, Rect, RenderCtx, compile,
     geom::Affine,
     timeline::{Basis, Channel, Contour, Key, Outline, Prop, Timeline, Track},
     xml::Element,
@@ -112,10 +112,10 @@ fn options(tolerance: f64) -> RenderCtx {
 /// Keyframes of one animation, each a percentage, declarations and timing function.
 type Keyframes = Vec<(f64, BTreeMap<String, String>)>;
 
-/// Keyframes of every animation driving the element `id` in `svg`, by property.
-fn keyframes(svg: &str, id: &str) -> BTreeMap<String, Keyframes> {
-    let root = Element::parse(svg).unwrap();
-    let class = root
+/// The last class of the element `id` in `svg`, which its animation rules select.
+fn class(svg: &str, id: &str) -> String {
+    Element::parse(svg)
+        .unwrap()
         .find(id)
         .unwrap()
         .get("class")
@@ -123,7 +123,31 @@ fn keyframes(svg: &str, id: &str) -> BTreeMap<String, Keyframes> {
         .split_whitespace()
         .last()
         .unwrap()
-        .to_owned();
+        .to_owned()
+}
+
+/// What the class rule of the element `id` in `svg` sets its transform to.
+fn transform_rule(svg: &str, id: &str) -> String {
+    let start = format!(".{}{{transform:", class(svg, id));
+    let rule = &svg[svg.find(&start).unwrap() + start.len()..];
+    rule[..rule.find('}').unwrap()].to_owned()
+}
+
+/// The transform `rule` draws at `time`, each custom property it reads animated by `animations`.
+fn transform_at(animations: &BTreeMap<String, Keyframes>, rule: &str, time: f64) -> Affine {
+    let mut value = rule.to_owned();
+    for (property, frames) in animations {
+        value = value.replace(
+            &format!("var({property})"),
+            &value_at(frames, property, time),
+        );
+    }
+    Affine::parse(&value.replace("px", "").replace("deg", "")).unwrap()
+}
+
+/// Keyframes of every animation driving the element `id` in `svg`, by property.
+fn keyframes(svg: &str, id: &str) -> BTreeMap<String, Keyframes> {
+    let class = class(svg, id);
     let css = svg[svg.find("<style>").unwrap() + 7..svg.find("</style>").unwrap()].to_owned();
     let rule = format!(".{class}{{animation-name:");
     let names = &css[css.find(&rule).unwrap() + rule.len()..];
@@ -188,8 +212,30 @@ fn split_numbers(value: &str) -> (String, Vec<f64>) {
     (shape, numbers)
 }
 
+/// Progress `timing`, a CSS timing function, gives `progress`, as a browser computes it.
+fn eased(timing: &str, progress: f64) -> f64 {
+    let easing = if timing == "linear" {
+        Easing::Linear
+    } else if let Some(count) = timing
+        .strip_prefix("steps(")
+        .and_then(|rest| rest.strip_suffix(",end)"))
+    {
+        Easing::Steps(count.parse().unwrap())
+    } else {
+        let points: Vec<f32> = timing
+            .strip_prefix("cubic-bezier(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap()
+            .split(',')
+            .map(|point| point.parse().unwrap())
+            .collect();
+        Easing::CubicBezier(points[0], points[1], points[2], points[3])
+    };
+    easing.apply(progress)
+}
+
 /// The value `frames` give `property` at `time`, interpolated number by number as a browser does
-/// between keyframes listing the same functions, every one of them eased linearly.
+/// between keyframes listing the same functions.
 fn value_at(frames: &Keyframes, property: &str, time: f64) -> String {
     let percent = time / DURATION * 100.0;
     let after = frames
@@ -201,19 +247,16 @@ fn value_at(frames: &Keyframes, property: &str, time: f64) -> String {
         return to[property].clone();
     }
     let (start, from) = &frames[after - 1];
-    assert_eq!(
-        from.get("animation-timing-function")
-            .map_or("linear", String::as_str),
-        "linear",
-        "the fixture eases nothing CSS could"
-    );
+    let timing = from
+        .get("animation-timing-function")
+        .map_or("linear", String::as_str);
     let ((shape, first), (other, last)) =
         (split_numbers(&from[property]), split_numbers(&to[property]));
     assert_eq!(
         shape, other,
         "keyframes of one animation list the same functions"
     );
-    let progress = (percent - start) / (end - start);
+    let progress = eased(timing, (percent - start) / (end - start));
     let mut numbers = first
         .iter()
         .zip(&last)
@@ -238,10 +281,11 @@ struct Drawn {
     surface: Vec<Point>,
 }
 
-/// The keyframes of an animated render of the fixture.
+/// The keyframes of an animated render of the fixture, with the transform rules of the elements
+/// that move.
 struct Animation {
-    item: BTreeMap<String, Keyframes>,
-    slide: BTreeMap<String, Keyframes>,
+    item: (BTreeMap<String, Keyframes>, String),
+    slide: (BTreeMap<String, Keyframes>, String),
     surface: BTreeMap<String, Keyframes>,
 }
 
@@ -250,24 +294,21 @@ impl Animation {
     fn new(tolerance: f64) -> Self {
         let svg = compile::animated(&timeline(), &options(tolerance));
         let svg = svg.as_str();
+        let moving = |id: &str| (keyframes(svg, id), transform_rule(svg, id));
         Self {
-            item: keyframes(svg, "item"),
-            slide: keyframes(svg, "slide"),
+            item: moving("item"),
+            slide: moving("slide"),
             surface: keyframes(svg, "surface"),
         }
     }
 
     /// What a browser draws at `time`.
     fn at(&self, time: f64) -> Drawn {
-        let transform = |animation: &BTreeMap<String, Keyframes>| {
-            let value = value_at(&animation["transform"], "transform", time);
-            Affine::parse(&value.replace("px", "").replace("deg", "")).unwrap()
-        };
         let (_, corners) = split_numbers(&value_at(&self.surface["d"], "d", time));
         Drawn {
-            item: transform(&self.item),
-            slide: transform(&self.slide),
-            opacity: value_at(&self.item["opacity"], "opacity", time)
+            item: transform_at(&self.item.0, &self.item.1, time),
+            slide: transform_at(&self.slide.0, &self.slide.1, time),
+            opacity: value_at(&self.item.0["opacity"], "opacity", time)
                 .parse()
                 .unwrap(),
             surface: corners
@@ -354,6 +395,75 @@ fn a_tolerance_of_zero_keeps_every_sampled_value() {
     assert!(moved <= 1e-3, "a transform strays {moved}");
     assert!(bent <= 1e-4, "a surface corner strays {bent}");
     assert!(faded <= 1e-4, "the opacity strays {faded}");
+}
+
+#[test]
+fn parts_moving_along_their_own_curves_keep_them() {
+    let along = |prop: Prop, end: f64, to: f64, curve: Easing| {
+        Channel::new(
+            prop,
+            Basis::Relative,
+            vec![Key::new(0.0, 0.0).eased(curve), Key::new(end, to)],
+        )
+    };
+    let swell = Channel::new(
+        Prop::ScaleX,
+        Basis::Relative,
+        vec![
+            Key::new(0.0, 1.0),
+            Key::new(1.5, 1.0),
+            Key::new(DURATION, 1.5),
+        ],
+    );
+    let timeline = Timeline {
+        view_box: Rect::new(0.0, 0.0, 200.0, 100.0),
+        duration: DURATION,
+        defs: Vec::new(),
+        root: Element::new("g").child(Element::new("rect").with("id", "eased").with("width", "40")),
+        tracks: BTreeMap::from([(
+            "eased".into(),
+            Track {
+                pivot: Point::new(20.0, 20.0),
+                channels: vec![
+                    along(
+                        Prop::TranslateX,
+                        DURATION,
+                        120.0,
+                        Easing::CubicBezier(0.37, 0.0, 0.63, 1.0),
+                    ),
+                    along(Prop::Rotate, 1.2, 90.0, Easing::Cubic(Ease::Out)),
+                    along(Prop::SkewX, DURATION, 20.0, Easing::SMOOTH),
+                    swell,
+                ],
+                ..Track::default()
+            },
+        )]),
+    };
+    let tolerance = RenderCtx::default().tolerance;
+    let svg = compile::animated(&timeline, &options(tolerance));
+    let animations = keyframes(svg.as_str(), "eased");
+    let rule = transform_rule(svg.as_str(), "eased");
+    for (property, frames) in &animations {
+        assert!(
+            frames
+                .iter()
+                .all(|(percent, _)| [0.0, 60.0, 75.0, 100.0].contains(percent)),
+            "{property} is written at its keys alone"
+        );
+    }
+    let frame = |time: f64| compile::frame_element(&timeline, time, &options(0.0));
+    for step in 0..=960 {
+        let time = DURATION * f64::from(step) / 960.0;
+        let expected = frame(time)
+            .find("eased")
+            .unwrap()
+            .get("transform")
+            .map_or_else(Affine::default, |transform| {
+                Affine::parse(transform).unwrap()
+            });
+        let strays = displacement(&transform_at(&animations, &rule, time), &expected);
+        assert!(strays <= tolerance, "the motion strays {strays} at {time}");
+    }
 }
 
 #[test]

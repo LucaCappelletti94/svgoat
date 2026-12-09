@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::geom::{Affine, Point};
-use crate::time::fmt_num;
+use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Pose, Prop, Timeline, Track, path_data, written_path};
 use crate::xml::{Element, Node, Svg};
-use minimize::{Precision, between, kept, number, stretch};
+use minimize::{Precision, kept, number, stretch};
 
 /// Class of caption groups, which [`RenderCtx::captions`] can drop.
 pub const CAPTION_CLASS: &str = "svgoat-caption";
@@ -112,107 +112,58 @@ fn transform_svg(pose: &Pose, track: &Track) -> Option<String> {
     Some(out)
 }
 
-/// A transform function the keyframes of a track may write after the translation to its pose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Function {
-    Rotate,
-    Skew,
-    Scale,
-    Unpivot,
-}
-
-impl Function {
-    const ALL: [Self; 4] = [Self::Rotate, Self::Skew, Self::Scale, Self::Unpivot];
-
-    /// Whether `pose` of `track` gives it a value other than the neutral one at `precision`.
-    fn shown(self, pose: &Pose, track: &Track, precision: &Precision) -> bool {
-        let differs =
-            |value: f64, decimals: usize, neutral: &str| number(value, decimals) != neutral;
-        match self {
-            Self::Rotate => differs(pose.rotate, precision.angle, "0"),
-            Self::Skew => differs(pose.skew_x, precision.angle, "0"),
-            Self::Scale => {
-                differs(pose.scale_x, precision.scale, "1")
-                    || differs(pose.scale_y, precision.scale, "1")
-            }
-            Self::Unpivot => {
-                differs(track.pivot.x, precision.length, "0")
-                    || differs(track.pivot.y, precision.length, "0")
-            }
-        }
+/// CSS `transform` of `track`, reading each part in `animated` from the custom property named with
+/// it and writing every other part at its value in `still`.
+fn transform_css(
+    track: &Track,
+    still: &Pose,
+    animated: &[(Prop, String)],
+    precision: &Precision,
+) -> String {
+    let name = |prop: Prop| {
+        animated
+            .iter()
+            .find(|(part, _)| *part == prop)
+            .map(|(_, name)| name)
+    };
+    let value = |prop: Prop| css_value(prop, written(prop, still, track), precision);
+    let part = |prop: Prop| name(prop).map_or_else(|| value(prop), |name| format!("var(--{name})"));
+    let shown = |prop: Prop, neutral: &str| name(prop).is_some() || value(prop) != neutral;
+    let mut out = to_parent(track, ",").map_or_else(String::new, |matrix| matrix + " ");
+    let _ = write!(
+        out,
+        "translate({},{})",
+        part(Prop::TranslateX),
+        part(Prop::TranslateY)
+    );
+    if shown(Prop::Rotate, "0deg") {
+        let _ = write!(out, " rotate({})", part(Prop::Rotate));
     }
-
-    /// Appends this function with its value for `pose` of `track` to `out`.
-    fn write(self, pose: &Pose, track: &Track, precision: &Precision, out: &mut String) {
-        let length = |value: f64| number(value, precision.length);
-        let angle = |value: f64| number(value, precision.angle);
-        let _ = match self {
-            Self::Rotate => write!(out, " rotate({}deg)", angle(pose.rotate)),
-            Self::Skew => write!(out, " skewX({}deg)", angle(pose.skew_x)),
-            Self::Scale => {
-                let scale = format!(
-                    "scale({},{})",
-                    number(pose.scale_x, precision.scale),
-                    number(pose.scale_y, precision.scale)
-                );
-                if track.axis.abs() > 1e-6 {
-                    write!(
-                        out,
-                        " rotate({}deg) {scale} rotate({}deg)",
-                        angle(track.axis),
-                        angle(-track.axis)
-                    )
-                } else {
-                    write!(out, " {scale}")
-                }
-            }
-            Self::Unpivot => write!(
+    if shown(Prop::SkewX, "0deg") {
+        let _ = write!(out, " skewX({})", part(Prop::SkewX));
+    }
+    if shown(Prop::ScaleX, "1") || shown(Prop::ScaleY, "1") {
+        let scale = format!("scale({},{})", part(Prop::ScaleX), part(Prop::ScaleY));
+        if track.axis.abs() > 1e-6 {
+            let angle = |value: f64| number(value, precision.angle);
+            let _ = write!(
                 out,
-                " translate({}px,{}px)",
-                length(-track.pivot.x),
-                length(-track.pivot.y)
-            ),
-        };
-    }
-}
-
-/// The transform functions the keyframes of one animation write, the same in each keyframe so
-/// browsers interpolate every function on its own.
-struct Functions(Vec<Function>);
-
-impl Functions {
-    /// No function beyond the translation, for keyframes that write no transform.
-    const NONE: Self = Self(Vec::new());
-
-    /// The functions `frames` of `track` need, leaving out those that stay neutral throughout.
-    fn of(frames: &[&Frame], track: &Track, precision: &Precision) -> Self {
-        Self(
-            Function::ALL
-                .into_iter()
-                .filter(|function| {
-                    frames
-                        .iter()
-                        .any(|frame| function.shown(&frame.pose, track, precision))
-                })
-                .collect(),
-        )
-    }
-
-    /// CSS `transform` of `pose`.
-    fn css(&self, pose: &Pose, track: &Track, precision: &Precision) -> String {
-        let pivot = track.pivot;
-        let mut out = to_parent(track, ",").map_or_else(String::new, |matrix| matrix + " ");
-        let _ = write!(
-            out,
-            "translate({}px,{}px)",
-            number(pose.translate_x + pivot.x, precision.length),
-            number(pose.translate_y + pivot.y, precision.length)
-        );
-        for function in &self.0 {
-            function.write(pose, track, precision, &mut out);
+                " rotate({}deg) {scale} rotate({}deg)",
+                angle(track.axis),
+                angle(-track.axis)
+            );
+        } else {
+            let _ = write!(out, " {scale}");
         }
-        out
     }
+    let unpivot = (
+        number(-track.pivot.x, precision.length),
+        number(-track.pivot.y, precision.length),
+    );
+    if unpivot.0 != "0" || unpivot.1 != "0" {
+        let _ = write!(out, " translate({}px,{}px)", unpivot.0, unpivot.1);
+    }
+    out
 }
 
 /// Whether a track reveals its strokes, so its element carries a dash pattern.
@@ -401,94 +352,108 @@ fn prepare_draw(element: &mut Element) {
     });
 }
 
-/// One CSS animation shared by a track's properties in the same group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Group {
-    Transform,
-    Scalar(Scalar),
-}
+/// Properties each animated on their own, in the order their keyframes are written.
+const ANIMATED: [Prop; 9] = [
+    Prop::TranslateX,
+    Prop::TranslateY,
+    Prop::Rotate,
+    Prop::SkewX,
+    Prop::ScaleX,
+    Prop::ScaleY,
+    Prop::Opacity,
+    Prop::Draw,
+    Prop::Stroke,
+];
 
-/// A group animating one number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scalar {
-    Opacity,
-    Draw,
-    Stroke,
-}
-
-impl Group {
-    const ALL: [Self; 4] = [
-        Self::Transform,
-        Self::Scalar(Scalar::Opacity),
-        Self::Scalar(Scalar::Draw),
-        Self::Scalar(Scalar::Stroke),
-    ];
-
-    fn of(prop: Prop) -> Self {
-        match prop {
-            Prop::Opacity => Self::Scalar(Scalar::Opacity),
-            Prop::Draw => Self::Scalar(Scalar::Draw),
-            Prop::Stroke => Self::Scalar(Scalar::Stroke),
-            _ => Self::Transform,
-        }
-    }
-
-    fn suffix(self) -> char {
-        match self {
-            Self::Transform => 't',
-            Self::Scalar(Scalar::Opacity) => 'o',
-            Self::Scalar(Scalar::Draw) => 'd',
-            Self::Scalar(Scalar::Stroke) => 's',
-        }
-    }
-
-    /// Declaration of `pose` in the keyframes `name`, writing transforms with `functions`, which
-    /// animates a stroke factor on the custom property named after itself.
-    fn declaration(
-        self,
-        pose: &Pose,
-        functions: &Functions,
-        track: &Track,
-        name: &str,
-        precision: &Precision,
-    ) -> String {
-        let Self::Scalar(scalar) = self else {
-            return format!("transform:{}", functions.css(pose, track, precision));
-        };
-        let fraction = number(scalar.fraction(pose), precision.fraction);
-        match scalar {
-            Scalar::Opacity => format!("opacity:{fraction}"),
-            Scalar::Draw => format!("stroke-dashoffset:{fraction}"),
-            Scalar::Stroke => format!("--{name}:{fraction}"),
-        }
-    }
-
-    /// Whether the pose `progress` of the way from `first` to `last`, as a browser interpolates
-    /// what this group writes, draws `expected` within `precision`.
-    fn reproduces(
-        self,
-        (first, last, progress): (&Pose, &Pose, f64),
-        expected: &Pose,
-        track: &Track,
-        precision: &Precision,
-    ) -> bool {
-        let Self::Scalar(scalar) = self else {
-            return precision.places(track, &between(first, last, progress), expected);
-        };
-        let (from, to) = (scalar.fraction(first), scalar.fraction(last));
-        precision.matches(from + (to - from) * progress, scalar.fraction(expected))
+/// Letter ending the name of the keyframes animating `prop`.
+fn suffix(prop: Prop) -> char {
+    match prop {
+        Prop::TranslateX => 'x',
+        Prop::TranslateY => 'y',
+        Prop::Rotate => 'r',
+        Prop::SkewX => 'k',
+        Prop::ScaleX => 'w',
+        Prop::ScaleY => 'h',
+        Prop::Opacity => 'o',
+        Prop::Draw => 'd',
+        Prop::Stroke => 's',
     }
 }
 
-impl Scalar {
-    /// The number this group writes for `pose`.
-    fn fraction(self, pose: &Pose) -> f64 {
-        match self {
-            Self::Opacity => pose.opacity.clamp(0.0, 1.0),
-            Self::Draw => 1.0 - pose.draw.clamp(0.0, 1.0),
-            Self::Stroke => pose.stroke,
-        }
+/// Whether `prop` is a part of the transform, animated on a custom property the transform reads.
+fn transforms(prop: Prop) -> bool {
+    !matches!(prop, Prop::Opacity | Prop::Draw | Prop::Stroke)
+}
+
+/// Syntax of the custom property animating `prop`.
+fn syntax(prop: Prop) -> &'static str {
+    match prop {
+        Prop::TranslateX | Prop::TranslateY => "<length>",
+        Prop::Rotate | Prop::SkewX => "<angle>",
+        _ => "<number>",
     }
+}
+
+/// The number the CSS writes for `prop` of `pose`, translations moved to the pivot of `track`
+/// and fractions clamped.
+fn written(prop: Prop, pose: &Pose, track: &Track) -> f64 {
+    match prop {
+        Prop::TranslateX => pose.translate_x + track.pivot.x,
+        Prop::TranslateY => pose.translate_y + track.pivot.y,
+        Prop::Rotate => pose.rotate,
+        Prop::SkewX => pose.skew_x,
+        Prop::ScaleX => pose.scale_x,
+        Prop::ScaleY => pose.scale_y,
+        Prop::Opacity => pose.opacity.clamp(0.0, 1.0),
+        Prop::Draw => 1.0 - pose.draw.clamp(0.0, 1.0),
+        Prop::Stroke => pose.stroke,
+    }
+}
+
+/// `value` of `prop` as CSS writes it at `precision`.
+fn css_value(prop: Prop, value: f64, precision: &Precision) -> String {
+    match prop {
+        Prop::TranslateX | Prop::TranslateY => format!("{}px", number(value, precision.length)),
+        Prop::Rotate | Prop::SkewX => format!("{}deg", number(value, precision.angle)),
+        Prop::ScaleX | Prop::ScaleY => number(value, precision.scale),
+        Prop::Opacity | Prop::Draw | Prop::Stroke => number(value, precision.fraction),
+    }
+}
+
+/// Declaration of `prop` of `pose` in the keyframes `name`, which animate transform parts and
+/// stroke factors on the custom property named after them.
+fn declaration(
+    prop: Prop,
+    pose: &Pose,
+    track: &Track,
+    name: &str,
+    precision: &Precision,
+) -> String {
+    let value = css_value(prop, written(prop, pose, track), precision);
+    match prop {
+        Prop::Opacity => format!("opacity:{value}"),
+        Prop::Draw => format!("stroke-dashoffset:{value}"),
+        _ => format!("--{name}:{value}"),
+    }
+}
+
+/// Whether `prop` `progress` of the way from `first` to `last`, as a browser interpolates it,
+/// draws `expected` within `precision`.
+fn reproduces(
+    prop: Prop,
+    (first, last, progress): (&Pose, &Pose, f64),
+    expected: &Pose,
+    track: &Track,
+    precision: &Precision,
+) -> bool {
+    let (from, to) = (written(prop, first, track), written(prop, last, track));
+    let value = from + (to - from) * progress;
+    if !transforms(prop) {
+        return precision.matches(value, written(prop, expected, track));
+    }
+    let mut drawn = *expected;
+    *drawn.field(prop) += value - written(prop, expected, track);
+    precision.places(track, &drawn, expected)
 }
 
 fn strip_captions(element: &mut Element) {
@@ -508,15 +473,13 @@ struct Frame {
     timing: String,
 }
 
-fn group_frames(
-    track: &Track,
-    group: Group,
-    duration: f64,
-    sample_rate: f64,
-) -> Option<Vec<Frame>> {
-    let in_group = |channel: &&Channel| Group::of(channel.prop) == group;
-    let varying: Vec<&Channel> = track.moving().filter(in_group).collect();
-    let held = group == Group::Scalar(Scalar::Opacity) && !track.poster.is_empty();
+/// Keyframes of `prop` of `track`, `None` when it holds still.
+fn frames_of(track: &Track, prop: Prop, duration: f64, sample_rate: f64) -> Option<Vec<Frame>> {
+    let varying: Vec<&Channel> = track
+        .moving()
+        .filter(|channel| channel.prop == prop)
+        .collect();
+    let held = prop == Prop::Opacity && !track.poster.is_empty();
     if varying.is_empty() && !held {
         return None;
     }
@@ -532,31 +495,35 @@ fn group_frames(
     let mut frames = Vec::new();
     for pair in times.windows(2) {
         let (start, end) = (pair[0], pair[1]);
-        let moving: Vec<_> = varying
+        let moving: Vec<(Prop, &Easing, f64, f64)> = varying
             .iter()
-            .filter_map(|channel| Some((channel.prop, channel.segment(start, end)?)))
-            .filter(|(_, (from, to))| (from.value - to.value).abs() >= 1e-9)
+            .filter_map(|channel| {
+                let (from, to) = channel.segment(start, end)?;
+                let span = to.time - from.time;
+                let (early, late) = ((start - from.time) / span, (end - from.time) / span);
+                ((from.value - to.value).abs() >= 1e-9 && !from.easing.holds(early, late))
+                    .then_some((channel.prop, &from.easing, early, late))
+            })
             .collect();
-        let exact = match moving.first() {
-            None => Some("linear".to_owned()),
-            Some((_, (first, _))) => {
-                // CSS eases every interpolated value by one curve, so the frame is exact when each
-                // property moves along a single segment and those segments share their curve.
-                let distinct = moving.iter().enumerate().all(|(index, (prop, _))| {
-                    moving[..index].iter().all(|(other, _)| other != prop)
-                });
-                let linear = moving.iter().all(|(_, (from, _))| from.easing.is_linear());
-                let shared = moving.iter().all(|(_, (from, to))| {
-                    (from.time - start).abs() < 1e-6
-                        && (to.time - end).abs() < 1e-6
-                        && from.easing == first.easing
-                });
-                if distinct && (linear || shared) {
-                    first.easing.css()
-                } else {
-                    None
-                }
-            }
+        // CSS eases every interpolated value by one curve, so the frame is exact when each
+        // property moves along a single segment and the parts of those segments it spans follow
+        // one curve.
+        let distinct = moving
+            .iter()
+            .enumerate()
+            .all(|(index, (prop, ..))| moving[..index].iter().all(|(other, ..)| other != prop));
+        let sections: Option<Vec<Easing>> = distinct
+            .then(|| {
+                moving
+                    .iter()
+                    .map(|(_, easing, early, late)| easing.section(*early, *late))
+                    .collect()
+            })
+            .flatten();
+        let exact = match sections.as_deref() {
+            Some([]) => Some("linear".to_owned()),
+            Some([first, rest @ ..]) if rest.iter().all(|section| section == first) => first.css(),
+            _ => None,
         };
         if let Some(timing) = exact {
             frames.push(Frame {
@@ -591,22 +558,23 @@ fn group_frames(
     Some(frames)
 }
 
-/// Keyframes `name` of `group` through `frames`, leaving out those the frames around them
+/// Keyframes `name` of `prop` through `frames`, leaving out those the frames around them
 /// reproduce within `precision`.
 fn keyframes_css(
     name: &str,
     frames: &[Frame],
-    (duration, group, track): (f64, Group, &Track),
+    (duration, prop, track): (f64, Prop, &Track),
     precision: &Precision,
     css: &mut String,
 ) {
-    let kept: Vec<&Frame> = kept(
+    let written: Vec<(f64, String, &str)> = kept(
         frames.len(),
         |index| frames[index].timing == "linear",
         |first, index, last| {
             let (first, frame, last) = (&frames[first], &frames[index], &frames[last]);
             let progress = (frame.time - first.time) / (last.time - first.time);
-            group.reproduces(
+            reproduces(
+                prop,
                 (&first.pose, &last.pose, progress),
                 &frame.pose,
                 track,
@@ -615,20 +583,12 @@ fn keyframes_css(
         },
     )
     .into_iter()
-    .map(|index| &frames[index])
+    .map(|index| {
+        let frame = &frames[index];
+        let declaration = declaration(prop, &frame.pose, track, name, precision);
+        (frame.time, declaration, frame.timing.as_str())
+    })
     .collect();
-    let functions = if group == Group::Transform {
-        Functions::of(&kept, track, precision)
-    } else {
-        Functions::NONE
-    };
-    let written: Vec<(f64, String, &str)> = kept
-        .iter()
-        .map(|frame| {
-            let declaration = group.declaration(&frame.pose, &functions, track, name, precision);
-            (frame.time, declaration, frame.timing.as_str())
-        })
-        .collect();
     write_keyframes(name, &written, duration, css);
 }
 
@@ -677,6 +637,76 @@ fn content(timeline: &Timeline, options: &RenderCtx) -> Element {
     content
 }
 
+/// Keyframes written for one track.
+struct Keyframed {
+    /// Animation names, in the order the class rule lists them.
+    names: Vec<String>,
+    /// Each animated transform part with the custom property carrying it.
+    parts: Vec<(Prop, String)>,
+    /// Custom property carrying the stroke factor, when it is animated.
+    stroke: Option<String>,
+}
+
+/// Writes to `css` the keyframes animating `track` over `duration` seconds, sampled `sample_rate`
+/// times a second where a curve needs it, naming each from `stem`, with `still` the pose the
+/// element holds when nothing plays.
+fn keyframed(
+    track: &Track,
+    still: &Pose,
+    stem: &str,
+    (duration, sample_rate): (f64, f64),
+    precision: &Precision,
+    css: &mut String,
+) -> Keyframed {
+    let animations: Vec<(Prop, Vec<Frame>)> = ANIMATED
+        .into_iter()
+        .filter(|_| duration > 0.0)
+        .filter_map(|prop| Some((prop, frames_of(track, prop, duration, sample_rate)?)))
+        .collect();
+    let shared = precision.shared(
+        animations
+            .iter()
+            .filter(|(prop, _)| transforms(*prop))
+            .count(),
+    );
+    let mut written_keyframes = Keyframed {
+        names: Vec::new(),
+        parts: Vec::new(),
+        stroke: None,
+    };
+    for (prop, frames) in &animations {
+        let name = format!("{stem}{}", suffix(*prop));
+        if transforms(*prop) {
+            let _ = write!(
+                css,
+                "@property --{name}{{syntax:'{}';inherits:false;initial-value:{}}}",
+                syntax(*prop),
+                css_value(*prop, written(*prop, still, track), precision)
+            );
+            written_keyframes.parts.push((*prop, name.clone()));
+        } else if *prop == Prop::Stroke {
+            let _ = write!(
+                css,
+                "@property --{name}{{syntax:'<number>';inherits:true;initial-value:1}}"
+            );
+            written_keyframes.stroke = Some(format!("--{name}"));
+        }
+        let precision = if transforms(*prop) {
+            &shared
+        } else {
+            precision
+        };
+        keyframes_css(&name, frames, (duration, *prop, track), precision, css);
+        written_keyframes.names.push(name);
+    }
+    if duration > 0.0 && track.reshapes() {
+        let name = format!("{stem}p");
+        outline_keyframes(&name, track, duration, precision, css);
+        written_keyframes.names.push(name);
+    }
+    written_keyframes
+}
+
 /// Animated SVG: static attributes hold the poster frame, CSS keyframes drive the motion.
 #[must_use]
 pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
@@ -697,6 +727,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     );
     let mut counter = 0_usize;
     let mut factors = BTreeMap::new();
+    let mut moving = String::new();
     let mut content = content(timeline, options);
     let reach = timeline.view_box.width.hypot(timeline.view_box.height);
     content.walk_mut(&mut |element| {
@@ -713,38 +744,19 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         pose_attributes(element, &still, track);
         outline_attribute(element, track, poster);
         let precision = Precision::new(options.tolerance, reach, stretch(&track.to_parent));
-        let mut stroke = None;
-        let mut names = Vec::new();
-        let groups = if duration > 0.0 {
-            Group::ALL.as_slice()
-        } else {
-            &[]
-        };
-        for &group in groups {
-            if let Some(frames) = group_frames(track, group, duration, options.sample_rate) {
-                let name = format!("{prefix}k{counter}{}", group.suffix());
-                if group == Group::Scalar(Scalar::Stroke) {
-                    let _ = write!(
-                        css,
-                        "@property --{name}{{syntax:'<number>';inherits:true;initial-value:1}}"
-                    );
-                    stroke = Some(format!("--{name}"));
-                }
-                keyframes_css(
-                    &name,
-                    &frames,
-                    (duration, group, track),
-                    &precision,
-                    &mut css,
-                );
-                names.push(name);
-            }
-        }
-        if duration > 0.0 && track.reshapes() {
-            let name = format!("{prefix}k{counter}p");
-            outline_keyframes(&name, track, duration, &precision, &mut css);
-            names.push(name);
-        }
+        let stem = format!("{prefix}k{counter}");
+        let Keyframed {
+            names,
+            parts,
+            stroke,
+        } = keyframed(
+            track,
+            &still,
+            &stem,
+            (duration, options.sample_rate),
+            &precision,
+            &mut css,
+        );
         if scales_strokes(track) {
             factors.insert(
                 id.as_str(),
@@ -757,6 +769,10 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         if !names.is_empty() {
             let class = format!("{prefix}a{counter}");
             let _ = write!(css, ".{class}{{animation-name:{}}}", names.join(","));
+            if !parts.is_empty() {
+                let transform = transform_css(track, &still, &parts, &precision);
+                let _ = write!(moving, ".{class}{{transform:{transform}}}");
+            }
             let classes = match element.get("class") {
                 Some(existing) => format!("{existing} {prefix}a {class}"),
                 None => format!("{prefix}a {class}"),
@@ -765,6 +781,12 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
             counter += 1;
         }
     });
+    if !moving.is_empty() {
+        let _ = write!(
+            css,
+            "@media (prefers-reduced-motion:no-preference){{{moving}}}"
+        );
+    }
     scale_strokes(&mut content, &factors, (1.0, 1.0), &mut Vec::new());
     let mut root = root_element(timeline, options);
     if counter > 0 {

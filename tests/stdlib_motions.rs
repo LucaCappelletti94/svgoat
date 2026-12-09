@@ -805,7 +805,7 @@ fn tween_flips_a_part_across_its_fold_line() {
     near(flap.scale_x, 1.0);
     let svg = scene.render(&svgoat::RenderCtx::default()).into_string();
     assert!(
-        svg.contains("rotate(45deg) scale(1,-1) rotate(-45deg)"),
+        svg.contains("rotate(45deg) scale(1,var(--svgoat-packet--k1h)) rotate(-45deg)"),
         "the animated flip folds along the same axis: {svg}"
     );
     let negative_axis = variant(
@@ -828,7 +828,11 @@ fn tween_flips_a_part_across_its_fold_line() {
     let svg = negative_axis
         .render(&svgoat::RenderCtx::default())
         .into_string();
-    assert!(svg.contains("rotate(-45deg) scale(1,-1) rotate(45deg)"));
+    let (_, scaled) = svg
+        .split_once("rotate(-45deg) scale(1,var(--")
+        .expect("the animated flip folds along the negative axis");
+    assert!(scaled[..scaled.find(')').unwrap()].ends_with('h'));
+    assert!(scaled[scaled.find(')').unwrap()..].starts_with(")) rotate(45deg)"));
     assert!(!svg.contains("rotate(--"));
     assert!(matches!(
         SvgAsset::parse(&PACKET.replace(r#"cx="20" cy="40""#, r#"cx="0" cy="20""#)),
