@@ -2,7 +2,10 @@
 //! rises by what of them lies under its surface, and swings as they push through it.
 
 use crate::geom::{Affine, Point, clip_convex};
-use crate::liquid::{Liquid, Motion, Pull, Push, Shape, Surface, Swing, Vessel};
+use crate::liquid::{
+    Bed, Instant, Liquid, Motion, Packing, Pull, Push, Sediment, Shape, Sloshing, Surface, Swing,
+    Vessel,
+};
 use crate::mechanics::rig::carried;
 
 use super::{Body, World, length, scaled, sub, turned};
@@ -24,9 +27,13 @@ pub(crate) struct Holder {
 #[derive(Debug, Clone)]
 struct Readied {
     pull: Pull,
+    /// Map from the vessel's units to the scene.
+    frame: Affine,
     /// Absent while the frame of the vessel flattens the plane.
     shape: Option<Shape>,
     surface: Option<Surface>,
+    /// Where the solid the liquid carries lies under `surface`, absent when it carries none.
+    bed: Option<Bed>,
     /// Corners of a polygon whose overlap with the vessel is the liquid, as offsets from the
     /// centre of mass of the body carrying it turned back by that body's turn.
     region: Vec<Point>,
@@ -40,8 +47,16 @@ pub(crate) struct Pool {
     liquid: Liquid,
     vessel: Vessel,
     holder: Holder,
-    /// Area the liquid takes in the vessel's units at each frame boundary.
-    amounts: Vec<f64>,
+    /// Area the liquid takes in the vessel's units at each frame boundary, and the pull in the
+    /// scene the turning of what carries the vessel out of the drawing adds there.
+    boundaries: Vec<(f64, Point)>,
+    /// Area the vessel holds when full.
+    full: f64,
+    /// Where the solid the liquid carries lies at the first frame boundary, absent when it
+    /// carries none or, until that boundary is readied, when it starts afloat in all of it.
+    sediment: Option<Sediment>,
+    /// The solid the liquid carries, from the first frame boundary readied on.
+    packing: Option<Packing>,
     motion: Motion,
     readied: Option<Readied>,
     /// Where the pivot lay at the two frame boundaries before the one last readied, the older
@@ -83,21 +98,27 @@ fn moments(polygon: &[Point]) -> Option<(f64, Point, f64)> {
 }
 
 impl Pool {
-    /// `liquid` taking `amounts` of `vessel` at each frame boundary where `holder` says, moving
-    /// as `start` says at the first, else at rest.
+    /// `liquid` taking the area of `vessel` the first of `boundaries` gives at each frame
+    /// boundary where `holder` says, pulled by the second besides gravity and the motion of the
+    /// vessel, `full` when full, moving as `swing` says and its solid lying as `sediment` says at
+    /// the first, else at rest and with its solid afloat in all of it.
     pub(crate) fn new(
         liquid: Liquid,
         vessel: Vessel,
         holder: Holder,
-        amounts: Vec<f64>,
-        start: Option<&Swing>,
+        boundaries: Vec<(f64, Point)>,
+        full: f64,
+        (swing, sediment): (Option<&Swing>, Option<&Sediment>),
     ) -> Self {
         Self {
-            motion: Motion::new(&liquid, start),
+            motion: Motion::new(&liquid, swing),
             liquid,
             vessel,
             holder,
-            amounts,
+            boundaries,
+            full,
+            sediment: sediment.cloned(),
+            packing: None,
             readied: None,
             trail: None,
             impulses: Vec::new(),
@@ -138,9 +159,17 @@ impl Pool {
             self.trail = Some([old, now]);
             (bent(older, old, now), carrier.spin)
         };
-        let pull = Pull::new(self.liquid.gravity, acceleration, turn);
+        let whirled = self.boundaries[frame.min(self.boundaries.len() - 1)].1;
+        let pull = Pull::new(self.liquid.gravity, sub(acceleration, whirled), turn);
         let frame_map = map(carrier.placing);
-        let amount = self.amounts[frame.min(self.amounts.len() - 1)];
+        let amount = self.boundaries[frame.min(self.boundaries.len() - 1)].0;
+        self.pack(amount, &frame_map, &pull);
+        let (over, liquid) = self
+            .packing
+            .as_ref()
+            .map_or((&self.vessel, amount), |packing| {
+                packing.over(&self.vessel, amount)
+            });
         let displaced: Vec<Vec<Point>> = frame_map.inverse().map_or_else(Vec::new, |inverse| {
             bodies
                 .iter()
@@ -149,19 +178,18 @@ impl Pool {
                 .map(|hull| {
                     let local: Vec<Point> =
                         hull.into_iter().map(|point| inverse.apply(point)).collect();
-                    self.vessel.within(&local)
+                    over.within(&local)
                 })
                 .filter(|piece| piece.len() >= 3)
                 .collect()
         });
-        let shape = Shape::new(
-            &self.vessel,
-            &frame_map,
-            self.motion.angle(),
-            amount,
-            &displaced,
-        );
+        let shape = Shape::new(over, &frame_map, self.motion.angle(), liquid, &displaced);
         let surface = shape.as_ref().map(|shape| self.motion.surface(shape));
+        let bed = self
+            .packing
+            .as_ref()
+            .zip(surface.as_ref())
+            .map(|(packing, surface)| packing.bed(&self.vessel, surface, &displaced));
         let placing = carrier.placing;
         let local = |point: Point| turned(sub(point, placing.position), -placing.angle);
         let region = surface
@@ -181,18 +209,60 @@ impl Pool {
         );
         self.readied = Some(Readied {
             pull,
+            frame: frame_map,
             shape,
             surface,
+            bed,
             region,
             lift,
         });
     }
 
-    /// The surface at the frame boundary last readied, in the vessel's units.
-    pub(crate) fn surface(&self) -> Option<Surface> {
-        self.readied
-            .as_ref()
-            .and_then(|readied| readied.surface.clone())
+    /// Has the solid the liquid carries hold `amount`, starting it at the first boundary readied
+    /// as `frame` maps the vessel's units to the scene there and `pull` pulls on the liquid.
+    fn pack(&mut self, amount: f64, frame: &Affine, pull: &Pull) {
+        if self.packing.is_none()
+            && let Some(carried) = &self.liquid.carries
+        {
+            let packing = Packing::new(
+                carried,
+                &self.vessel,
+                self.full,
+                self.sediment.as_ref(),
+                amount,
+                (frame, pull),
+            );
+            self.sediment = Some(self.sediment.take().unwrap_or_else(|| packing.sediment()));
+            self.packing = Some(packing);
+        }
+        if let Some(packing) = &mut self.packing {
+            packing.hold(&self.vessel, amount);
+        }
+    }
+
+    /// The surface at the frame boundary last readied, in the vessel's units, with where the
+    /// solid the liquid carries lies under it.
+    pub(crate) fn instant(&self) -> Option<Instant> {
+        let readied = self.readied.as_ref()?;
+        Some((readied.surface.clone()?, readied.bed.clone()))
+    }
+
+    /// How the liquid moves at the frame boundary last readied, absent when it lies still, and
+    /// where the solid it carries lies, absent when it carries none.
+    pub(crate) fn state(&self) -> (Option<Swing>, Option<Sediment>) {
+        (
+            self.readied
+                .as_ref()
+                .and_then(|readied| self.motion.swing(&readied.pull, readied.shape.as_ref())),
+            self.packing.as_ref().map(Packing::sediment),
+        )
+    }
+
+    /// The liquid at each of `instants` of what [`Self::instant`] gave, moving after the last as
+    /// at the frame boundary last readied.
+    pub(crate) fn sloshing(&self, instants: Vec<Option<Instant>>) -> Sloshing {
+        let (end, sediment) = self.state();
+        Sloshing::new(instants, end, self.sediment.clone().zip(sediment))
     }
 
     /// Lifts and holds back each body lying in the liquid over a substep of `step` seconds, by
@@ -272,13 +342,9 @@ impl Pool {
             &pushes,
             length,
         );
-    }
-
-    /// How the liquid moves at the frame boundary last readied, absent when it lies still.
-    pub(crate) fn swing(&self) -> Option<Swing> {
-        self.readied
-            .as_ref()
-            .and_then(|readied| self.motion.swing(&readied.pull, readied.shape.as_ref()))
+        if let (Some(packing), Some(shape)) = (&mut self.packing, readied.shape.as_ref()) {
+            packing.sink(&self.vessel, (&readied.frame, &readied.pull), shape, length);
+        }
     }
 }
 

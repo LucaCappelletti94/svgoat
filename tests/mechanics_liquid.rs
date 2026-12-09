@@ -1,10 +1,10 @@
 //! Bodies sink, float and stir in the liquid of a container that states mechanics.
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, PI};
 use core::time::Duration;
 use std::collections::BTreeMap;
 
-use svgoat::liquid::{Liquid, Swing};
+use svgoat::liquid::{Carried, Liquid, Sediment, Swing};
 use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Track;
@@ -323,4 +323,102 @@ fn a_swinging_liquid_pushes_the_disc_floating_on_it() {
         (pushed - calm).abs() > 3.0,
         "the disc ends at {calm} on a still liquid and {pushed} on a swinging one"
     );
+}
+
+/// A liquid carrying a fifth of its amount, sinking at `sedimentation`.
+fn suspension(sedimentation: f64) -> Liquid {
+    Liquid {
+        carries: Some(Carried {
+            share: 0.2,
+            sedimentation,
+            paint: "role:ink".to_owned(),
+        }),
+        ..Liquid::default()
+    }
+}
+
+/// A pellet of the solid [`suspension`] carries in a beaker 0.6 full, packed at its floor under
+/// clear liquid.
+fn settled() -> Sediment {
+    Sediment {
+        pellet: 0.12,
+        afloat: 0.0,
+        towards: FRAC_PI_2,
+    }
+}
+
+/// Where the solid the liquid of instance `id` carries lies when `scene` ends.
+fn sediment(scene: &StandardScene, id: &str) -> Sediment {
+    scene.exit_state().instances[id]
+        .sediment
+        .clone()
+        .expect("The liquid carries a solid.")
+}
+
+#[test]
+fn a_modelled_beaker_packs_what_its_liquid_carries_beside_the_disc_sunk_in_it() {
+    let scene = dropped(beaker(0.6, suspension(0.05)), Some(20.0), 197.0, 2.0).output;
+    let sediment = sediment(&scene, "beaker");
+    assert!((sediment.pellet - 0.12).abs() < 0.002, "{sediment:?}");
+    assert!(sediment.afloat < 1e-6, "{sediment:?}");
+    assert!((sediment.towards - FRAC_PI_2).abs() < 0.01, "{sediment:?}");
+    assert!(
+        scene
+            .timeline()
+            .tracks
+            .contains_key("beaker--pellet-liquid")
+    );
+}
+
+#[test]
+fn a_modelled_beaker_that_starts_settled_keeps_its_pellet() {
+    let settled_beaker = InstanceSpec {
+        sediment: Some(settled()),
+        ..beaker(0.6, suspension(1e-5))
+    };
+    let scene = scene(settled_beaker, None, 1.0)
+        .expect("The scene builds.")
+        .output;
+    let sediment = sediment(&scene, "beaker");
+    assert!((sediment.pellet - 0.12).abs() < 1e-9, "{sediment:?}");
+    assert!(sediment.afloat < 1e-9, "{sediment:?}");
+}
+
+#[test]
+fn a_settled_vial_dropped_into_a_beaker_keeps_its_pellet() {
+    let theme = theme();
+    let registry = Registry::standard();
+    let vial = InstanceSpec::new("vial", "beaker", [200.0, 120.0])
+        .slot("liquid", "liquid")
+        .part(
+            "liquid",
+            PartState {
+                scale_y: 0.6,
+                ..PartState::default()
+            },
+        )
+        .liquid(suspension(1e-5))
+        .mechanics(Mechanics::default());
+    let scene = SceneBuilder::new(
+        "nest",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(beaker(0.0, Liquid::default()))
+    .instance_spec(InstanceSpec {
+        sediment: Some(settled()),
+        ..vial
+    })
+    .step("release", &["vial"], 0.0, 0.0, Params::new())
+    .build()
+    .expect("The scene builds.")
+    .output;
+    assert_eq!(
+        scene.exit_state().instances["vial"].inside.as_deref(),
+        Some("beaker")
+    );
+    let sediment = sediment(&scene, "vial");
+    assert!(sediment.close(&settled()), "{sediment:?}");
 }
