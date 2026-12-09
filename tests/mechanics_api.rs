@@ -284,8 +284,23 @@ fn a_denser_load_turns_less_and_a_lighter_one_more_under_the_same_gust() {
 
 #[test]
 fn a_softer_branch_bends_further_under_the_same_gust() {
-    let (stiff, _) = swung(hinged());
-    let (soft, _) = swung(hinged().part_modulus("branch", 2.0e9));
+    // How far the tip of the outline of the branch moves from where it is drawn in the branch's
+    // own frame, which the branch's bending alone moves it in.
+    let furthest = |mechanics: Mechanics| {
+        let built = blown(mechanics.part_yield_strain("branch", 1.0));
+        let track = &built.output.timeline().tracks["plant--bend-1"];
+        let drawn = track.outline_at(0.0).expect("The branch bends.");
+        let end = (0..drawn.len())
+            .max_by(|first, second| drawn[*first].x.total_cmp(&drawn[*second].x))
+            .expect("The outline has corners.");
+        instants(0.5, 3.0)
+            .map(|instant| {
+                track.outline_at(instant).expect("The branch bends.")[end].distance(drawn[end])
+            })
+            .fold(0.0, f64::max)
+    };
+    let stiff = furthest(hinged());
+    let soft = furthest(hinged().part_modulus("branch", 2.0e9));
     assert!(soft > 5.0 * stiff, "stiff {stiff} soft {soft}");
 }
 
@@ -301,11 +316,155 @@ fn a_branch_yielding_sooner_takes_a_new_set_and_the_stem_keeps_its_own() {
             .fold(0.0, f64::max)
     };
     assert!(
-        moved("branch") > 10.0,
+        moved("branch") > 3.0,
         "the branch sets by {}",
         moved("branch")
     );
     assert!(moved("stem") < 0.01, "the stem sets by {}", moved("stem"));
+}
+
+/// Degrees the gust of [`sets`] moves the set of each stem joint taking a new one, on the plant
+/// with a stem yielding at a strain of 0.007 and hardening by `hardening`, against the plant
+/// that stays elastic.
+fn stem_sets_moved(hardening: f64) -> BTreeMap<String, f64> {
+    let elastic = sets(hinged());
+    let yielding = sets(
+        hinged()
+            .part_yield_strain("stem", 0.007)
+            .part_hardening("stem", hardening),
+    );
+    elastic
+        .iter()
+        .filter(|(name, _)| joint_of(name, "stem"))
+        .map(|(name, set)| (name.clone(), (yielding[name] - set).abs()))
+        .filter(|(_, moved)| *moved > 0.5)
+        .collect()
+}
+
+#[test]
+fn a_hardening_stem_spreads_its_new_set_along_itself_where_a_perfectly_plastic_one_folds_at_its_foot()
+ {
+    let folded = stem_sets_moved(0.0);
+    assert!(
+        folded.keys().all(|name| name == "stem" || name == "stem:1")
+            && folded.values().sum::<f64>() > 90.0,
+        "the perfectly plastic stem sets by {folded:?}"
+    );
+    let spread = stem_sets_moved(0.1);
+    let total: f64 = spread.values().sum();
+    let largest = spread.values().copied().fold(0.0, f64::max);
+    assert!(
+        spread.len() >= 5 && total < 60.0 && largest < 0.3 * total,
+        "the hardening stem sets by {spread:?}"
+    );
+}
+
+/// The outline of the stem in the scene at the start, on the plant started in `bodies`.
+fn stem_outline(bodies: Bodies) -> Vec<Point> {
+    let built = planted_as(
+        InstanceSpec::new("plant", "plant", [120.0, 220.0])
+            .mechanics(hinged())
+            .bodies(bodies),
+        1,
+        &[],
+    )
+    .expect("The scene builds.");
+    let timeline = built.output.timeline();
+    let map = posed(timeline, &["plant", "plant--part-stem"], 0.0);
+    timeline.tracks["plant--bend-0"]
+        .outline_at(0.0)
+        .expect("The stem bends.")
+        .into_iter()
+        .map(|corner| map.apply(corner))
+        .collect()
+}
+
+#[test]
+fn a_stem_started_with_a_set_at_its_foot_keeps_its_foot_where_it_is_drawn() {
+    let drawn = stem_outline(Bodies::default());
+    let bent = stem_outline(Bodies {
+        joints: BTreeMap::from([(
+            "stem".to_owned(),
+            JointState {
+                angle: 20.0,
+                set: 20.0,
+                ..JointState::default()
+            },
+        )]),
+        ..Bodies::default()
+    });
+    let moved = |index: usize| bent[index].distance(drawn[index]);
+    let foot: Vec<usize> = (0..drawn.len())
+        .filter(|&index| drawn[index].y > 219.9)
+        .collect();
+    assert!(foot.len() >= 2, "the foot draws {foot:?}");
+    for &index in &foot {
+        assert!(
+            moved(index) < 0.01,
+            "the foot moves by {} at {:?}",
+            moved(index),
+            drawn[index]
+        );
+    }
+    let top = (0..drawn.len())
+        .min_by(|first, second| drawn[*first].y.total_cmp(&drawn[*second].y))
+        .expect("The stem has corners.");
+    assert!(moved(top) > 20.0, "the top moves by {}", moved(top));
+}
+
+#[test]
+fn a_stem_started_with_a_set_turns_its_outline_evenly_over_whole_segments() {
+    let outline = |bodies: Bodies| {
+        let built = planted_as(
+            InstanceSpec::new("plant", "plant", [120.0, 220.0])
+                .mechanics(hinged())
+                .bodies(bodies),
+            1,
+            &[],
+        )
+        .expect("The scene builds.");
+        built.output.timeline().tracks["plant--bend-0"]
+            .outline_at(0.0)
+            .expect("The stem bends.")
+    };
+    let drawn = outline(Bodies::default());
+    let bent = outline(Bodies {
+        joints: BTreeMap::from([(
+            "stem:3".to_owned(),
+            JointState {
+                angle: 30.0,
+                set: 30.0,
+                ..JointState::default()
+            },
+        )]),
+        ..Bodies::default()
+    });
+    let side: Vec<Point> = (0..drawn.len())
+        .filter(|&index| drawn[index].x > 122.0)
+        .map(|index| bent[index])
+        .collect();
+    let headings: Vec<f64> = side
+        .windows(2)
+        .map(|pair| {
+            (pair[1].y - pair[0].y)
+                .atan2(pair[1].x - pair[0].x)
+                .to_degrees()
+        })
+        .collect();
+    let turns: Vec<f64> = headings
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0] + 540.0).rem_euclid(360.0) - 180.0)
+        .collect();
+    let total: f64 = turns.iter().sum();
+    let sharpest = turns.iter().map(|turn| turn.abs()).fold(0.0, f64::max);
+    assert!(
+        (total.abs() - 30.0).abs() < 2.0,
+        "the side turns {total} in all {turns:?}"
+    );
+    assert!(
+        sharpest < 10.0,
+        "the side turns {sharpest} at once {turns:?}"
+    );
 }
 
 #[test]
@@ -379,6 +538,7 @@ fn part_settings_out_of_range_fail_the_build() {
         (hinged().part_density("load", -1.0), "density"),
         (hinged().part_modulus("branch", 0.0), "modulus"),
         (hinged().part_yield_strain("stem", f64::NAN), "yield_strain"),
+        (hinged().part_hardening("stem", 1.5), "hardening"),
         (
             Mechanics::default().hinge("load", Hinge::new(1.5).yielding(-5.0)),
             "hinge.yield_angle",

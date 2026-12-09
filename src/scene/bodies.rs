@@ -319,6 +319,7 @@ impl Compositor<'_> {
             mechanics.density = own.density.unwrap_or(mechanics.density);
             mechanics.modulus = own.modulus.unwrap_or(mechanics.modulus);
             mechanics.yield_strain = own.yield_strain.unwrap_or(mechanics.yield_strain);
+            mechanics.hardening = own.hardening.unwrap_or(mechanics.hardening);
         }
         mechanics.hold = None;
         self.instances[piece].spec.mechanics = Some(mechanics);
@@ -846,12 +847,21 @@ impl Compositor<'_> {
                     .iter()
                     .map(|(run, closed)| (densified(run, *closed, longest), *closed))
                     .collect();
+                let holder = region.base.map(|joint| world.joints[joint].parent);
+                let drawn = spine.bent(|_| rig.drawing, holder.map(|_| rig.drawing));
                 let corners: Vec<_> = runs
                     .iter()
                     .flat_map(|(run, _)| run.iter())
                     .map(|corner| {
                         let point = shape.transform.apply(*corner);
-                        (*corner, point, spine.weights(spine.arc(point)))
+                        let arc = spine.arc(point);
+                        let (centre, heading) = drawn.frame(arc);
+                        let placed = rig.drawing.apply(point);
+                        let offset = turned(
+                            Point::new(placed.x - centre.x, placed.y - centre.y),
+                            -heading,
+                        );
+                        (*corner, arc, offset)
                     })
                     .collect();
                 let cut = shape.part.as_deref().and_then(cut_at);
@@ -862,27 +872,21 @@ impl Compositor<'_> {
                             corners: corners.iter().map(|(drawn, ..)| *drawn).collect(),
                         };
                     }
-                    let maps: Vec<Affine> = region
-                        .bodies
-                        .iter()
-                        .map(|&body| map(body, placings))
-                        .collect();
-                    let local = maps[0].inverse().unwrap_or_default();
+                    let bent = spine.bent(
+                        |segment| map(region.bodies[segment], placings),
+                        holder.map(|body| map(body, placings)),
+                    );
+                    let local = map(region.bodies[0], placings)
+                        .inverse()
+                        .unwrap_or_default();
                     Outline {
                         time: *time,
                         corners: corners
                             .iter()
-                            .map(|(_, point, weights)| {
-                                let scene = weights.iter().fold(
-                                    Point::default(),
-                                    |sum, &(segment, weight)| {
-                                        let moved = maps[segment].apply(*point);
-                                        Point::new(
-                                            sum.x + weight * moved.x,
-                                            sum.y + weight * moved.y,
-                                        )
-                                    },
-                                );
+                            .map(|(_, arc, offset)| {
+                                let (centre, heading) = bent.frame(*arc);
+                                let across = turned(*offset, heading);
+                                let scene = Point::new(centre.x + across.x, centre.y + across.y);
                                 unshaped.apply(local.apply(scene))
                             })
                             .collect(),

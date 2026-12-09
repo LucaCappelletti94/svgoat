@@ -200,8 +200,12 @@ pub(crate) struct Joint {
     pub(crate) damping: f64,
     /// Radians the child rests at from the parent, unloaded.
     pub(crate) set: f64,
+    /// Radians it rests at as drawn, from which its set hardens it.
+    pub(crate) rest: f64,
     /// Radians from its set past which it takes a new one.
     pub(crate) yield_angle: f64,
+    /// Turn against a new set as a fraction of the turn the set itself moves, from its hardening.
+    pub(crate) hardening: f64,
     pub(crate) active: bool,
 }
 
@@ -431,9 +435,11 @@ impl World {
             if !joint.active || !joint.yield_angle.is_finite() {
                 continue;
             }
-            let elastic = joint.angle(&self.bodies) - joint.set;
-            if elastic.abs() > joint.yield_angle {
-                joint.set += elastic - elastic.signum() * joint.yield_angle;
+            let excess =
+                joint.angle(&self.bodies) - joint.set - joint.hardening * (joint.set - joint.rest);
+            if excess.abs() > joint.yield_angle {
+                joint.set +=
+                    (excess - excess.signum() * joint.yield_angle) / (1.0 + joint.hardening);
             }
         }
     }

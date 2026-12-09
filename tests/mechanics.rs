@@ -349,13 +349,22 @@ fn a_fall_four_times_higher_takes_twice_the_time_and_the_held_tray_gives_more() 
 
 #[test]
 fn mechanics_out_of_range_fail_the_build() {
-    assert!(matches!(
-        planted(4.0, Mechanics::default().modulus(-1.0), 1, &[]),
-        Err(BuildError::Mechanics {
-            error: MechanicsError::OutOfRange("modulus"),
-            ..
-        })
-    ));
+    for (mechanics, setting) in [
+        (Mechanics::default().modulus(-1.0), "modulus"),
+        (Mechanics::default().hardening(1.0), "hardening"),
+        (Mechanics::default().hardening(-0.1), "hardening"),
+    ] {
+        assert!(
+            matches!(
+                planted(4.0, mechanics, 1, &[]),
+                Err(BuildError::Mechanics {
+                    error: MechanicsError::OutOfRange(failing),
+                    ..
+                }) if failing == setting
+            ),
+            "{setting}"
+        );
+    }
 }
 
 /// The outline of the branch of a plant in the scene at `time`.

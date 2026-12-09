@@ -4,7 +4,8 @@
 //! hinged part swings on its pivot, and every other part is welded to the body it is drawn in. A
 //! body weighs its drawn area times its density, a spine is as stiff as its drawn width cubed
 //! times the modulus, and each joint is set so the drawing is the balance of its bodies under
-//! their weights. A joint bent past its yield limit takes a new set and keeps it.
+//! their weights. A joint bent past its yield limit takes a new set and keeps it, stiffening by
+//! the hardening of its material as the set grows.
 
 use std::collections::BTreeMap;
 
@@ -28,6 +29,9 @@ pub struct Mechanics {
     pub modulus: f64,
     /// Strain at the outer edge of a spine past which its joints take a new set.
     pub yield_strain: f64,
+    /// Stiffness of a spine bent past its yield strain as a fraction of its stiffness before, from
+    /// 0, where it bends on under the load it yielded at, up to but not including 1.
+    pub hardening: f64,
     /// Ratio of the friction to the push between two bodies in contact.
     pub friction: f64,
     /// Spring holding the instance to the pose the scene keys for it, rigid when absent.
@@ -46,6 +50,7 @@ impl Default for Mechanics {
             density: 1.0,
             modulus: 2.0e10,
             yield_strain: 0.04,
+            hardening: 0.1,
             friction: 0.6,
             hold: None,
             parts: BTreeMap::new(),
@@ -89,6 +94,14 @@ impl Mechanics {
         self
     }
 
+    /// Sets the stiffness of every spine bent past its yield strain as a fraction of its stiffness
+    /// before.
+    #[must_use]
+    pub fn hardening(mut self, hardening: f64) -> Self {
+        self.hardening = hardening;
+        self
+    }
+
     /// Sets the ratio of friction to push between bodies in contact.
     #[must_use]
     pub fn friction(mut self, friction: f64) -> Self {
@@ -124,6 +137,14 @@ impl Mechanics {
         self
     }
 
+    /// Sets the stiffness of the spine of `part` bent past its yield strain as a fraction of its
+    /// stiffness before.
+    #[must_use]
+    pub fn part_hardening(mut self, part: impl Into<String>, hardening: f64) -> Self {
+        self.parts.entry(part.into()).or_default().hardening = Some(hardening);
+        self
+    }
+
     /// Lets `part`, which draws no spine, swing on its pivot.
     #[must_use]
     pub fn hinge(mut self, part: impl Into<String>, hinge: Hinge) -> Self {
@@ -152,6 +173,13 @@ impl Mechanics {
             .unwrap_or(self.yield_strain)
     }
 
+    /// Hardening of the spine of `part`.
+    pub(crate) fn hardening_of(&self, part: Option<&str>) -> f64 {
+        self.part(part)
+            .and_then(|own| own.hardening)
+            .unwrap_or(self.hardening)
+    }
+
     /// Hinge of `part`, absent when it is welded or bends.
     pub(crate) fn hinge_of(&self, part: &str) -> Option<Hinge> {
         self.parts.get(part).and_then(|own| own.hinge)
@@ -175,6 +203,9 @@ pub struct PartMechanics {
     /// Strain past which the joints of its spine take a new set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yield_strain: Option<f64>,
+    /// Stiffness of its spine bent past its yield strain as a fraction of its stiffness before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardening: Option<f64>,
     /// Joint on its pivot, when it draws no spine and should swing rather than stay welded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hinge: Option<Hinge>,

@@ -15,9 +15,6 @@ const SEGMENT_LENGTH: f64 = 10.0;
 /// Segments a spine is cut into at most.
 const MOST_SEGMENTS: usize = 12;
 
-/// Fraction of a segment over which the drawing near a joint follows both segments it joins.
-const BLEND: f64 = 0.25;
-
 /// Grid cells across the narrower side of a shape when sampling what it paints.
 const CELLS_ACROSS: f64 = 12.0;
 
@@ -118,22 +115,127 @@ impl Spine {
             .count()
     }
 
-    /// Segments the drawing `arc` along the line follows, with how much, blending the two a joint
-    /// joins near it so the drawing stays smooth.
-    pub(crate) fn weights(&self, arc: f64) -> [(usize, f64); 2] {
+    /// The line as `place` maps each segment from asset units to the scene, bent smoothly, and
+    /// leaving its start along the heading `holder` maps it to when a body holds it there.
+    pub(crate) fn bent(&self, place: impl Fn(usize) -> Affine, holder: Option<Affine>) -> Bent {
         let step = self.step();
-        let segment = self.segment(arc);
-        let within = arc - real(segment) * step;
-        let reach = BLEND * step;
-        if segment > 0 && within < reach {
-            let own = 0.5 + 0.5 * within.max(0.0) / reach;
-            return [(segment, own), (segment - 1, 1.0 - own)];
+        let mut middles = Vec::with_capacity(self.segments);
+        let mut headings: Vec<f64> = Vec::with_capacity(self.segments);
+        let mut stretches = Vec::with_capacity(self.segments);
+        for segment in 0..self.segments {
+            let map = place(segment);
+            let start = map.apply(self.at(real(segment) * step));
+            let end = map.apply(self.at(real(segment + 1) * step));
+            middles.push(map.apply(self.at((real(segment) + 0.5) * step)));
+            let heading = (end.y - start.y).atan2(end.x - start.x);
+            headings.push(headings.last().map_or(heading, |&previous| {
+                previous + (heading - previous + std::f64::consts::PI).rem_euclid(TAU)
+                    - std::f64::consts::PI
+            }));
+            stretches.push(start.distance(end) / step.max(1e-12));
         }
-        if segment + 1 < self.segments && step - within < reach {
-            let own = 0.5 + 0.5 * (step - within) / reach;
-            return [(segment, own), (segment + 1, 1.0 - own)];
+        let foot = holder.map(|map| {
+            let (start, end) = (map.apply(self.at(0.0)), map.apply(self.at(step)));
+            let heading = (end.y - start.y).atan2(end.x - start.x);
+            (
+                place(0).apply(self.at(0.0)),
+                headings[0] + (heading - headings[0] + std::f64::consts::PI).rem_euclid(TAU)
+                    - std::f64::consts::PI,
+            )
+        });
+        Bent {
+            middles,
+            headings,
+            stretches,
+            step,
+            foot,
         }
-        [(segment, 1.0), (segment, 0.0)]
+    }
+}
+
+/// The centre line of a spine bent through the middles of its segments as they lie, its heading
+/// turning evenly from the middle of each segment to the middle of the next, from its held start
+/// to the middle of the first segment, and keeping the heading of an end segment past its middle
+/// where nothing holds that end.
+#[derive(Debug, Clone)]
+pub(crate) struct Bent {
+    middles: Vec<Point>,
+    /// Radians from the scene's x axis of each segment, from its start to its end.
+    headings: Vec<f64>,
+    /// Scene units each segment spans per asset unit of spine.
+    stretches: Vec<f64>,
+    /// Asset units of spine per segment.
+    step: f64,
+    /// Where the line starts and the heading the body holding it there gives it, when one does.
+    foot: Option<(Point, f64)>,
+}
+
+impl Bent {
+    /// Where the line lies `arc` asset units along it, and its heading there in radians.
+    pub(crate) fn frame(&self, arc: f64) -> (Point, f64) {
+        let place = arc / self.step - 0.5;
+        let last = self.middles.len() - 1;
+        let straight = |segment: usize| {
+            let heading = self.headings[segment];
+            let reach = (place - real(segment)) * self.step * self.stretches[segment];
+            let middle = self.middles[segment];
+            (
+                Point::new(
+                    middle.x + reach * heading.cos(),
+                    middle.y + reach * heading.sin(),
+                ),
+                heading,
+            )
+        };
+        if place <= 0.0 {
+            return match self.foot {
+                Some((foot, heading)) => Self::turning(
+                    (foot, heading),
+                    (self.middles[0], self.headings[0]),
+                    1.0 + 2.0 * place,
+                ),
+                None => straight(0),
+            };
+        }
+        if place >= real(last) {
+            return straight(last);
+        }
+        let index = (1..last)
+            .take_while(|&boundary| real(boundary) <= place)
+            .count();
+        Self::turning(
+            (self.middles[index], self.headings[index]),
+            (self.middles[index + 1], self.headings[index + 1]),
+            place - real(index),
+        )
+    }
+
+    /// Where a line from `from` to `to`, each a point and a heading, lies `within` of the way
+    /// along, turning evenly from one heading to the other, and its heading there.
+    fn turning(from: (Point, f64), to: (Point, f64), within: f64) -> (Point, f64) {
+        let ((from, start), (to, end)) = (from, to);
+        let turn = end - start;
+        let span = from.distance(to);
+        // The arc turning evenly from `start` by `turn` over `span`, `within` of the way along.
+        let swept = |within: f64| {
+            if turn.abs() < 1e-9 {
+                Point::new(span * within * start.cos(), span * within * start.sin())
+            } else {
+                let heading = start + turn * within;
+                Point::new(
+                    span / turn * (heading.sin() - start.sin()),
+                    span / turn * (start.cos() - heading.cos()),
+                )
+            }
+        };
+        let (along, whole) = (swept(within), swept(1.0));
+        (
+            Point::new(
+                from.x + along.x + within * (to.x - from.x - whole.x),
+                from.y + along.y + within * (to.y - from.y - whole.y),
+            ),
+            start + turn * within,
+        )
     }
 }
 
@@ -198,6 +300,7 @@ enum Spring {
         step: f64,
         modulus: f64,
         strain: f64,
+        hardening: f64,
     },
     /// As a hinge swinging what it carries `ring` times a second.
     Ring { ring: f64, yield_angle: f64 },
@@ -244,11 +347,13 @@ fn checked(value: f64, name: &'static str, valid: fn(f64) -> bool) -> Result<(),
 fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsError> {
     let positive = |value: f64| value > 0.0;
     let unsigned = |value: f64| value >= 0.0;
+    let fraction = |value: f64| (0.0..1.0).contains(&value);
     checked(mechanics.gravity, "gravity", |_| true)?;
     checked(mechanics.damping, "damping", unsigned)?;
     checked(mechanics.density, "density", positive)?;
     checked(mechanics.modulus, "modulus", positive)?;
     checked(mechanics.yield_strain, "yield_strain", positive)?;
+    checked(mechanics.hardening, "hardening", fraction)?;
     checked(mechanics.friction, "friction", unsigned)?;
     if let Some(hold) = mechanics.hold {
         checked(hold.ring, "hold.ring", positive)?;
@@ -266,6 +371,9 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
             if let Some(value) = value {
                 checked(value, label, positive)?;
             }
+        }
+        if let Some(hardening) = part.hardening {
+            checked(hardening, "hardening", fraction)?;
         }
         if let Some(hinge) = part.hinge {
             checked(hinge.ring, "hinge.ring", positive)?;
@@ -607,7 +715,9 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         compliance: 0.0,
         damping: 0.0,
         set: 0.0,
+        rest: 0.0,
         yield_angle: f64::INFINITY,
+        hardening: 0.0,
         active: true,
     };
     let mut springs: Vec<(usize, Point, Spring)> = Vec::new();
@@ -618,6 +728,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let length = rig.regions[&key].spine.as_ref().map_or(0.0, Spine::length);
         let modulus = mechanics.modulus_of(part);
         let strain = mechanics.yield_strain_of(part);
+        let hardening = mechanics.hardening_of(part);
         let bodies = rig.regions[&key].bodies.clone();
         if let Some(name) = part {
             let pivot = info.part(name).map_or(info.pivot, |part| part.pivot);
@@ -633,6 +744,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                     step: step * scale,
                     modulus,
                     strain,
+                    hardening,
                 },
                 (None, None) => Spring::Rigid,
             };
@@ -663,6 +775,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                         step: step * scale,
                         modulus,
                         strain,
+                        hardening,
                     },
                 ));
                 rig.joints.insert(
@@ -720,23 +833,28 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
     for (joint, at, spring) in springs {
         let child = world.joints[joint].child;
         let (torque, inertia) = load(&below[child - base], at, &world.bodies);
-        let (stiffness, yield_angle) = match spring {
+        let (stiffness, yield_angle, hardening) = match spring {
             Spring::Beam {
                 width,
                 step,
                 modulus,
                 strain,
+                hardening,
             } => (
                 modulus * width.powi(3) / 12.0 / step.max(1e-9),
                 2.0 * strain * step / width.max(1e-9),
+                hardening / (1.0 - hardening),
             ),
-            Spring::Ring { ring, yield_angle } => (inertia * (TAU * ring).powi(2), yield_angle),
+            Spring::Ring { ring, yield_angle } => {
+                (inertia * (TAU * ring).powi(2), yield_angle, 0.0)
+            }
             Spring::Rigid => continue,
         };
         let entry = &mut world.joints[joint];
         entry.compliance = 1.0 / stiffness;
         entry.damping = 2.0 * damping * (stiffness * inertia).sqrt();
         entry.yield_angle = yield_angle;
+        entry.hardening = hardening;
         let elastic = torque / stiffness;
         entry.set = if elastic.abs() > yield_angle {
             rig.overloaded.push(names[&joint].clone());
@@ -744,6 +862,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         } else {
             -elastic
         };
+        entry.rest = entry.set;
     }
 
     let pivot = placement.apply(info.pivot);
@@ -787,15 +906,79 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_spine_blends_the_two_segments_a_joint_joins_and_only_near_it() {
+    fn a_spine_bent_at_one_joint_turns_evenly_between_the_middles_of_the_segments_it_joins() {
         let spine = Spine::new(vec![Point::new(0.0, 0.0), Point::new(40.0, 0.0)], 1.0);
         assert_eq!(spine.segments, 4);
-        assert_eq!(spine.weights(5.0), [(0, 1.0), (0, 0.0)]);
-        let [(own, share), (other, rest)] = spine.weights(10.0);
-        assert_eq!((own, other), (1, 0));
-        assert!((share - 0.5).abs() < 1e-9 && (rest - 0.5).abs() < 1e-9);
         assert_eq!(spine.segment(39.0), 3);
         assert!((spine.arc(Point::new(25.0, 3.0)) - 25.0).abs() < 1e-9);
+        let turned = Affine::translate(20.0, 0.0)
+            .then(&Affine::rotate(30.0))
+            .then(&Affine::translate(-20.0, 0.0));
+        let place = |segment: usize| {
+            if segment < 2 {
+                Affine::default()
+            } else {
+                turned
+            }
+        };
+        let bent = spine.bent(place, None);
+        let heading = |arc: f64| bent.frame(arc).1.to_degrees();
+        for (arc, expected) in [
+            (5.0, 0.0),
+            (15.0, 0.0),
+            (20.0, 15.0),
+            (22.5, 22.5),
+            (25.0, 30.0),
+            (40.0, 30.0),
+        ] {
+            assert!(
+                (heading(arc) - expected).abs() < 1e-9,
+                "{arc} heads {}",
+                heading(arc)
+            );
+        }
+        let middle = turned.apply(Point::new(25.0, 0.0));
+        assert!(bent.frame(25.0).0.distance(middle) < 1e-9);
+        assert!(bent.frame(15.0).0.distance(Point::new(15.0, 0.0)) < 1e-9);
+        assert!(bent.frame(0.0).0.distance(Point::new(0.0, 0.0)) < 1e-9);
+        assert!(
+            bent.frame(40.0)
+                .0
+                .distance(turned.apply(Point::new(40.0, 0.0)))
+                < 1e-9
+        );
+        let radius = 10.0 / 30.0_f64.to_radians();
+        let cut = radius * (1.0 / 15.0_f64.to_radians().cos() - 1.0);
+        let near_joint = bent.frame(20.0).0.distance(Point::new(20.0, 0.0));
+        assert!(
+            (near_joint - cut).abs() < 0.05,
+            "{near_joint} from the joint, not {cut}"
+        );
+    }
+
+    #[test]
+    fn a_spine_held_at_its_start_leaves_it_along_its_holder_and_turns_by_the_middle_of_its_first_segment()
+     {
+        let spine = Spine::new(vec![Point::new(0.0, 0.0), Point::new(40.0, 0.0)], 1.0);
+        let turned = Affine::rotate(20.0);
+        let bent = spine.bent(|_| turned, Some(Affine::default()));
+        let heading = |arc: f64| bent.frame(arc).1.to_degrees();
+        for (arc, expected) in [(0.0, 0.0), (2.5, 10.0), (5.0, 20.0), (30.0, 20.0)] {
+            assert!(
+                (heading(arc) - expected).abs() < 1e-9,
+                "{arc} heads {}",
+                heading(arc)
+            );
+        }
+        assert!(bent.frame(0.0).0.distance(Point::new(0.0, 0.0)) < 1e-9);
+        assert!(
+            bent.frame(5.0)
+                .0
+                .distance(turned.apply(Point::new(5.0, 0.0)))
+                < 1e-9
+        );
+        let free = spine.bent(|_| turned, None);
+        assert!((free.frame(0.0).1.to_degrees() - 20.0).abs() < 1e-9);
     }
 
     #[test]
