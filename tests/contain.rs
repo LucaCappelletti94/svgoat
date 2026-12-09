@@ -276,6 +276,25 @@ fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
 }
 
 #[test]
+fn contents_of_a_container_whose_mouth_sits_on_its_inside_anchor_are_clipped_to_the_inside() {
+    let (mut registry, theme) = (registry(), theme());
+    let jar = JAR.replace(
+        r#"<circle id="anchor-mouth" cx="20" cy="10" r="1"/>"#,
+        r#"<circle id="anchor-mouth" cx="20" cy="56" r="1"/>"#,
+    );
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+        .build()
+        .unwrap()
+        .output;
+    let clip = scene.timeline().root.find("pebble--clip").unwrap();
+    let shapes: Vec<_> = clip.elements().map(|shape| shape.get("d")).collect();
+    assert_eq!(shapes, [Some("M4 -40H36V56H4Z")]);
+}
+
+#[test]
 fn nested_front_keeps_contents_and_clips_outside_its_transform() {
     let (mut registry, theme) = (registry(), theme());
     let jar = JAR
@@ -1565,4 +1584,55 @@ fn contain_refuses_running_subtree_state_changes_and_accepts_the_endpoint() {
             }
         }
     }
+}
+
+const BAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 4">
+  <rect width="100" height="4" fill="role:accent"/>
+  <circle id="anchor-origin" cx="50" cy="4" r="1"/>
+</svg>"#;
+
+/// A scene with a jar at `at` holding a bar 100 wide lying across it past its mouth.
+fn barred(at: [f64; 2]) -> svgoat::Built<StandardScene> {
+    let mut registry = registry();
+    registry.register_asset("bar", SvgAsset::parse(BAR).unwrap());
+    SceneBuilder::new("barred", VIEW, Duration::from_secs(1), &registry, &theme())
+        .instance("jar", "jar", at)
+        .instance_spec(InstanceSpec::new("bar", "bar", [0.0, -50.0]).inside("jar"))
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn contents_show_whole_where_they_stick_out_past_the_mouth() {
+    let scene = barred([200.0, 200.0]).output;
+    let frame = svgoat::compile::frame(scene.timeline(), 0.0, &svgoat::RenderCtx::default());
+    let pixels = svgoat::render::Renderer::new()
+        .rasterise(&frame, 400)
+        .unwrap();
+    let accent: f64 = pixels
+        .pixels()
+        .iter()
+        .filter_map(|pixel| {
+            let color = pixel.demultiply();
+            (color.red().abs_diff(0xC6) < 12
+                && color.green().abs_diff(0x28) < 12
+                && color.blue().abs_diff(0x28) < 12)
+                .then(|| f64::from(color.alpha()) / 255.0)
+        })
+        .sum();
+    assert!((accent - 400.0).abs() < 40.0, "{accent}");
+}
+
+#[test]
+fn contents_sticking_out_of_the_view_past_the_mouth_warn() {
+    let warned = |at: [f64; 2]| {
+        barred(at)
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+            .map(|diagnostic| diagnostic.location.instance.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(warned([200.0, 200.0]), Vec::<String>::new());
+    assert_eq!(warned([370.0, 200.0]), ["bar"]);
 }

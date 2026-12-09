@@ -1,0 +1,1217 @@
+//! Liquid leaving a vessel through its opening, falling, and landing in the opening of another.
+
+use super::{
+    Bed, Carried, Instant, Motion, Opening, Packing, Pull, Push, STEP, Sediment, Shape, Sloshed,
+    Sloshing, Surface, Vessel, between, clip, determinant, dot, minus, plus, scaled, unit,
+};
+use core::f64::consts::TAU;
+
+use crate::geom::{Affine, Point, Rect, convex_hull, moments};
+
+const DISCHARGE: f64 = 0.6;
+
+/// Area a second, in the units of the scene, that leaves over the lower end of an opening at least
+/// `head` across lying `head` under the surface of a liquid pulled by `gravity`.
+pub(crate) fn spilling_rate(gravity: f64, head: f64) -> f64 {
+    DISCHARGE * 2.0 / 3.0 * (2.0 * gravity).sqrt() * head.max(0.0).powf(1.5)
+}
+
+const OPENING_SAMPLES: u32 = 16;
+
+const STREAM_POINTS: u32 = 24;
+
+/// Points on each side whose widths a point of a stream averages.
+const SMOOTHING: usize = 2;
+
+/// How many times the way a parcel moves in a step it may lie from the one that left right before
+/// it for the stream to run between them.
+const JUMP: f64 = 4.0;
+
+/// Share of an opening that has to lie under the surface for liquid to flow through it, the
+/// liquid over less of it being held at the lip.
+const HELD: f64 = 1.0 / 32.0;
+
+/// Share of the momentum of liquid landing in a liquid that moves its surface, the rest spent in
+/// splashing and churning under it.
+const STIRRING: f64 = 0.25;
+
+/// Share by which the push of liquid landing in a liquid strays from its mean as the jet churns
+/// under the surface.
+const CHURN: f64 = 0.5;
+
+/// Smooth wobble between -1 and 1 at `time`, of tones apart enough never to repeat in a scene.
+fn churning(time: f64) -> f64 {
+    ((TAU * 2.3 * time).sin() + (TAU * 3.7 * time + 1.0).sin() + (TAU * 5.9 * time + 2.0).sin())
+        / 3.0
+}
+
+/// A shape solved, with what it was solved for.
+struct Solved {
+    angle: f64,
+    amount: f64,
+    frame: Affine,
+    /// Area and top of the pellet of what the liquid carries.
+    packed: Option<(f64, f64)>,
+    /// Where the tools dipped in the liquid lay in the vessel's units.
+    displaced: Vec<Vec<Point>>,
+    shape: Option<Shape>,
+}
+
+/// One vessel's liquid while the simulation runs.
+struct Held {
+    motion: Motion,
+    /// Area the liquid holds beyond what its keyed amount gives, in the vessel's units. Liquid
+    /// coming in and what a tool could not let out raise it, and liquid leaving and what a tool
+    /// could not draw up lower it.
+    flowed: f64,
+    /// Whether liquid came in or left or a tool's amount asked to move any, the liquid then
+    /// being drawn from what it holds.
+    moved: bool,
+    /// The last shape solved.
+    solved: Option<Solved>,
+    /// Pushes on the liquid the next step moves it under.
+    pushes: Vec<Push>,
+    /// Each tool dipped in the liquid at the instant last noted, with where its inside overlaps
+    /// the vessel's inside in the vessel's units.
+    dipped: Vec<(usize, Vec<Point>)>,
+    /// What the liquid carries as it sinks, absent when it carries nothing.
+    packing: Option<Packing>,
+    /// The solid the liquid carries, absent when it carries none.
+    carried: Option<Carried>,
+    /// Where what the liquid carries lies when it starts, absent when it carries nothing then.
+    initial: Option<Sediment>,
+    instants: Vec<Option<Instant>>,
+    amounts: Vec<f64>,
+    streams: Vec<Option<Vec<(Point, f64)>>>,
+    spilled: Option<(f64, f64)>,
+    /// When a tool first and last moved less than its amount asks.
+    short: Option<(f64, f64)>,
+}
+
+impl Held {
+    /// The liquid of `sloshed` as it starts at `first`, with room for `instants` instants.
+    fn new(sloshed: &Sloshed<'_>, first: f64, instants: usize) -> Self {
+        let packing = sloshed.liquid.carries.as_ref().map(|carried| {
+            Packing::new(
+                carried,
+                sloshed.vessel,
+                sloshed.full,
+                sloshed.sediment,
+                (sloshed.amount)(first),
+                (&(sloshed.frame)(first), &sloshed.pull(first)),
+            )
+        });
+        Self {
+            motion: Motion::new(sloshed.liquid, sloshed.start),
+            flowed: 0.0,
+            moved: false,
+            solved: None,
+            pushes: Vec::new(),
+            dipped: Vec::new(),
+            initial: packing.as_ref().map(|packing| {
+                sloshed
+                    .sediment
+                    .cloned()
+                    .unwrap_or_else(|| packing.sediment())
+            }),
+            packing,
+            carried: sloshed.liquid.carries.clone(),
+            instants: Vec::with_capacity(instants),
+            amounts: Vec::with_capacity(instants),
+            streams: Vec::with_capacity(instants),
+            spilled: None,
+            short: None,
+        }
+    }
+
+    /// Moves the liquid of `sloshed` under `shape` on by `step` from `time` under `pull` and
+    /// `pushes`, in slices short enough to keep it stable, and sinks what it carries.
+    fn advance(
+        &mut self,
+        sloshed: &Sloshed<'_>,
+        shape: Option<&Shape>,
+        pull: &Pull,
+        pushes: &[Push],
+        time: f64,
+        step: f64,
+    ) {
+        let slices = shape.map_or(1, |shape| sloshed.slices(shape, pull, step));
+        for _ in 0..slices {
+            self.motion.advance(
+                sloshed.liquid,
+                pull,
+                shape,
+                pushes,
+                step / f64::from(slices),
+            );
+        }
+        if let (Some(packing), Some(shape)) = (self.packing.as_mut(), shape) {
+            packing.sink(sloshed.vessel, (&(sloshed.frame)(time), pull), shape, step);
+        }
+    }
+
+    /// Area of the liquid at `time` in the vessel's units, more than the vessel holds while what it
+    /// cannot take waits to leave.
+    fn amount(&self, sloshed: &Sloshed<'_>, time: f64) -> f64 {
+        self.holds((sloshed.amount)(time))
+    }
+
+    /// Area of the liquid in the vessel's units while its keyed amount is `keyed`.
+    fn holds(&self, keyed: f64) -> f64 {
+        (keyed + self.flowed).max(0.0)
+    }
+
+    /// The liquid holding `amount` in `sloshed` at `time` over the pellet of what it carries,
+    /// beside the tools last noted dipped in it.
+    fn shape(&mut self, sloshed: &Sloshed<'_>, time: f64, amount: f64) -> Option<Shape> {
+        let frame = (sloshed.frame)(time);
+        let angle = self.motion.angle();
+        let packed = self
+            .packing
+            .as_ref()
+            .map(|packing| (packing.pellet, packing.level));
+        if let Some(solved) = &self.solved
+            && solved.angle.to_bits() == angle.to_bits()
+            && solved.amount.to_bits() == amount.to_bits()
+            && solved.frame == frame
+            && solved.packed == packed
+            && solved
+                .displaced
+                .iter()
+                .eq(self.dipped.iter().map(|(_, piece)| piece))
+        {
+            return solved.shape;
+        }
+        let displaced: Vec<Vec<Point>> =
+            self.dipped.iter().map(|(_, piece)| piece.clone()).collect();
+        let shape = sloshed.shape(self.packing.as_ref(), &frame, angle, amount, &displaced);
+        self.solved = Some(Solved {
+            angle,
+            amount,
+            frame,
+            packed,
+            displaced,
+            shape,
+        });
+        shape
+    }
+
+    /// The surface the liquid under `shape` has, with where what it carries lies under it in
+    /// `vessel` beside the tools last dipped in it.
+    fn instant(&self, vessel: &Vessel, shape: &Shape) -> Instant {
+        let surface = self.motion.surface(shape);
+        let displaced = self
+            .solved
+            .as_ref()
+            .map_or(&[][..], |solved| solved.displaced.as_slice());
+        let bed = self
+            .packing
+            .as_ref()
+            .map(|packing| packing.bed(vessel, &surface, displaced));
+        (surface, bed)
+    }
+
+    /// Whether `at` lies in the turbid liquid of `vessel` as last solved.
+    fn turbid_at(&self, vessel: &Vessel, at: Point) -> bool {
+        let (Some(packing), Some(solved)) = (&self.packing, &self.solved) else {
+            return false;
+        };
+        solved
+            .shape
+            .is_some_and(|shape| packing.turbid_at(vessel, shape.normal, at, &solved.displaced))
+    }
+
+    /// Takes `taken` of the liquid holding `amount` in `vessel` out through `at`, the turbid
+    /// liquid first when `at` lies in it and else the clear liquid first, giving the area of
+    /// turbid liquid taken.
+    fn take(&mut self, vessel: &Vessel, amount: f64, taken: f64, at: Point) -> f64 {
+        let turbid = self.turbid_at(vessel, at);
+        self.packing
+            .as_mut()
+            .map_or(0.0, |packing| packing.take(amount, taken, turbid))
+    }
+
+    /// Takes up `packing` of the solid `carried` describes, every instant stored before it lying
+    /// over the bed of a liquid that carries nothing, giving the packing taken up.
+    fn take_up(
+        &mut self,
+        vessel: &Vessel,
+        packing: Packing,
+        carried: Option<Carried>,
+    ) -> &mut Packing {
+        self.carried = carried;
+        for (surface, bed) in self.instants.iter_mut().flatten() {
+            bed.get_or_insert_with(|| Bed::clear(vessel, surface));
+        }
+        self.packing.insert(packing)
+    }
+
+    /// Adds `turbid` of turbid liquid carrying `carried` that came into the liquid of `sloshed`,
+    /// now holding `amount`, at `time`. A liquid that carried nothing takes up that solid,
+    /// nothing of it packed and nothing afloat before.
+    fn join(
+        &mut self,
+        sloshed: &Sloshed<'_>,
+        carried: Option<&Carried>,
+        turbid: f64,
+        (time, amount): (f64, f64),
+    ) {
+        let Some(carried) = carried.filter(|_| turbid > 0.0) else {
+            return;
+        };
+        let packing = if let Some(packing) = &mut self.packing {
+            packing
+        } else {
+            let packing = Packing::new(
+                carried,
+                sloshed.vessel,
+                sloshed.full,
+                None,
+                0.0,
+                (&(sloshed.frame)(time), &sloshed.pull(time)),
+            );
+            self.take_up(sloshed.vessel, packing, Some(carried.clone()))
+        };
+        packing.join(turbid, amount);
+    }
+}
+
+/// The liquids of the distinct vessels `first` and `second`.
+fn both(held: &mut [Held], first: usize, second: usize) -> (&mut Held, &mut Held) {
+    if first < second {
+        let (low, high) = held.split_at_mut(second);
+        (&mut low[first], &mut high[0])
+    } else {
+        let (low, high) = held.split_at_mut(first);
+        (&mut high[0], &mut low[second])
+    }
+}
+
+/// Notes the tools dipped in the liquid of each of `vessels` at `time`.
+fn dip(vessels: &[Sloshed<'_>], held: &mut [Held], time: f64) {
+    for (index, (sloshed, held)) in vessels.iter().zip(held).enumerate() {
+        held.dipped.clear();
+        held.dipped
+            .extend(dipped(vessels, index, &(sloshed.frame)(time), time));
+    }
+}
+
+/// Each tool other than `vessels[index]` lying in its inside at `time`, with where its inside
+/// overlaps that inside in the units `frame` maps to the scene.
+fn dipped<'v>(
+    vessels: &'v [Sloshed<'_>],
+    index: usize,
+    frame: &Affine,
+    time: f64,
+) -> impl Iterator<Item = (usize, Vec<Point>)> + 'v {
+    let inverse = frame.inverse();
+    vessels
+        .iter()
+        .enumerate()
+        .filter(move |&(tool, sloshed)| {
+            tool != index
+                && sloshed.tool.is_some()
+                && sloshed.present.contains(&time)
+                && vessels[index].present.contains(&time)
+        })
+        .filter_map(move |(tool, sloshed)| {
+            let local = inverse?.then(&(sloshed.frame)(time));
+            let mut hull: Vec<Point> = sloshed
+                .vessel
+                .outline
+                .iter()
+                .map(|&corner| local.apply(corner))
+                .collect();
+            convex_hull(&mut hull);
+            let piece = vessels[index].vessel.within(&hull);
+            (piece.len() >= 3).then_some((tool, piece))
+        })
+}
+
+/// Pushes on the liquid of `vessels[index]` under the surface of `shape` at `time` by the tools
+/// `dipped` in it moving through it, each the drag of its part under the surface at the speed it
+/// moves there.
+fn stirring<'a>(
+    vessels: &'a [Sloshed<'_>],
+    index: usize,
+    dipped: &'a [(usize, Vec<Point>)],
+    shape: &'a Shape,
+    time: f64,
+) -> impl Iterator<Item = Push> + 'a {
+    let sloshed = &vessels[index];
+    let frame = (sloshed.frame)(time);
+    dipped.iter().filter_map(move |(tool, piece)| {
+        let under = clip(piece, shape.normal, shape.level);
+        let (area, centre, _) = moments(&under)?;
+        let at = frame.apply(centre);
+        let relative = minus(
+            vessels[*tool].velocity(at, time),
+            sloshed.velocity(at, time),
+        );
+        Some(Push {
+            at,
+            force: scaled(relative, sloshed.liquid.drag * area * determinant(&frame)),
+            width: shape.breadth(under.iter().map(|&corner| frame.apply(corner))),
+            plunge: 0.0,
+            lasting: true,
+        })
+    })
+}
+
+/// Liquid that left a vessel and has not landed.
+struct Parcel {
+    /// Index of the vessel it left.
+    source: usize,
+    /// Step of the simulation it left in.
+    tick: u64,
+    released: f64,
+    position: Point,
+    velocity: Point,
+    /// Area in scene units.
+    amount: f64,
+    /// Share of it that is turbid with the solid the vessel it left carries.
+    turbid: f64,
+    /// Vessel whose opening it fell in through, which it joins once it reaches the liquid or a
+    /// wall.
+    inside: Option<usize>,
+}
+
+/// Liquid leaving through an opening over one step.
+struct Outflow {
+    position: Point,
+    velocity: Point,
+    /// Area in scene units.
+    amount: f64,
+    /// Area in the vessel's units.
+    taken: f64,
+    /// Point it leaves from in the vessel's units.
+    at: Point,
+}
+
+/// An opening as it lies in the scene at one instant.
+struct Mouth {
+    first: Point,
+    /// From the first end of the chord to the last.
+    across: Point,
+    /// Unit vector across the chord out of the vessel.
+    outward: Point,
+    determinant: f64,
+}
+
+impl Mouth {
+    /// `opening` as `frame` places it, absent while the frame flattens the plane.
+    fn placed(opening: &Opening, frame: &Affine) -> Option<Self> {
+        let determinant = determinant(frame);
+        if determinant <= 1e-9 {
+            return None;
+        }
+        let [first, last] = opening.ends.map(|end| frame.apply(end));
+        let across = minus(last, first);
+        let [a, b, c, d, ..] = frame.matrix();
+        let pointing = Point::new(
+            a * opening.outward.x + c * opening.outward.y,
+            b * opening.outward.x + d * opening.outward.y,
+        );
+        let normal = unit(Point::new(-across.y, across.x));
+        Some(Self {
+            first,
+            across,
+            outward: if dot(normal, pointing) < 0.0 {
+                scaled(normal, -1.0)
+            } else {
+                normal
+            },
+            determinant,
+        })
+    }
+
+    /// Fraction of the way from `from` to `to` where that move crosses the chord inwards.
+    fn crossing(&self, from: Point, to: Point) -> Option<f64> {
+        let before = dot(minus(from, self.first), self.outward);
+        let after = dot(minus(to, self.first), self.outward);
+        if before <= 0.0 || after > 0.0 {
+            return None;
+        }
+        let fraction = before / (before - after);
+        let along = dot(minus(between(from, to, fraction), self.first), self.across)
+            / dot(self.across, self.across);
+        (0.0..=1.0).contains(&along).then_some(fraction)
+    }
+}
+
+impl Sloshed<'_> {
+    /// Velocity in the scene of the point `local` of the vessel's units at `time`.
+    fn moving(&self, local: Point, time: f64) -> Point {
+        scaled(
+            minus(
+                (self.frame)(time + STEP).apply(local),
+                (self.frame)(time - STEP).apply(local),
+            ),
+            0.5 / STEP,
+        )
+    }
+
+    /// Velocity in the scene of the point of the vessel lying at the scene point `at` at `time`,
+    /// none while its frame flattens the plane.
+    fn velocity(&self, at: Point, time: f64) -> Point {
+        (self.frame)(time)
+            .inverse()
+            .map_or_else(Point::default, |inverse| {
+                self.moving(inverse.apply(at), time)
+            })
+    }
+
+    /// The opening at `time`, absent while it is closed or missing or the vessel is.
+    fn open(&self, time: f64) -> Option<&Opening> {
+        self.opening
+            .filter(|_| self.present.contains(&time) && !(self.closed)(time))
+    }
+
+    /// The opening as it lies in the scene at `time`, absent while it is not open.
+    fn mouth(&self, time: f64) -> Option<Mouth> {
+        Mouth::placed(self.open(time)?, &(self.frame)(time))
+    }
+
+    /// Liquid leaving through the opening over `step` from `time`, the vessel holding `amount`
+    /// under the straight surface of `shape` while `pull` pulls it. Every point of the opening
+    /// under the surface lets liquid out at the speed of a fall from the surface, the samples
+    /// spread over the stretch under it so the flow changes smoothly as the surface moves. What the
+    /// vessel cannot hold stands over the opening as a layer as deep as it spreads over it, and
+    /// what lies past the opening and under all of it drains out the same way once nothing else
+    /// flows. The jet leaves across the opening, turned over its lower end as far as the opening
+    /// faces up.
+    fn outflow(
+        &self,
+        shape: &Shape,
+        pull: &Pull,
+        time: f64,
+        step: f64,
+        amount: f64,
+    ) -> Option<Outflow> {
+        let opening = self.open(time)?;
+        let frame = (self.frame)(time);
+        let mouth = Mouth::placed(opening, &frame)?;
+        let [first, last] = opening.ends;
+        let widest = mouth.across.x.hypot(mouth.across.y);
+        let capacity = self.vessel.capacity();
+        let excess = (amount - capacity).max(0.0);
+        let head = excess * mouth.determinant / widest;
+        let [near, far] =
+            [first, last].map(|end| shape.across * (dot(end, shape.normal) - shape.level) + head);
+        let (wet_from, wet_to) = if near > 0.0 && far > 0.0 {
+            (0.0, 1.0)
+        } else if near > 0.0 {
+            (0.0, near / (near - far))
+        } else if far > 0.0 {
+            (near / (near - far), 1.0)
+        } else {
+            (0.0, 0.0)
+        };
+        let (mut rate, mut moment, mut pace) = (0.0, Point::default(), 0.0);
+        let wet = wet_to - wet_from;
+        if wet > HELD {
+            for sample in 0..OPENING_SAMPLES {
+                let along = wet_from + wet * (f64::from(sample) + 0.5) / f64::from(OPENING_SAMPLES);
+                let speed = (2.0 * pull.strength * (near + (far - near) * along)).sqrt();
+                let flux = DISCHARGE * speed * widest * wet / f64::from(OPENING_SAMPLES);
+                rate += flux;
+                moment = plus(moment, scaled(between(first, last, along), flux));
+                pace += speed * flux;
+            }
+        }
+        let deepest = if dot(first, shape.normal) >= dot(last, shape.normal) {
+            first
+        } else {
+            last
+        };
+        let above = (amount.min(capacity)
+            - self
+                .vessel
+                .area_beyond(shape.normal, dot(deepest, shape.normal)))
+        .max(0.0);
+        let (rate, centre, speed, available) = if rate > 0.0 {
+            (
+                rate,
+                scaled(moment, 1.0 / rate),
+                pace / rate,
+                above + excess,
+            )
+        } else {
+            let trapped = self.vessel.area_beyond_both(
+                (shape.normal, shape.level.max(dot(deepest, shape.normal))),
+                (opening.outward, dot(first, opening.outward)),
+            );
+            let speed = (2.0 * pull.strength * trapped * mouth.determinant / widest).sqrt();
+            (DISCHARGE * speed * widest, deepest, speed, trapped)
+        };
+        let taken = (rate * step / mouth.determinant).min(available);
+        if taken <= capacity * 1e-9 {
+            return None;
+        }
+        let down = Point::new(pull.angle.cos(), pull.angle.sin());
+        let upward = (-dot(mouth.outward, down)).max(0.0);
+        let over = unit(minus(
+            frame.apply(deepest),
+            frame.apply(between(first, last, 0.5)),
+        ));
+        let from = between(centre, deepest, upward);
+        let direction = unit(plus(mouth.outward, scaled(over, upward)));
+        Some(Outflow {
+            position: frame.apply(from),
+            velocity: plus(scaled(direction, speed), self.moving(from, time)),
+            amount: taken * mouth.determinant,
+            taken,
+            at: from,
+        })
+    }
+}
+
+/// What the liquid of each of `vessels` does at every instant of `times`, ascending and at least
+/// one. Liquid leaving one falls under its own gravity until it crosses an open opening inwards,
+/// joining the liquid behind it, or leaves `view` below or to a side for good.
+pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sloshing> {
+    let first = times[0];
+    let mut held: Vec<Held> = vessels
+        .iter()
+        .map(|sloshed| Held::new(sloshed, first, times.len()))
+        .collect();
+    let mut parcels: Vec<Parcel> = Vec::new();
+    let mut falling = Falling::default();
+    let tools = vessels.iter().any(|sloshed| sloshed.tool.is_some());
+    let mut tick = 0_u64;
+    let mut time = first;
+    let mut last = f64::NEG_INFINITY;
+    if tools {
+        dip(vessels, &mut held, time);
+    }
+    for &until in times {
+        while time < until - 1e-9 {
+            let step = STEP.min(until - time);
+            succeed(vessels, &mut held, &mut parcels, (last, time));
+            exchange(vessels, &mut held, &mut parcels, time, step, tick);
+            slosh(vessels, &mut held, &mut parcels, (time, step), tick);
+            last = time;
+            time += step;
+            tick += 1;
+            if tools {
+                dip(vessels, &mut held, time);
+            }
+            fall(
+                vessels,
+                &mut held,
+                &mut parcels,
+                &mut falling,
+                (time, step),
+                view,
+            );
+            for (sloshed, held) in vessels.iter().zip(&mut held) {
+                held.flowed = held.flowed.max(-(sloshed.amount)(time));
+            }
+        }
+        for (source, (sloshed, held)) in vessels.iter().zip(&mut held).enumerate() {
+            let amount = held.amount(sloshed, until);
+            if let Some(packing) = held.packing.as_mut() {
+                packing.hold(sloshed.vessel, amount);
+            }
+            let shape = held.shape(sloshed, until, amount);
+            held.instants
+                .push(shape.map(|shape| held.instant(sloshed.vessel, &shape)));
+            held.amounts.push(amount.min(sloshed.vessel.capacity()));
+            held.streams.push(spine(
+                parcels
+                    .iter()
+                    .rev()
+                    .filter(|parcel| parcel.source == source),
+            ));
+        }
+    }
+    vessels
+        .iter()
+        .zip(held)
+        .enumerate()
+        .map(|(source, (sloshed, mut held))| {
+            let amount = held.amount(sloshed, time);
+            let shape = held.shape(sloshed, time, amount);
+            let end = held
+                .motion
+                .swing(&sloshed.pull(time), shape.as_ref())
+                .filter(|_| sloshed.present.contains(&time));
+            let sediment = held.packing.as_ref().map(Packing::sediment);
+            Sloshing {
+                amounts: held.amounts,
+                flowed: held.moved,
+                stream: outlined(held.streams),
+                spilled: held.spilled,
+                falling: parcels.iter().any(|parcel| parcel.source == source),
+                short: held.short,
+                ..Sloshing::new(held.instants, end, held.carried, (held.initial, sediment))
+            }
+        })
+        .collect()
+}
+
+/// Moves the liquid of each vessel present at `time` on by `step`, what flows out of its opening
+/// falling as a parcel of step `tick`.
+fn slosh(
+    vessels: &[Sloshed<'_>],
+    held: &mut [Held],
+    parcels: &mut Vec<Parcel>,
+    (time, step): (f64, f64),
+    tick: u64,
+) {
+    for (source, (sloshed, held)) in vessels.iter().zip(held).enumerate() {
+        if !sloshed.present.contains(&time) {
+            held.pushes.clear();
+            continue;
+        }
+        let pull = sloshed.pull(time);
+        let amount = held.amount(sloshed, time);
+        if let Some(packing) = held.packing.as_mut() {
+            packing.hold(sloshed.vessel, amount);
+        }
+        let shape = held.shape(sloshed, time, amount);
+        if let Some(outflow) = shape
+            .as_ref()
+            .and_then(|shape| sloshed.outflow(shape, &pull, time, step, amount))
+        {
+            let turbid = held.take(sloshed.vessel, amount, outflow.taken, outflow.at);
+            held.flowed -= outflow.taken;
+            held.moved = true;
+            parcels.push(Parcel {
+                source,
+                tick,
+                released: time,
+                position: outflow.position,
+                velocity: outflow.velocity,
+                amount: outflow.amount,
+                turbid: turbid / outflow.taken,
+                inside: None,
+            });
+        }
+        let mut pushes = std::mem::take(&mut held.pushes);
+        if let Some(shape) = &shape {
+            pushes.extend(stirring(vessels, source, &held.dipped, shape, time));
+        }
+        held.advance(sloshed, shape.as_ref(), &pull, &pushes, time, step);
+        pushes.clear();
+        held.pushes = pushes;
+    }
+}
+
+/// Hands each vessel first present at `time`, absent at the step before at `last`, the liquid of
+/// the vessel it succeeds, with the parcels that left it or fall into it and what it carries.
+fn succeed(
+    vessels: &[Sloshed<'_>],
+    held: &mut [Held],
+    parcels: &mut [Parcel],
+    (last, time): (f64, f64),
+) {
+    for (index, sloshed) in vessels.iter().enumerate() {
+        let Some(previous) = sloshed
+            .succeeds
+            .filter(|_| last < sloshed.present.start && sloshed.present.start <= time)
+        else {
+            continue;
+        };
+        let (earlier, later) = both(held, previous, index);
+        later.motion = earlier.motion.clone();
+        later.flowed = earlier.amount(&vessels[previous], time) - (sloshed.amount)(time);
+        later.moved |= earlier.moved;
+        if let Some(packing) = &earlier.packing {
+            later.initial = Some(packing.sediment());
+            later.take_up(sloshed.vessel, packing.clone(), earlier.carried.clone());
+        }
+        for parcel in parcels.iter_mut() {
+            if parcel.source == previous {
+                parcel.source = index;
+            }
+            if parcel.inside == Some(previous) {
+                parcel.inside = Some(index);
+            }
+        }
+    }
+}
+
+/// Moves the liquid each tool's amount asks for over `step` from `time`. A rise comes from the
+/// liquid its intake lies in, and a fall leaves at its tip into the vessel holding the tip, else
+/// as a parcel of step `tick` falling from it. Each takes the turbid liquid first where it
+/// leaves through that liquid, and the clear liquid first elsewhere.
+fn exchange(
+    vessels: &[Sloshed<'_>],
+    held: &mut [Held],
+    parcels: &mut Vec<Parcel>,
+    time: f64,
+    step: f64,
+    tick: u64,
+) {
+    for (index, sloshed) in vessels.iter().enumerate() {
+        let Some(tool) = sloshed.tool.filter(|_| sloshed.present.contains(&time)) else {
+            continue;
+        };
+        let capacity = sloshed.vessel.capacity();
+        let demand = (sloshed.amount)(time + step) - (sloshed.amount)(time);
+        let frame = (sloshed.frame)(time);
+        let scale = determinant(&frame);
+        if demand.abs() <= capacity * 1e-12 || scale <= 1e-9 {
+            continue;
+        }
+        let missing = if demand > 0.0 {
+            let want = demand * scale;
+            let got = if let Some((source, source_scale, at)) =
+                holding(vessels, held, index, frame.apply(tool.intake), time, true)
+            {
+                let (giver, taker) = both(held, source, index);
+                let available = giver.amount(&vessels[source], time);
+                let got = want.min(available * source_scale);
+                let turbid = giver.take(vessels[source].vessel, available, got / source_scale, at);
+                giver.flowed -= got / source_scale;
+                giver.moved = true;
+                taker.flowed -= (want - got) / scale;
+                let amount = taker.amount(sloshed, time + step);
+                taker.join(
+                    sloshed,
+                    giver.carried.as_ref(),
+                    turbid * source_scale / scale,
+                    (time, amount),
+                );
+                got
+            } else {
+                held[index].flowed -= want / scale;
+                0.0
+            };
+            want - got
+        } else {
+            let actual = held[index].amount(sloshed, time);
+            let out = (-demand).min(actual);
+            held[index].flowed += -demand - out;
+            let tip = frame.apply(tool.tip);
+            if out > 0.0 {
+                let turbid = held[index].take(sloshed.vessel, actual, out, tool.tip);
+                if let Some((target, target_scale, _)) =
+                    holding(vessels, held, index, tip, time, false)
+                {
+                    let (giver, taker) = both(held, index, target);
+                    taker.flowed += out * scale / target_scale;
+                    taker.moved = true;
+                    let amount = taker.amount(&vessels[target], time);
+                    taker.join(
+                        &vessels[target],
+                        giver.carried.as_ref(),
+                        turbid * scale / target_scale,
+                        (time, amount),
+                    );
+                } else {
+                    let depth = held[index]
+                        .shape(sloshed, time, actual)
+                        .map_or(1.0, |shape| shape.depth.max(1.0));
+                    let [_, _, c, d, ..] = frame.matrix();
+                    parcels.push(Parcel {
+                        source: index,
+                        tick,
+                        released: time,
+                        position: tip,
+                        velocity: plus(
+                            scaled(
+                                unit(Point::new(c, d)),
+                                (2.0 * sloshed.liquid.gravity * depth).sqrt(),
+                            ),
+                            sloshed.moving(tool.tip, time),
+                        ),
+                        amount: out * scale,
+                        turbid: turbid / out,
+                        inside: None,
+                    });
+                }
+            }
+            (-demand - out) * scale
+        };
+        held[index].moved = true;
+        if missing > capacity * scale * 1e-9 {
+            let short = &mut held[index].short;
+            *short = Some(short.map_or((time, time + step), |(first, _)| (first, time + step)));
+        }
+    }
+}
+
+/// A vessel other than `tool` whose inside holds the scene point `point` at `time`, below the
+/// surface of its liquid when `wet`, with the factor by which its frame scales areas and the
+/// point in its units.
+fn holding(
+    vessels: &[Sloshed<'_>],
+    held: &mut [Held],
+    tool: usize,
+    point: Point,
+    time: f64,
+    wet: bool,
+) -> Option<(usize, f64, Point)> {
+    vessels
+        .iter()
+        .enumerate()
+        .filter(|&(index, sloshed)| index != tool && sloshed.present.contains(&time))
+        .find_map(|(index, sloshed)| {
+            let frame = (sloshed.frame)(time);
+            let local = frame.inverse()?.apply(point);
+            if !sloshed.vessel.contains(local) {
+                return None;
+            }
+            if wet {
+                let amount = held[index].amount(sloshed, time);
+                let shape = held[index].shape(sloshed, time, amount)?;
+                if dot(local, shape.normal) < shape.level {
+                    return None;
+                }
+            }
+            Some((index, determinant(&frame), local))
+        })
+}
+
+/// A vessel liquid falls into, as it lies over one step.
+struct Receiving {
+    /// Its units from the scene, absent while its frame flattens the plane.
+    inverse: Option<Affine>,
+    /// Factor by which its frame scales areas.
+    scale: f64,
+    /// Its keyed amount.
+    keyed: f64,
+    /// The shape and surface of its liquid, absent while it holds none.
+    surface: Option<(Shape, Surface)>,
+}
+
+/// What the parcels falling over a step read of the vessels, kept from step to step.
+#[derive(Default)]
+struct Falling {
+    /// The opening of each vessel as it lies in the scene, absent while it is not open.
+    mouths: Vec<Option<Mouth>>,
+    /// Each vessel a parcel fell into, absent until one does.
+    receiving: Vec<Option<Receiving>>,
+}
+
+/// Moves every parcel on by `step` to `time`. One crossing inwards an open opening of a vessel
+/// other than the one it left falls on inside it and joins its liquid once under the surface or
+/// past a wall, and one that leaves `view` below or to a side is gone for good.
+fn fall(
+    vessels: &[Sloshed<'_>],
+    held: &mut [Held],
+    parcels: &mut Vec<Parcel>,
+    falling: &mut Falling,
+    (time, step): (f64, f64),
+    view: Rect,
+) {
+    if parcels.is_empty() {
+        return;
+    }
+    let Falling { mouths, receiving } = falling;
+    mouths.clear();
+    mouths.extend(vessels.iter().map(|sloshed| sloshed.mouth(time)));
+    receiving.clear();
+    receiving.resize_with(vessels.len(), || None);
+    parcels.retain_mut(|parcel| {
+        let from = parcel.position;
+        parcel.velocity.y += vessels[parcel.source].liquid.gravity * step;
+        parcel.position = plus(from, scaled(parcel.velocity, step));
+        if parcel.inside.is_none() {
+            parcel.inside = mouths
+                .iter()
+                .enumerate()
+                .filter(|&(index, _)| index != parcel.source)
+                .filter_map(|(index, mouth)| {
+                    Some((index, mouth.as_ref()?.crossing(from, parcel.position)?))
+                })
+                .min_by(|first, second| first.1.total_cmp(&second.1))
+                .map(|(index, _)| index);
+        }
+        if let Some(index) = parcel.inside {
+            let sloshed = &vessels[index];
+            let receiver = receiving[index].get_or_insert_with(|| {
+                let frame = (sloshed.frame)(time);
+                let keyed = (sloshed.amount)(time);
+                let liquid = &mut held[index];
+                let amount = liquid.holds(keyed);
+                Receiving {
+                    inverse: frame.inverse(),
+                    scale: determinant(&frame),
+                    keyed,
+                    surface: liquid
+                        .shape(sloshed, time, amount)
+                        .map(|shape| (shape, liquid.motion.surface(&shape))),
+                }
+            });
+            let local = receiver
+                .inverse
+                .map(|inverse| inverse.apply(parcel.position));
+            let reached = local.is_none_or(|local| {
+                !sloshed.vessel.contains(local)
+                    || receiver.surface.as_ref().is_some_and(|(shape, surface)| {
+                        dot(local, shape.normal) >= surface.level_at(local)
+                    })
+            });
+            if reached {
+                let moving = local.map_or_else(Point::default, |local| sloshed.moving(local, time));
+                let relative = minus(parcel.velocity, moving);
+                let speed = relative.x.hypot(relative.y);
+                let plunge = receiver.surface.as_ref().map_or(0.0, |(shape, _)| {
+                    (speed * speed / (2.0 * sloshed.liquid.gravity)).min(shape.depth)
+                });
+                let (giver, taker) = both(held, parcel.source, index);
+                taker.pushes.push(Push {
+                    at: parcel.position,
+                    force: scaled(
+                        relative,
+                        STIRRING * sloshed.liquid.density * parcel.amount / step
+                            * (1.0 + CHURN * churning(time)),
+                    ),
+                    width: parcel.amount / (speed * step).max(1e-9),
+                    plunge,
+                    lasting: false,
+                });
+                taker.flowed += parcel.amount / receiver.scale;
+                taker.moved = true;
+                let amount = taker.holds(receiver.keyed);
+                taker.join(
+                    sloshed,
+                    giver.carried.as_ref(),
+                    parcel.amount * parcel.turbid / receiver.scale,
+                    (time, amount),
+                );
+            }
+            return !reached;
+        }
+        let Point { x, y } = parcel.position;
+        let gone = y > view.bottom()
+            || (x < view.x && parcel.velocity.x <= 0.0)
+            || (x > view.right() && parcel.velocity.x >= 0.0);
+        if gone {
+            let spilled = &mut held[parcel.source].spilled;
+            *spilled = Some(spilled.map_or((parcel.released, time), |(first, _)| {
+                (first.min(parcel.released), time)
+            }));
+        }
+        !gone
+    });
+}
+
+/// Whether `newer` left right after `older` and lies near enough to it for the stream to run
+/// between them, no further than `JUMP` times the way the faster of them moves in a step.
+fn joined(newer: &Parcel, older: &Parcel) -> bool {
+    let speed = newer
+        .velocity
+        .x
+        .hypot(newer.velocity.y)
+        .max(older.velocity.x.hypot(older.velocity.y));
+    newer.tick == older.tick + 1 && newer.position.distance(older.position) <= JUMP * speed * STEP
+}
+
+/// Centre and width of the stream through `chain`, newest first, at `STREAM_POINTS` points spread
+/// evenly along it, absent when it is empty. Each parcel spreads its area along the stream halfway
+/// to each neighbour it is joined to, and each point is as wide as the area along the stretch
+/// nearest it over the length of that stretch, so the band holds the area in flight. Every point
+/// within a stretch of a break between parcels that are not joined is broken and has no width,
+/// so nothing shows across the break and the stream tapers to it from each side. The centre and
+/// the widths are then smoothed along the stream, the widths keeping the area.
+fn spine<'p>(chain: impl Iterator<Item = &'p Parcel>) -> Option<Vec<(Point, f64)>> {
+    let chain: Vec<&Parcel> = chain.collect();
+    let last = chain.len().checked_sub(1)?;
+    let mut lengths = Vec::with_capacity(chain.len());
+    let mut length = 0.0;
+    lengths.push(length);
+    for pair in chain.windows(2) {
+        length += pair[0].position.distance(pair[1].position);
+        lengths.push(length);
+    }
+    let links: Vec<bool> = chain
+        .windows(2)
+        .map(|pair| joined(pair[0], pair[1]))
+        .collect();
+    let stretches: Vec<(f64, f64)> = (0..=last)
+        .map(|index| {
+            let start = if index > 0 && links[index - 1] {
+                f64::midpoint(lengths[index - 1], lengths[index])
+            } else {
+                lengths[index]
+            };
+            let end = if index < last && links[index] {
+                f64::midpoint(lengths[index], lengths[index + 1])
+            } else {
+                lengths[index]
+            };
+            (start, end)
+        })
+        .collect();
+    let held = |at: f64| -> f64 {
+        chain
+            .iter()
+            .zip(&stretches)
+            .map(|(parcel, &(start, end))| {
+                if end > start {
+                    parcel.amount * ((at - start) / (end - start)).clamp(0.0, 1.0)
+                } else if start < at {
+                    parcel.amount
+                } else {
+                    0.0
+                }
+            })
+            .sum()
+    };
+    let total: f64 = chain.iter().map(|parcel| parcel.amount).sum();
+    let spacing = length / f64::from(STREAM_POINTS - 1);
+    let mut segment = 0;
+    let points: Vec<(Point, f64)> = (0..STREAM_POINTS)
+        .map(|index| {
+            let at = spacing * f64::from(index);
+            let (from, to) = (
+                if index == 0 { 0.0 } else { at - spacing / 2.0 },
+                if index + 1 == STREAM_POINTS {
+                    length
+                } else {
+                    at + spacing / 2.0
+                },
+            );
+            let area = if index + 1 == STREAM_POINTS {
+                total
+            } else {
+                held(to)
+            } - if index == 0 { 0.0 } else { held(from) };
+            let width = if to > from { area / (to - from) } else { 0.0 };
+            if last == 0 {
+                return (chain[0].position, width);
+            }
+            while segment + 1 < last && lengths[segment + 1] < at {
+                segment += 1;
+            }
+            let span = lengths[segment + 1] - lengths[segment];
+            let fraction = ((at - lengths[segment]) / span.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+            (
+                between(
+                    chain[segment].position,
+                    chain[segment + 1].position,
+                    fraction,
+                ),
+                width,
+            )
+        })
+        .collect();
+    let broken: Vec<bool> = (0..STREAM_POINTS)
+        .map(|index| {
+            let at = spacing * f64::from(index);
+            links.iter().enumerate().any(|(newer, &link)| {
+                !link && lengths[newer] < at + spacing && lengths[newer + 1] > at - spacing
+            })
+        })
+        .collect();
+    Some(smoothed(&points, &broken))
+}
+
+/// `points` of a spine evenly spread along it with each inner centre pulled towards its
+/// neighbours and each width averaged with those within `SMOOTHING` points short of a `broken`
+/// one, the widths scaled back to hold the area they held, the first and last points standing
+/// for half a stretch. A broken point has no width and pulls on no centre.
+fn smoothed(points: &[(Point, f64)], broken: &[bool]) -> Vec<(Point, f64)> {
+    let last = points.len() - 1;
+    let share = |index: usize| {
+        if index == 0 || index == last {
+            0.5
+        } else {
+            1.0
+        }
+    };
+    let mut widths: Vec<f64> = (0..=last)
+        .map(|index| {
+            if broken[index] {
+                return 0.0;
+            }
+            let low = (index.saturating_sub(SMOOTHING)..index)
+                .rev()
+                .take_while(|&near| !broken[near])
+                .last()
+                .unwrap_or(index);
+            let high = (index + 1..=(index + SMOOTHING).min(last))
+                .take_while(|&near| !broken[near])
+                .last()
+                .unwrap_or(index);
+            let (sum, count) = points[low..=high]
+                .iter()
+                .fold((0.0, 0.0), |(sum, count), &(_, width)| {
+                    (sum + width, count + 1.0)
+                });
+            sum / count
+        })
+        .collect();
+    let area = |widths: &mut dyn Iterator<Item = f64>| -> f64 {
+        widths
+            .enumerate()
+            .map(|(index, width)| width * share(index))
+            .sum()
+    };
+    let (before, after) = (
+        area(&mut points.iter().map(|&(_, width)| width)),
+        area(&mut widths.iter().copied()),
+    );
+    if after > 0.0 {
+        for width in &mut widths {
+            *width *= before / after;
+        }
+    }
+    (0..=last)
+        .map(|index| {
+            let centre = if index == 0 || index == last || broken[index - 1] || broken[index + 1] {
+                points[index].0
+            } else {
+                scaled(
+                    plus(
+                        plus(points[index - 1].0, points[index + 1].0),
+                        scaled(points[index].0, 2.0),
+                    ),
+                    0.25,
+                )
+            };
+            (centre, widths[index])
+        })
+        .collect()
+}
+
+/// Corners of the stream at each instant through the spine `streams` gives it, an instant with
+/// none taking the spine of the nearest instant before it with one, or else after it, with no
+/// width. Empty when no instant has a spine.
+fn outlined(streams: Vec<Option<Vec<(Point, f64)>>>) -> Vec<Vec<Point>> {
+    let Some(mut last) = streams.iter().flatten().next().cloned() else {
+        return Vec::new();
+    };
+    streams
+        .into_iter()
+        .map(|spine| {
+            match spine {
+                Some(spine) => last = spine,
+                None => last.iter_mut().for_each(|(_, width)| *width = 0.0),
+            }
+            band(&last)
+        })
+        .collect()
+}
+
+/// Corners of a band `spine` runs down the middle of, as wide as it says at each point.
+fn band(spine: &[(Point, f64)]) -> Vec<Point> {
+    let last = spine.len() - 1;
+    let side = |index: usize| {
+        let along = minus(
+            spine[(index + 1).min(last)].0,
+            spine[index.saturating_sub(1)].0,
+        );
+        let length = along.x.hypot(along.y);
+        if length > 1e-9 {
+            scaled(
+                Point::new(-along.y, along.x),
+                spine[index].1 / (2.0 * length),
+            )
+        } else {
+            Point::default()
+        }
+    };
+    (0..=last)
+        .map(|index| plus(spine[index].0, side(index)))
+        .chain(
+            (0..=last)
+                .rev()
+                .map(|index| minus(spine[index].0, side(index))),
+        )
+        .collect()
+}

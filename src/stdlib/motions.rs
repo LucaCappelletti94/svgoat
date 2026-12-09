@@ -36,7 +36,7 @@ impl Animation for Move {
                 "to",
                 ParamKind::Point,
                 None,
-                "Scene position for the asset origin.",
+                "Position for the asset origin, in the units the subject is placed in.",
             ),
             ParamSpec::new(
                 "by",

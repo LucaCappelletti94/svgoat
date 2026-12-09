@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::asset::Asset;
 use crate::geom::{Affine, Point, ViewBox};
+use crate::liquid::Liquid;
 use crate::params::{ParamValue, Params, Values};
 use crate::registry::Registry;
 use crate::time::{Ease, Easing, Spring};
@@ -202,7 +203,8 @@ pub trait Animation: Send + Sync {
 /// Where an instance sits in the scene: its asset origin at `at`, scaled by `scale`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
-    /// Scene position of the asset origin.
+    /// Position of the asset origin in the units the instance is placed in, the scene's for a
+    /// free instance and those of what carries it for an attached or contained one.
     pub at: Point,
     /// Uniform scale.
     pub scale: f64,
@@ -239,6 +241,8 @@ pub struct Target<'a> {
     pub placement: Placement,
     /// Colour slot bindings of the instance.
     pub slots: &'a BTreeMap<String, String>,
+    /// How the liquid of the instance moves, absent when it moves as [`Liquid::default`] does.
+    pub liquid: Option<&'a Liquid>,
 }
 
 /// What an overlay draws.
@@ -414,6 +418,8 @@ pub struct AnimationContext<'a> {
     pub(crate) values: &'a Values,
     pub(crate) registry: &'a Registry,
     pub(crate) earlier: &'a dyn Fn(&TargetPath, f64) -> Pose,
+    pub(crate) liquid: &'a dyn Fn(usize, f64) -> Option<f64>,
+    pub(crate) placed_in: &'a dyn Fn(usize, f64) -> Affine,
     pub(crate) out: StepOutput,
 }
 
@@ -549,7 +555,27 @@ impl<'a> AnimationContext<'a> {
         (self.earlier)(path, time)
     }
 
-    /// Scene position of target `index`'s origin at `time`, from earlier steps.
+    /// Area of the liquid target `index` holds at `time` in the units of its `liquid` part, as
+    /// earlier steps leave it once liquid has flowed in and out, absent when that part lies in no
+    /// clip.
+    #[must_use]
+    pub fn liquid_before(&self, index: usize, time: f64) -> Option<f64> {
+        (self.liquid)(index, time)
+    }
+
+    /// Scene frame of the units target `index` is placed in at `time`, from earlier steps, the
+    /// scene's own for a free target and those of what carries it for an attached or contained
+    /// one.
+    ///
+    /// # Errors
+    /// [`AnimError`] when the target is missing.
+    pub fn placed_in(&self, index: usize, time: f64) -> Result<Affine, AnimError> {
+        self.target(index)?;
+        Ok((self.placed_in)(index, time))
+    }
+
+    /// Position of target `index`'s origin at `time`, from earlier steps, in the units it is placed
+    /// in, those [`AnimationContext::placed_in`] places in the scene.
     ///
     /// # Errors
     /// [`AnimError`] when the target is missing.

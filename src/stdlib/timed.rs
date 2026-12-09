@@ -7,7 +7,7 @@ use crate::animation::{
     TargetReq,
 };
 use crate::asset::AssetInfo;
-use crate::geom::Point;
+use crate::geom::{Affine, Point};
 use crate::params::{ParamValue, Params};
 use crate::registry::Registry;
 use crate::time::Easing;
@@ -98,7 +98,7 @@ const LIFTED: f64 = 1.5;
 const THREAD: f64 = 0.15;
 const TURNS: f64 = 1.0;
 const RIB_STEP: f64 = 6.0;
-const ON_SEAT: f64 = 1e-6;
+pub(crate) const ON_SEAT: f64 = 1e-6;
 const MARGIN: f64 = 10.0;
 const CLEARANCE: f64 = 1.0;
 const PINCH: f64 = 2.0;
@@ -222,15 +222,28 @@ fn give_param() -> ParamSpec {
 }
 
 /// A bracket drawn as a north-west corner, at its corner of the box around the places of the
-/// brackets of its step.
+/// brackets of its step, its place in the scene, in units `from_scene` maps the scene to and
+/// `scale` times as long.
 struct Bracket {
     path: TargetPath,
     place: Point,
+    from_scene: Affine,
+    scale: f64,
     east: bool,
     south: bool,
 }
 
 impl Bracket {
+    /// Move in the units the bracket is placed in that takes it by `by` in the scene.
+    fn carried(&self, by: Point) -> Point {
+        let (from, to) = (
+            self.from_scene.apply(self.place),
+            self.from_scene
+                .apply(Point::new(self.place.x + by.x, self.place.y + by.y)),
+        );
+        Point::new(to.x - from.x, to.y - from.y)
+    }
+
     /// `reach` away from the box along both axes, on the side the bracket stands at.
     fn outward(&self, reach: f64) -> Point {
         Point::new(
@@ -255,19 +268,29 @@ impl Bracket {
     }
 }
 
-/// The targets from `first` on as brackets, each at its place at `time` from earlier steps.
-fn brackets(context: &AnimationContext<'_>, first: usize, time: f64) -> Vec<Bracket> {
-    let places: Vec<Point> = (first..)
+/// The targets from `first` on as brackets, each at its place at `time` from earlier steps,
+/// failing when what carries one flattens the plane.
+fn brackets(
+    context: &AnimationContext<'_>,
+    first: usize,
+    time: f64,
+) -> Result<Vec<Bracket>, AnimError> {
+    let placed = (first..)
         .zip(context.targets().iter().skip(first))
         .map(|(index, bracket)| {
+            let carrier = context.placed_in(index, time)?;
+            let from_scene = carrier
+                .inverse()
+                .ok_or_else(|| AnimError("what carries a bracket is flattened".into()))?;
             let pose = context.pose_before(&TargetPath::Root(index), time);
-            Point::new(
+            let place = carrier.apply(Point::new(
                 bracket.placement.at.x + pose.translate_x,
                 bracket.placement.at.y + pose.translate_y,
-            )
+            ));
+            Ok((place, from_scene, carrier.length_scale()))
         })
-        .collect();
-    let (low, high) = places.iter().fold(
+        .collect::<Result<Vec<_>, AnimError>>()?;
+    let (low, high) = placed.iter().map(|(place, ..)| place).fold(
         (
             Point::new(f64::INFINITY, f64::INFINITY),
             Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
@@ -280,15 +303,17 @@ fn brackets(context: &AnimationContext<'_>, first: usize, time: f64) -> Vec<Brac
         },
     );
     let middle = Point::new(f64::midpoint(low.x, high.x), f64::midpoint(low.y, high.y));
-    (first..)
-        .zip(places)
-        .map(|(index, place)| Bracket {
+    Ok((first..)
+        .zip(placed)
+        .map(|(index, (place, from_scene, scale))| Bracket {
             path: TargetPath::Root(index),
             place,
+            from_scene,
+            scale,
             east: place.x > middle.x,
             south: place.y > middle.y,
         })
-        .collect()
+        .collect())
 }
 
 /// Pops `brackets` at the start of the step while each closes on its place from `open` units
@@ -545,7 +570,7 @@ impl Animation for ReadCode {
                 Key::new(crossed, travel),
             ],
         );
-        let brackets = brackets(context, 1, start);
+        let brackets = brackets(context, 1, start)?;
         close_in(context, brackets, open, POP);
         Ok(())
     }
@@ -577,14 +602,15 @@ impl Animation for Frame {
         let margin = context.number("margin", MARGIN);
         let view = context.view_box();
         let (start, end) = (context.start(), context.end());
-        let brackets = brackets(context, 0, start);
+        let brackets = brackets(context, 0, start)?;
         let lowest = brackets
             .iter()
             .map(|bracket| bracket.place.y)
             .fold(f64::NEG_INFINITY, f64::max);
         for (bracket, target) in brackets.into_iter().zip(context.targets()) {
             let drawing = target.asset.info();
-            let reach = target.placement.scale
+            let reach = bracket.scale
+                * target.placement.scale
                 * (drawing.view_box.right() - drawing.origin.x)
                     .max(drawing.view_box.bottom() - drawing.origin.y);
             let away = Point::new(
@@ -599,31 +625,39 @@ impl Animation for Frame {
                     view.y - margin
                 },
             );
-            let leave = bracket
-                .outward(view.bottom() + CLEARANCE + reach - lowest)
-                .y;
+            let leave = bracket.carried(Point::new(
+                0.0,
+                bracket
+                    .outward(view.bottom() + CLEARANCE + reach - lowest)
+                    .y,
+            ));
+            let waiting = bracket.carried(Point::new(
+                away.x - bracket.place.x,
+                away.y - bracket.place.y,
+            ));
             bracket.turn(context, start);
-            for (prop, far, place) in [
-                (Prop::TranslateX, away.x, bracket.place.x),
-                (Prop::TranslateY, away.y, bracket.place.y),
-            ] {
+            for (prop, waiting) in [(Prop::TranslateX, waiting.x), (Prop::TranslateY, waiting.y)] {
                 context.change(
                     bracket.path.clone(),
                     prop,
                     vec![
-                        Key::new(start, far - place).eased(ARRIVE),
+                        Key::new(start, waiting).eased(ARRIVE),
                         Key::new(start + ARRIVAL, 0.0),
                     ],
                 );
             }
-            context.change(
-                bracket.path,
-                Prop::TranslateY,
-                vec![
-                    Key::new(end - LEAVING, 0.0).eased(GLIDE),
-                    Key::new(end, leave),
-                ],
-            );
+            for (prop, leave) in [(Prop::TranslateX, leave.x), (Prop::TranslateY, leave.y)] {
+                if leave.abs() > f64::EPSILON {
+                    context.change(
+                        bracket.path.clone(),
+                        prop,
+                        vec![
+                            Key::new(end - LEAVING, 0.0).eased(GLIDE),
+                            Key::new(end, leave),
+                        ],
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -652,7 +686,7 @@ impl Animation for Focus {
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         long_enough(context, ARRIVAL + BRACKETS_OUT)?;
         let open = context.number("open", OPEN);
-        let brackets = brackets(context, 0, context.start());
+        let brackets = brackets(context, 0, context.start())?;
         close_in(context, brackets, open, ARRIVAL);
         Ok(())
     }
@@ -688,7 +722,7 @@ impl Animation for Shutter {
             TargetPath::Root(0),
             shown(shot, end - GLINT_OUT, end),
         );
-        for bracket in brackets(context, 1, start) {
+        for bracket in brackets(context, 1, start)? {
             let out = bracket.outward(pinch);
             for (prop, out) in [(Prop::TranslateX, out.x), (Prop::TranslateY, out.y)] {
                 context.change(

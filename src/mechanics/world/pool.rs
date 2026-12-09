@@ -1,7 +1,7 @@
 //! A liquid held in a container of the world, which lifts and holds back the bodies lying in it,
 //! rises by what of them lies under its surface, and swings as they push through it.
 
-use crate::geom::{Affine, Point, clip_convex};
+use crate::geom::{Affine, Point, clip_convex, moments};
 use crate::liquid::{
     Bed, Instant, Liquid, Motion, Packing, Pull, Push, Sediment, Shape, Sloshing, Surface, Swing,
     Vessel,
@@ -62,39 +62,9 @@ pub(crate) struct Pool {
     /// Where the pivot lay at the two frame boundaries before the one last readied, the older
     /// first, while the carrying body moves free of keys.
     trail: Option<[Point; 2]>,
-    /// Impulses the bodies put on the liquid over this frame, each with the point it acts at.
-    impulses: Vec<(Point, Point)>,
-}
-
-/// Area, centroid, and second moment about the centroid of the polygon `polygon`, absent when it
-/// encloses no area.
-fn moments(polygon: &[Point]) -> Option<(f64, Point, f64)> {
-    let &origin = polygon.first()?;
-    let (mut twice, mut x, mut y, mut spread) = (0.0, 0.0, 0.0, 0.0);
-    for (&corner, &next) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
-        let (start, end) = (sub(corner, origin), sub(next, origin));
-        let cross = start.x * end.y - end.x * start.y;
-        twice += cross;
-        x += (start.x + end.x) * cross;
-        y += (start.y + end.y) * cross;
-        spread += (start.x * start.x
-            + start.x * end.x
-            + end.x * end.x
-            + start.y * start.y
-            + start.y * end.y
-            + end.y * end.y)
-            * cross;
-    }
-    let area = twice / 2.0;
-    (area.abs() > 1e-9).then(|| {
-        let centre = Point::new(x / (6.0 * area), y / (6.0 * area));
-        let about = spread / 12.0 - area * (centre.x * centre.x + centre.y * centre.y);
-        (
-            area.abs(),
-            Point::new(origin.x + centre.x, origin.y + centre.y),
-            about.abs(),
-        )
-    })
+    /// Impulses the bodies put on the liquid over this frame, each with the point it acts at and
+    /// the width across the surface of what it acts on.
+    impulses: Vec<(Point, Point, f64)>,
 }
 
 impl Pool {
@@ -262,7 +232,12 @@ impl Pool {
     /// at the frame boundary last readied.
     pub(crate) fn sloshing(&self, instants: Vec<Option<Instant>>) -> Sloshing {
         let (end, sediment) = self.state();
-        Sloshing::new(instants, end, self.sediment.clone().zip(sediment))
+        Sloshing::new(
+            instants,
+            end,
+            self.liquid.carries.clone(),
+            self.sediment.clone().zip(sediment).unzip(),
+        )
     }
 
     /// Lifts and holds back each body lying in the liquid over a substep of `step` seconds, by
@@ -289,7 +264,8 @@ impl Pool {
                 continue;
             }
             for hull in bodies[index].placed_hulls() {
-                let Some((area, centre, spread)) = moments(&clip_convex(&region, &hull)) else {
+                let under = clip_convex(&region, &hull);
+                let Some((area, centre, spread)) = moments(&under) else {
                     continue;
                 };
                 let offset = sub(centre, bodies[index].placing.position);
@@ -310,7 +286,11 @@ impl Pool {
                 let slowed = scaled(direction, impulse);
                 bodies[index].kick(offset, scaled(slowed, -1.0));
                 bodies[carrier].kick(held, slowed);
-                self.impulses.push((centre, slowed));
+                let width = readied
+                    .shape
+                    .as_ref()
+                    .map_or(0.0, |shape| shape.breadth(under.iter().copied()));
+                self.impulses.push((centre, slowed, width));
                 let turning = bodies[index].spin - bodies[carrier].spin;
                 let inverse = bodies[index].inverse_inertia() + bodies[carrier].inverse_inertia();
                 debug_assert!(inverse > 0.0, "a body lying in a liquid turns free");
@@ -330,9 +310,12 @@ impl Pool {
         let pushes: Vec<Push> = self
             .impulses
             .drain(..)
-            .map(|(at, impulse)| Push {
+            .map(|(at, impulse, width)| Push {
                 at,
                 force: scaled(impulse, 1.0 / length),
+                width,
+                plunge: 0.0,
+                lasting: true,
             })
             .collect();
         self.motion.advance(
@@ -344,29 +327,6 @@ impl Pool {
         );
         if let (Some(packing), Some(shape)) = (&mut self.packing, readied.shape.as_ref()) {
             packing.sink(&self.vessel, (&readied.frame, &readied.pull), shape, length);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_square_has_its_area_middle_and_spread_whichever_way_it_winds() {
-        let square = [
-            Point::new(2.0, 2.0),
-            Point::new(6.0, 2.0),
-            Point::new(6.0, 6.0),
-            Point::new(2.0, 6.0),
-        ];
-        let mut reversed = square;
-        reversed.reverse();
-        for polygon in [square, reversed] {
-            let (area, centre, spread) = moments(&polygon).expect("A square encloses area.");
-            assert!((area - 16.0).abs() < 1e-9, "{area}");
-            assert!(centre.distance(Point::new(4.0, 4.0)) < 1e-9, "{centre:?}");
-            assert!((spread - 16.0 * 32.0 / 12.0).abs() < 1e-9, "{spread}");
         }
     }
 }

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
 use crate::grains::Heap;
-use crate::liquid::{Sediment, Swing};
+use crate::liquid::{Carried, Sediment, Swing};
 use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
 
@@ -124,6 +124,9 @@ pub struct InstanceState {
     /// Where the solid the liquid of its `liquid` part carries lies, absent when it carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sediment: Option<Sediment>,
+    /// The solid the liquid of its `liquid` part carries, absent when it carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carries: Option<Carried>,
     /// How its bodies move, absent when it states no mechanics or rests in its drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Bodies>,
@@ -349,8 +352,8 @@ fn grains_difference(
     })
 }
 
-/// How the liquid of `before` and of `after` move and where the solid they carry lies as text,
-/// when they differ.
+/// How the liquid of `before` and of `after` move, what solid they carry and where it lies as
+/// text, when they differ.
 fn liquid_difference(
     before: &InstanceState,
     after: &InstanceState,
@@ -361,22 +364,29 @@ fn liquid_difference(
         (Some(before), Some(after)) => before.close(after, tolerance),
         _ => false,
     };
-    let lies = match (&before.sediment, &after.sediment) {
-        (None, None) => true,
-        (Some(before), Some(after)) => before.close(after),
-        _ => false,
-    };
+    let lies = before.carries == after.carries
+        && match (&before.sediment, &after.sediment) {
+            (None, None) => true,
+            (Some(before), Some(after)) => before.close(after),
+            _ => false,
+        };
     let text = |state: &InstanceState| {
         let moving = state.swing.as_ref().map_or_else(
             || "at rest".to_owned(),
             |swing| format!("tilted {:.1}°", swing.tilt.to_degrees()),
         );
+        let carrying = state.carries.as_ref().map_or_else(String::new, |carried| {
+            format!(
+                " carrying {} of {} sinking at {}",
+                carried.share, carried.paint, carried.sedimentation
+            )
+        });
         match &state.sediment {
             Some(sediment) => format!(
-                "{moving} over a pellet of {:.2} under {:.2} turbid",
+                "{moving} over a pellet of {:.2} under {:.2} turbid{carrying}",
                 sediment.pellet, sediment.afloat
             ),
-            None => moving,
+            None => format!("{moving}{carrying}"),
         }
     };
     (!(moves && lies)).then(|| format!("liquid {} → {}", text(before), text(after)))
@@ -677,6 +687,7 @@ mod tests {
             parts: BTreeMap::new(),
             swing: None,
             sediment: None,
+            carries: None,
             bodies: None,
             heap: None,
             piece: None,

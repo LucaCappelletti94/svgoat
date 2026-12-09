@@ -51,7 +51,7 @@ fn setup() -> (Registry, Theme) {
 
 fn scenario(motion: &str, params: Params) -> StandardScene {
     let (registry, theme) = setup();
-    let targets = if matches!(motion, "pour" | "dispense") {
+    let targets = if motion == "pour" {
         vec!["subject", "destination"]
     } else {
         vec!["subject"]
@@ -119,44 +119,6 @@ fn spin_finishes_requested_turns() {
             .pose_at(4.0)
             .rotate,
         1080.0,
-    );
-}
-
-#[test]
-fn pour_transfers_level_and_restores_source() {
-    let scene = scenario("pour", Params::new().with("from", 0.2).with("to", 0.8));
-    near(
-        scene.exit_state().instances["destination"].parts["liquid"].scale_y,
-        0.8,
-    );
-    assert!(
-        scene.timeline().tracks["subject"]
-            .pose_at(4.0)
-            .is_identity_transform()
-    );
-    assert!(
-        scene.timeline().tracks["subject--part-liquid"]
-            .pose_at(4.0)
-            .scale_y
-            < 1.0
-    );
-}
-
-#[test]
-fn dispense_draws_requested_drops_and_raises_level() {
-    let scene = scenario("dispense", Params::new().with("drops", 4.0).with("to", 0.7));
-    near(
-        scene.exit_state().instances["destination"].parts["liquid"].scale_y,
-        0.7,
-    );
-    assert_eq!(
-        scene
-            .timeline()
-            .tracks
-            .keys()
-            .filter(|name| name.starts_with("ov"))
-            .count(),
-        4
     );
 }
 
@@ -492,7 +454,7 @@ fn invalid_motion_parameters_report_the_cause() {
         let error = variant(motion, params, SUBJECT, &["subject"]).unwrap_err();
         assert!(error.to_string().contains(message), "{motion} {error}");
     }
-    for motion in ["move", "cross-fade", "pour", "dispense"] {
+    for motion in ["move", "cross-fade", "pour", "draw", "expel"] {
         assert!(
             matches!(
                 variant(motion, Params::new(), SUBJECT, &[]),
@@ -505,6 +467,7 @@ fn invalid_motion_parameters_report_the_cause() {
 
 #[test]
 fn process_rejects_nonfinite_parameters() {
+    let source = SUBJECT.replace("anchor-label", "anchor-tip");
     for (motion, parameter) in [
         ("settle", "amplitude"),
         ("shake", "frequency"),
@@ -512,11 +475,12 @@ fn process_rejects_nonfinite_parameters() {
         ("spin", "turns"),
         ("fill", "from"),
         ("drain", "to"),
-        ("pour", "to"),
-        ("dispense", "drops"),
+        ("pour", "keep"),
+        ("draw", "amount"),
+        ("expel", "amount"),
     ] {
         for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let targets = if matches!(motion, "pour" | "dispense") {
+            let targets = if motion == "pour" {
                 vec!["subject", "destination"]
             } else {
                 vec!["subject"]
@@ -524,7 +488,7 @@ fn process_rejects_nonfinite_parameters() {
             let error = variant(
                 motion,
                 Params::new().with(parameter, value),
-                SUBJECT,
+                &source,
                 &targets,
             )
             .unwrap_err();
@@ -564,28 +528,22 @@ fn shake_moves_the_selected_part_and_rests_without_frequency() {
 }
 
 #[test]
-fn pour_tilts_toward_left_destination_and_warns_without_liquid() {
-    let source = SUBJECT.replace("part-liquid", "part-water");
-    let built = variant("pour", Params::new(), &source, &["subject", "destination"]).unwrap();
-    assert!(built.diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .contains("destination has no liquid part")
-    }));
-    near(
-        built.output.timeline().tracks["subject"]
-            .pose_at(2.0)
-            .rotate,
-        -55.0,
-    );
-    near(
-        built.output.timeline().tracks["ov0"].pose_at(2.0).opacity,
-        1.0,
+fn pour_and_tools_need_their_anchors_and_a_clipped_liquid() {
+    let error = variant("pour", Params::new(), SUBJECT, &["subject", "destination"]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("source has no liquid inside a clip"),
+        "{error}"
     );
     let source = SUBJECT.replace("anchor-mouth", "anchor-other");
-    for motion in ["pour", "dispense"] {
+    assert!(matches!(
+        variant("pour", Params::new(), &source, &["subject", "destination"]),
+        Err(BuildError::MissingPart { kind: "anchor", .. })
+    ));
+    for motion in ["draw", "expel"] {
         assert!(matches!(
-            variant(motion, Params::new(), &source, &["subject", "destination"]),
+            variant(motion, Params::new(), SUBJECT, &["subject"]),
             Err(BuildError::MissingPart { kind: "anchor", .. })
         ));
     }
