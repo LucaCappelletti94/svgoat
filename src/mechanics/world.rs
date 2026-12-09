@@ -591,7 +591,7 @@ pub(crate) struct World {
     /// Damping of each tree of bodies the active joints hold together, over this frame.
     dampers: Vec<Damper>,
     /// Joints by which a keyed body pulls a point of a tree, left out of the trees the dampers
-    /// damp and damped on their own.
+    /// damp and damped on their own. The dampers leave the speed of a point a rigid one holds.
     pulls: Vec<usize>,
 }
 
@@ -732,9 +732,27 @@ impl World {
                 held[joint.child] = true;
             }
         }
+        let pinned: Vec<(usize, Point)> = self
+            .pulls
+            .iter()
+            .map(|&pull| &self.joints[pull])
+            .filter(|joint| joint.active && joint.linear_compliance == 0.0)
+            .map(|joint| {
+                let body = &self.bodies[joint.child];
+                (
+                    joint.child,
+                    add(
+                        body.placing.position,
+                        turned(joint.child_anchor, body.placing.angle),
+                    ),
+                )
+            })
+            .collect();
         (0..self.bodies.len())
             .filter(|&root| !held[root] && !children[root].is_empty())
-            .filter_map(|root| Damper::new(&self.bodies, &self.joints, &children, root, step))
+            .filter_map(|root| {
+                Damper::new(&self.bodies, &self.joints, &children, root, &pinned, step)
+            })
             .collect()
     }
 
@@ -1128,8 +1146,8 @@ impl Way {
     }
 }
 
-/// Damping of the joints of one tree of bodies, the tree moving only the ways its joints let it,
-/// so each joint's damping meets the inertia it swings.
+/// Damping of the joints of one tree of bodies, the tree moving only the ways its joints let it
+/// and its rigid pulls leave it, so each joint's damping meets the inertia it swings.
 #[derive(Debug, Clone)]
 struct Damper {
     ways: Vec<Way>,
@@ -1138,16 +1156,21 @@ struct Damper {
     /// Lower triangle, row by row, of the Cholesky factor of the inertia of the tree over its ways
     /// plus its damping over a substep.
     factor: Vec<f64>,
+    /// Changes over the ways that move a point a rigid pull holds, orthonormal under that
+    /// inertia, each with that inertia times it.
+    pinned: Vec<(Vec<f64>, Vec<f64>)>,
 }
 
 impl Damper {
     /// Damping of the tree of `bodies` held from `root` through the joints each body is the
-    /// parent of, `children`, over substeps of `step` seconds, none when nothing damps it.
+    /// parent of, `children`, over substeps of `step` seconds, none when nothing damps it. Each
+    /// of `pinned`, a body and a point of it a rigid pull holds, keeps its speed as it damps.
     fn new(
         bodies: &[Body],
         joints: &[Joint],
         children: &[Vec<usize>],
         root: usize,
+        pinned: &[(usize, Point)],
         step: f64,
     ) -> Option<Self> {
         let mut ways = Vec::new();
@@ -1218,11 +1241,53 @@ impl Damper {
             matrix[index * count + index] += step * way.damping;
         }
         let factor = cholesky(matrix, count);
-        Some(Self {
+        let mut damper = Self {
             ways,
             bodies: moved,
             factor,
-        })
+            pinned: Vec::new(),
+        };
+        for &(body, point) in pinned {
+            damper.pin(body, point);
+        }
+        Some(damper)
+    }
+
+    /// Keeps the speed of `point` of `body` as the tree is damped, when the tree carries `body`.
+    fn pin(&mut self, body: usize, point: Point) {
+        let Some((_, position, carried)) = self.bodies.iter().find(|(entry, ..)| *entry == body)
+        else {
+            return;
+        };
+        let arm = sub(point, *position);
+        for axis in [Point::new(1.0, 0.0), Point::new(0.0, 1.0)] {
+            let mut image = vec![0.0; self.ways.len()];
+            for &way in carried {
+                let (velocity, spin) = self.ways[way].motion(*position);
+                image[way] = dot(axis, add(velocity, scaled(Point::new(-arm.y, arm.x), spin)));
+            }
+            let mut change = image.clone();
+            substitute(&self.factor, &mut change);
+            let size = dot_all(&change, &image);
+            for (earlier, earlier_image) in &self.pinned {
+                let along = dot_all(earlier, &image);
+                for (value, earlier) in change.iter_mut().zip(earlier) {
+                    *value -= along * earlier;
+                }
+                for (value, earlier) in image.iter_mut().zip(earlier_image) {
+                    *value -= along * earlier;
+                }
+            }
+            let left = dot_all(&change, &image);
+            if left <= 1e-12 * size {
+                continue;
+            }
+            let scale = 1.0 / left.sqrt();
+            for value in change.iter_mut().chain(image.iter_mut()) {
+                *value *= scale;
+            }
+            self.pinned.push((change, image));
+        }
     }
 
     /// Slows the ways the joints of the tree give by their damping over a substep of `step`
@@ -1253,18 +1318,12 @@ impl Damper {
                 -step * way.damping * rate
             })
             .collect();
-        let count = self.ways.len();
-        for row in 0..count {
-            let known: f64 = (0..row)
-                .map(|column| self.factor[row * count + column] * change[column])
-                .sum();
-            change[row] = (change[row] - known) / self.factor[row * count + row];
-        }
-        for row in (0..count).rev() {
-            let known: f64 = (row + 1..count)
-                .map(|below| self.factor[below * count + row] * change[below])
-                .sum();
-            change[row] = (change[row] - known) / self.factor[row * count + row];
+        substitute(&self.factor, &mut change);
+        for (pinned, image) in &self.pinned {
+            let along = dot_all(image, &change);
+            for (value, pinned) in change.iter_mut().zip(pinned) {
+                *value -= along * pinned;
+            }
         }
         for (body, position, carried) in &self.bodies {
             let body = &mut bodies[*body];
@@ -1275,6 +1334,33 @@ impl Damper {
             }
         }
     }
+}
+
+/// Solves the system whose lower Cholesky factor, row by row, is `factor` against `values` in
+/// place.
+fn substitute(factor: &[f64], values: &mut [f64]) {
+    let count = values.len();
+    for row in 0..count {
+        let known: f64 = (0..row)
+            .map(|column| factor[row * count + column] * values[column])
+            .sum();
+        values[row] = (values[row] - known) / factor[row * count + row];
+    }
+    for row in (0..count).rev() {
+        let known: f64 = (row + 1..count)
+            .map(|below| factor[below * count + row] * values[below])
+            .sum();
+        values[row] = (values[row] - known) / factor[row * count + row];
+    }
+}
+
+/// Sum of the products of `first` and `second` taken in step.
+fn dot_all(first: &[f64], second: &[f64]) -> f64 {
+    first
+        .iter()
+        .zip(second)
+        .map(|(one, other)| one * other)
+        .sum()
 }
 
 /// Solution of the first `count` rows and columns of `matrix` against `right`, zero past them,
