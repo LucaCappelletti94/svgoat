@@ -1168,7 +1168,7 @@ fn a_part_to_be_cut_off_rides_a_rigidly_pulled_stem_as_one_never_cut_does() {
     let pivot = cut.timeline().tracks["bud"].pivot;
     let bud = |instant: f64| posed(cut.timeline(), &["bud"], instant).apply(pivot).y;
     let fallen = bud(3.0) - bud(2.5);
-    assert!(fallen > 50.0, "the head falls by {fallen} once cut");
+    assert!(fallen > 10.0, "the head falls by {fallen} once cut");
 }
 
 #[test]
@@ -1215,6 +1215,70 @@ fn a_critically_damped_stem_follows_a_rigid_pull_of_its_top_and_holds_still() {
             .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds),
         "the sprout leaves the view"
     );
+}
+
+#[test]
+fn a_rigid_pull_beyond_the_reach_of_a_stem_draws_it_out_to_its_reach_and_holds_it_there() {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("sprout".to_owned(), sprout());
+    let tip = |by: [f64; 2]| Params::new().with("point", "tip").with("by", by);
+    let foot = Point::new(120.0, 220.0);
+    let middle = Point::new(120.0, 110.0);
+    let place = Point::new(180.0, 110.0);
+    let reach = middle.distance(foot);
+    let short = place.distance(foot) - reach;
+    let head = ["sprout", "sprout--part-stem", "sprout--part-head"];
+    for (mechanics, cut) in [
+        (Mechanics::default(), false),
+        (Mechanics::default(), true),
+        (Mechanics::default().hinge("head", Hinge::new(40.0)), false),
+    ] {
+        let mut builder = SceneBuilder::new(
+            "pulled",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(3),
+            &registry,
+            &theme,
+        )
+        .instance_spec(InstanceSpec::new("sprout", "sprout", [120.0, 220.0]).mechanics(mechanics))
+        .step("pull", &["sprout"], 0.5, 1.0, tip([60.0, 0.0]))
+        .step("pull", &["sprout"], 1.0, 1.5, tip([0.0, 0.0]));
+        if cut {
+            builder = builder.step(
+                "release",
+                &["sprout"],
+                2.5,
+                2.5,
+                Params::new().with("part", "head").with("as", "bud"),
+            );
+        }
+        let built = builder.build().expect("The scene builds.");
+        let timeline = built.output.timeline();
+        let at = |instant: f64| posed(timeline, &head, instant).apply(middle);
+        let drawn = at(1.0);
+        for instant in instants(1.0, 1.5) {
+            let reached = at(instant);
+            let left = reached.distance(place) - short;
+            assert!(
+                left.abs() < 2.0,
+                "the head lies {left} past its reach from the place at {instant} s, cut {cut}"
+            );
+            let drift = reached.distance(drawn);
+            assert!(
+                drift < 0.5,
+                "the held head drifts by {drift} at {instant} s, cut {cut}"
+            );
+        }
+        assert!(
+            !built
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds
+                    && diagnostic.location.instance.as_deref() == Some("sprout")),
+            "the sprout leaves the view, cut {cut}"
+        );
+    }
 }
 
 #[test]

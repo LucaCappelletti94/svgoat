@@ -596,9 +596,12 @@ pub(crate) struct World {
     candidates: Vec<(usize, usize)>,
     /// Damping of each tree of bodies the active joints hold together, over this frame.
     dampers: Vec<Damper>,
-    /// Joints by which a keyed body pulls a point of a tree, left out of the trees the dampers
-    /// damp and damped on their own. The dampers leave the speed of a point a rigid one holds.
+    /// Joints by which a keyed body pulls a point of a tree, solved with the tree, left out of the
+    /// dampers and damped on their own.
     pulls: Vec<usize>,
+    /// Joints of each tree of bodies the active joints hold together, solved at once, over this
+    /// frame.
+    trees: Vec<Tree>,
 }
 
 impl World {
@@ -719,6 +722,7 @@ impl World {
             .collect();
         let step = length / f64::from(SUBSTEPS);
         self.dampers = self.dampers(step);
+        self.trees = self.trees();
         for substep in 0..SUBSTEPS {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
             self.substep(time + step * f64::from(substep), step, frame, progress);
@@ -749,27 +753,45 @@ impl World {
                 held[joint.child] = true;
             }
         }
-        let pinned: Vec<(usize, Point)> = self
-            .pulls
-            .iter()
-            .map(|&pull| &self.joints[pull])
-            .filter(|joint| joint.active && joint.linear_compliance == 0.0)
-            .map(|joint| {
-                let body = &self.bodies[joint.child];
-                (
-                    joint.child,
-                    add(
-                        body.placing.position,
-                        turned(joint.child_anchor, body.placing.angle),
-                    ),
-                )
-            })
-            .collect();
         (0..self.bodies.len())
             .filter(|&root| !held[root] && !children[root].is_empty())
-            .filter_map(|root| {
-                Damper::new(&self.bodies, &self.joints, &children, root, &pinned, step)
-            })
+            .filter_map(|root| Damper::new(&self.bodies, &self.joints, &children, root, step))
+            .collect()
+    }
+
+    /// Joints of each tree of bodies the active joints other than the pulls hold together, as
+    /// the bodies are keyed now. A tree hangs from a joint whose parent is keyed, or from a body
+    /// free to move that hangs from no joint.
+    fn trees(&self) -> Vec<Tree> {
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.bodies.len()];
+        let mut pulled: Vec<Vec<usize>> = vec![Vec::new(); self.bodies.len()];
+        let mut hung = vec![false; self.bodies.len()];
+        let mut roots = Vec::new();
+        for (index, joint) in self.joints.iter().enumerate() {
+            if !joint.active || self.bodies[joint.child].keyed.is_some() {
+                continue;
+            }
+            if self.pulls.contains(&index) {
+                pulled[joint.child].push(index);
+                continue;
+            }
+            hung[joint.child] = true;
+            if self.bodies[joint.parent].keyed.is_some() {
+                roots.push(Node::Joint(index));
+            } else {
+                children[joint.parent].push(index);
+            }
+        }
+        roots.extend(
+            (0..self.bodies.len())
+                .filter(|&body| {
+                    !hung[body] && (!children[body].is_empty() || !pulled[body].is_empty())
+                })
+                .map(|body| Node::Body(body, None)),
+        );
+        roots
+            .into_iter()
+            .map(|root| Tree::new(root, &children, &pulled, &self.bodies, &self.joints))
             .collect()
     }
 
@@ -805,8 +827,8 @@ impl World {
             body.placing.position = add(body.placing.position, scaled(body.velocity, step));
             body.placing.angle += body.spin * step;
         }
-        for index in 0..self.joints.len() {
-            self.solve_joint(index, step);
+        for tree in &mut self.trees {
+            tree.solve(&mut self.bodies, &self.joints, step);
         }
         let mut contacts = self.contacts();
         for contact in &mut contacts {
@@ -871,65 +893,6 @@ impl World {
             let impulse = scaled(normal, -rate * speed / (1.0 + rate * weight));
             self.bodies[child].kick(child_offset, impulse);
             self.bodies[parent].kick(parent_offset, scaled(impulse, -1.0));
-        }
-    }
-
-    /// Moves the two bodies of joint `index` by the one impulse that closes its gap and its turn
-    /// from its set together, each against its compliance over a substep of `step` seconds.
-    fn solve_joint(&mut self, index: usize, step: f64) {
-        let joint = &self.joints[index];
-        if !joint.active {
-            return;
-        }
-        let (parent, child) = (joint.parent, joint.child);
-        let (parent_offset, child_offset) = (
-            turned(joint.parent_anchor, self.bodies[parent].placing.angle),
-            turned(joint.child_anchor, self.bodies[child].placing.angle),
-        );
-        let gap = sub(
-            add(self.bodies[child].placing.position, child_offset),
-            add(
-                add(self.bodies[parent].placing.position, parent_offset),
-                joint.offset,
-            ),
-        );
-        let turning = joint.compliance.is_finite();
-        let mut matrix = [[0.0; 3]; 3];
-        for (body, offset) in [(parent, parent_offset), (child, child_offset)] {
-            let (mass, inertia) = (
-                self.bodies[body].inverse_mass(),
-                self.bodies[body].inverse_inertia(),
-            );
-            let lever = [-offset.y, offset.x];
-            for row in 0..2 {
-                for column in 0..2 {
-                    matrix[row][column] += inertia * lever[row] * lever[column];
-                }
-                matrix[row][row] += mass;
-                matrix[row][2] += inertia * lever[row];
-                matrix[2][row] += inertia * lever[row];
-            }
-            matrix[2][2] += inertia;
-        }
-        let softness = joint.linear_compliance / (step * step);
-        matrix[0][0] += softness;
-        matrix[1][1] += softness;
-        let count = if turning {
-            matrix[2][2] += joint.compliance / (step * step);
-            3
-        } else {
-            2
-        };
-        let error = [-gap.x, -gap.y, -(joint.angle(&self.bodies) - joint.set)];
-        let Some(impulse) = solved(matrix, error, count) else {
-            return;
-        };
-        let linear = Point::new(impulse[0], impulse[1]);
-        for (body, offset, sign) in [(parent, parent_offset, -1.0), (child, child_offset, 1.0)] {
-            let body = &mut self.bodies[body];
-            let (mass, inertia) = (body.inverse_mass(), body.inverse_inertia());
-            body.placing.position = add(body.placing.position, scaled(linear, sign * mass));
-            body.placing.angle += sign * inertia * (cross(offset, linear) + impulse[2]);
         }
     }
 
@@ -1166,8 +1129,8 @@ impl Way {
     }
 }
 
-/// Damping of the joints of one tree of bodies, the tree moving only the ways its joints let it
-/// and its rigid pulls leave it, so each joint's damping meets the inertia it swings.
+/// Damping of the joints of one tree of bodies, the tree moving only the ways its joints let it,
+/// so each joint's damping meets the inertia it swings.
 #[derive(Debug, Clone)]
 struct Damper {
     ways: Vec<Way>,
@@ -1176,21 +1139,16 @@ struct Damper {
     /// Lower triangle, row by row, of the Cholesky factor of the inertia of the tree over its ways
     /// plus its damping over a substep.
     factor: Vec<f64>,
-    /// Changes over the ways that move a point a rigid pull holds, orthonormal under that
-    /// inertia, each with that inertia times it.
-    pinned: Vec<(Vec<f64>, Vec<f64>)>,
 }
 
 impl Damper {
     /// Damping of the tree of `bodies` held from `root` through the joints each body is the
-    /// parent of, `children`, over substeps of `step` seconds, none when nothing damps it. Each
-    /// of `pinned`, a body and a point of it a rigid pull holds, keeps its speed as it damps.
+    /// parent of, `children`, over substeps of `step` seconds, none when nothing damps it.
     fn new(
         bodies: &[Body],
         joints: &[Joint],
         children: &[Vec<usize>],
         root: usize,
-        pinned: &[(usize, Point)],
         step: f64,
     ) -> Option<Self> {
         let mut ways = Vec::new();
@@ -1261,53 +1219,11 @@ impl Damper {
             matrix[index * count + index] += step * way.damping;
         }
         let factor = cholesky(matrix, count);
-        let mut damper = Self {
+        Some(Self {
             ways,
             bodies: moved,
             factor,
-            pinned: Vec::new(),
-        };
-        for &(body, point) in pinned {
-            damper.pin(body, point);
-        }
-        Some(damper)
-    }
-
-    /// Keeps the speed of `point` of `body` as the tree is damped, when the tree carries `body`.
-    fn pin(&mut self, body: usize, point: Point) {
-        let Some((_, position, carried)) = self.bodies.iter().find(|(entry, ..)| *entry == body)
-        else {
-            return;
-        };
-        let arm = sub(point, *position);
-        for axis in [Point::new(1.0, 0.0), Point::new(0.0, 1.0)] {
-            let mut image = vec![0.0; self.ways.len()];
-            for &way in carried {
-                let (velocity, spin) = self.ways[way].motion(*position);
-                image[way] = dot(axis, add(velocity, scaled(Point::new(-arm.y, arm.x), spin)));
-            }
-            let mut change = image.clone();
-            substitute(&self.factor, &mut change);
-            let size = dot_all(&change, &image);
-            for (earlier, earlier_image) in &self.pinned {
-                let along = dot_all(earlier, &image);
-                for (value, earlier) in change.iter_mut().zip(earlier) {
-                    *value -= along * earlier;
-                }
-                for (value, earlier) in image.iter_mut().zip(earlier_image) {
-                    *value -= along * earlier;
-                }
-            }
-            let left = dot_all(&change, &image);
-            if left <= 1e-12 * size {
-                continue;
-            }
-            let scale = 1.0 / left.sqrt();
-            for value in change.iter_mut().chain(image.iter_mut()) {
-                *value *= scale;
-            }
-            self.pinned.push((change, image));
-        }
+        })
     }
 
     /// Slows the ways the joints of the tree give by their damping over a substep of `step`
@@ -1339,12 +1255,6 @@ impl Damper {
             })
             .collect();
         substitute(&self.factor, &mut change);
-        for (pinned, image) in &self.pinned {
-            let along = dot_all(image, &change);
-            for (value, pinned) in change.iter_mut().zip(pinned) {
-                *value -= along * pinned;
-            }
-        }
         for (body, position, carried) in &self.bodies {
             let body = &mut bodies[*body];
             for &way in carried {
@@ -1354,6 +1264,317 @@ impl Damper {
             }
         }
     }
+}
+
+/// Three by three matrix, of which a block of a tree's system uses the leading rows and columns.
+type Block = [[f64; 3]; 3];
+
+/// A body or a joint of a tree.
+#[derive(Debug, Clone, Copy)]
+enum Node {
+    /// A body free to move, and the joint it hangs from in the tree.
+    Body(usize, Option<usize>),
+    /// A joint whose child is a body of the tree and whose parent is too, or is keyed.
+    Joint(usize),
+    /// A pull on a body of the tree, hanging from that body.
+    Pull(usize),
+}
+
+/// One node's share of the system of a tree, as it is solved.
+#[derive(Debug, Clone, Copy, Default)]
+struct Share {
+    /// Rows of the node, three for a body and two or three for a joint.
+    size: usize,
+    diagonal: Block,
+    /// The node's rows of the columns of the node it hangs from.
+    coupling: Block,
+    /// The diagonal solved against the coupling.
+    link: Block,
+    /// Right side, then the solution.
+    value: [f64; 3],
+    /// Impulse of a joint over the passes of this substep.
+    impulse: [f64; 3],
+    /// Impulse of a joint over the substep before.
+    tension: [f64; 3],
+    /// Turning stiffness the tensions of the joints of a body add to it.
+    stiffening: f64,
+}
+
+/// Solves of a tree's system in one substep, most.
+const MOST_TREE_PASSES: usize = 64;
+
+/// Gap in scene units or turn in radians a joint that lets it open by nothing may keep after a
+/// substep.
+const PIN_TOLERANCE: f64 = 1e-6;
+
+/// The bodies free to move of one tree, the joints between them and the pulls on them, whose gaps
+/// and turns are closed together by solves of the system of the bodies' masses and the joints'
+/// rows, which the tree keeps free of fill when its leaves are solved first.
+///
+/// A rigid pull yields as a spring that moves the mass of the whole tree across its gap in one
+/// substep, so a point pulled beyond the reach of the tree stops at that reach. The impulse each
+/// joint bore over the substep before stiffens the turn of the bodies it holds where it draws
+/// their points outward, as tension keeps a stretched chain straight.
+#[derive(Debug, Clone)]
+struct Tree {
+    /// Each node, leaves first, with the place in this list of the node it hangs from.
+    nodes: Vec<(Node, Option<usize>)>,
+    shares: Vec<Share>,
+    mass: f64,
+}
+
+impl Tree {
+    /// The tree of `bodies` hanging from `root` through the joints each body is the parent of,
+    /// `children`, and bearing the pulls on each body, `pulled`.
+    fn new(
+        root: Node,
+        children: &[Vec<usize>],
+        pulled: &[Vec<usize>],
+        bodies: &[Body],
+        joints: &[Joint],
+    ) -> Self {
+        let mut nodes = vec![(root, None)];
+        let mut next = 0;
+        while let Some(&(node, _)) = nodes.get(next) {
+            match node {
+                Node::Body(body, _) => {
+                    nodes.extend(
+                        children[body]
+                            .iter()
+                            .map(|&joint| (Node::Joint(joint), Some(next))),
+                    );
+                    nodes.extend(
+                        pulled[body]
+                            .iter()
+                            .map(|&joint| (Node::Pull(joint), Some(next))),
+                    );
+                }
+                Node::Joint(joint) => {
+                    nodes.push((Node::Body(joints[joint].child, Some(joint)), Some(next)));
+                }
+                Node::Pull(_) => {}
+            }
+            next += 1;
+        }
+        let last = nodes.len() - 1;
+        nodes.reverse();
+        for (_, parent) in &mut nodes {
+            *parent = parent.map(|place| last - place);
+        }
+        let mass = nodes
+            .iter()
+            .filter_map(|&(node, _)| match node {
+                Node::Body(body, _) => Some(bodies[body].mass),
+                Node::Joint(_) | Node::Pull(_) => None,
+            })
+            .sum();
+        Self {
+            shares: vec![Share::default(); nodes.len()],
+            nodes,
+            mass,
+        }
+    }
+
+    /// Moves the bodies of the tree by the impulses that close the gaps and the turns from their
+    /// sets of all its joints and pulls at once, each against its compliance over a substep of
+    /// `step` seconds.
+    fn solve(&mut self, bodies: &mut [Body], joints: &[Joint], step: f64) {
+        for share in &mut self.shares {
+            *share = Share {
+                tension: share.impulse,
+                ..Share::default()
+            };
+        }
+        for pass in 0..MOST_TREE_PASSES {
+            let left = self.gather(bodies, joints, step);
+            if pass > 0 && left <= PIN_TOLERANCE {
+                return;
+            }
+            if self.eliminate().is_none() {
+                return;
+            }
+            for (&(node, _), share) in self.nodes.iter().zip(&mut self.shares) {
+                match node {
+                    Node::Body(body, _) => {
+                        let body = &mut bodies[body];
+                        body.placing.position = add(
+                            body.placing.position,
+                            Point::new(share.value[0], share.value[1]),
+                        );
+                        body.placing.angle += share.value[2];
+                    }
+                    Node::Joint(_) | Node::Pull(_) => {
+                        for (impulse, value) in share.impulse.iter_mut().zip(share.value) {
+                            *impulse -= value;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fills the system of the tree as its bodies lie now, over a substep of `step` seconds, and
+    /// gives the largest gap or turn left by a joint that lets it open by nothing.
+    fn gather(&mut self, bodies: &[Body], joints: &[Joint], step: f64) -> f64 {
+        let mut left: f64 = 0.0;
+        for (&(node, parent), share) in self.nodes.iter().zip(&mut self.shares) {
+            *share = Share {
+                impulse: share.impulse,
+                tension: share.tension,
+                ..Share::default()
+            };
+            let joint = match node {
+                Node::Body(body, from) => {
+                    let body = &bodies[body];
+                    share.size = 3;
+                    share.diagonal = [
+                        [body.mass, 0.0, 0.0],
+                        [0.0, body.mass, 0.0],
+                        [0.0, 0.0, body.inertia],
+                    ];
+                    if let Some(joint) = from {
+                        let offset = turned(joints[joint].child_anchor, body.placing.angle);
+                        share.coupling = transposed(&rows(offset, 1.0));
+                    }
+                    continue;
+                }
+                Node::Joint(index) | Node::Pull(index) => &joints[index],
+            };
+            let (parent_offset, child_offset) = offsets(joint, bodies);
+            let gap = sub(
+                add(bodies[joint.child].placing.position, child_offset),
+                add(
+                    add(bodies[joint.parent].placing.position, parent_offset),
+                    joint.offset,
+                ),
+            );
+            let pulled = matches!(node, Node::Pull(_));
+            let softness = if pulled && joint.linear_compliance == 0.0 {
+                1.0 / self.mass
+            } else {
+                joint.linear_compliance / (step * step)
+            };
+            share.size = 2;
+            share.diagonal[0][0] = -softness;
+            share.diagonal[1][1] = -softness;
+            share.value = [-gap.x, -gap.y, 0.0];
+            if !pulled && joint.linear_compliance == 0.0 {
+                left = left.max(length(gap));
+            }
+            if !pulled && joint.compliance.is_finite() {
+                let turn = joint.angle(bodies) - joint.set;
+                share.size = 3;
+                share.diagonal[2][2] = -joint.compliance / (step * step);
+                share.value[2] = -turn;
+                if joint.compliance == 0.0 {
+                    left = left.max(turn.abs());
+                }
+            }
+            for (row, value) in share.value.iter_mut().enumerate() {
+                *value += share.diagonal[row][row] * share.impulse[row];
+            }
+            if pulled {
+                share.coupling = rows(child_offset, 1.0);
+            } else if parent.is_some() {
+                share.coupling = rows(parent_offset, -1.0);
+            }
+        }
+        for (place, &(node, parent)) in self.nodes.iter().enumerate() {
+            let (Some(parent), Node::Body(_, Some(index)) | Node::Joint(index) | Node::Pull(index)) =
+                (parent, node)
+            else {
+                continue;
+            };
+            let joint = &joints[index];
+            let (parent_offset, child_offset) = offsets(joint, bodies);
+            let (body, tension, outward) = match node {
+                Node::Body(..) => (place, self.shares[parent].tension, child_offset),
+                Node::Joint(_) => (
+                    parent,
+                    self.shares[place].tension,
+                    scaled(parent_offset, -1.0),
+                ),
+                Node::Pull(_) => (parent, self.shares[place].tension, child_offset),
+            };
+            self.shares[body].stiffening += tension[0] * outward.x + tension[1] * outward.y;
+        }
+        for share in &mut self.shares {
+            share.diagonal[2][2] += share.stiffening.max(0.0);
+        }
+        left
+    }
+
+    /// Solves the system gathered, leaves first and back from the root, leaving the move of each
+    /// body and the change of impulse of each joint as their values, none when it is singular.
+    fn eliminate(&mut self) -> Option<()> {
+        for (place, &(_, parent)) in self.nodes.iter().enumerate() {
+            let Some(parent) = parent else {
+                continue;
+            };
+            let (below, above) = self.shares.split_at_mut(parent);
+            let (share, up) = (&mut below[place], &mut above[0]);
+            for column in 0..up.size {
+                let side = share.coupling.map(|row| row[column]);
+                let solution = solved(share.diagonal, side, share.size)?;
+                for (row, value) in share.link.iter_mut().zip(solution) {
+                    row[column] = value;
+                }
+            }
+            for first in 0..up.size {
+                for second in 0..up.size {
+                    up.diagonal[first][second] -= (0..share.size)
+                        .map(|row| share.coupling[row][first] * share.link[row][second])
+                        .sum::<f64>();
+                }
+                up.value[first] -= (0..share.size)
+                    .map(|row| share.link[row][first] * share.value[row])
+                    .sum::<f64>();
+            }
+        }
+        for (place, &(_, parent)) in self.nodes.iter().enumerate().rev() {
+            let share = &self.shares[place];
+            let mut solution = solved(share.diagonal, share.value, share.size)?;
+            if let Some(parent) = parent {
+                let up = &self.shares[parent];
+                for (value, row) in solution.iter_mut().zip(&share.link) {
+                    *value -= (0..up.size)
+                        .map(|column| row[column] * up.value[column])
+                        .sum::<f64>();
+                }
+            }
+            self.shares[place].value = solution;
+        }
+        Some(())
+    }
+}
+
+/// Where `joint` sits from the centre of mass of its parent and of its child, as they lie now.
+fn offsets(joint: &Joint, bodies: &[Body]) -> (Point, Point) {
+    (
+        turned(joint.parent_anchor, bodies[joint.parent].placing.angle),
+        turned(joint.child_anchor, bodies[joint.child].placing.angle),
+    )
+}
+
+/// Rows by which the gap and the turn of a joint change as one of its bodies moves and turns,
+/// the joint sitting `offset` from that body's centre of mass, `sign` one for its child and minus
+/// one for its parent.
+fn rows(offset: Point, sign: f64) -> Block {
+    [
+        [sign, 0.0, -sign * offset.y],
+        [0.0, sign, sign * offset.x],
+        [0.0, 0.0, sign],
+    ]
+}
+
+fn transposed(block: &Block) -> Block {
+    let mut flipped = [[0.0; 3]; 3];
+    for (row, values) in block.iter().enumerate() {
+        for (column, value) in values.iter().enumerate() {
+            flipped[column][row] = *value;
+        }
+    }
+    flipped
 }
 
 /// Solves the system whose lower Cholesky factor, row by row, is `factor` against `values` in
@@ -1372,15 +1593,6 @@ fn substitute(factor: &[f64], values: &mut [f64]) {
             .sum();
         values[row] = (values[row] - known) / factor[row * count + row];
     }
-}
-
-/// Sum of the products of `first` and `second` taken in step.
-fn dot_all(first: &[f64], second: &[f64]) -> f64 {
-    first
-        .iter()
-        .zip(second)
-        .map(|(one, other)| one * other)
-        .sum()
 }
 
 /// Solution of the first `count` rows and columns of `matrix` against `right`, zero past them,
