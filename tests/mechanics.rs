@@ -5,6 +5,7 @@ use core::time::Duration;
 use std::collections::BTreeMap;
 
 use svgoat::geom::Affine;
+use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Timeline;
 use svgoat::{
@@ -731,6 +732,13 @@ fn a_disc_released_above_a_beaker_falls_in_and_rests_on_its_bottom() {
     .instance_spec(
         InstanceSpec::new("beaker", "beaker", [200.0, 280.0])
             .scale(2.0)
+            .part(
+                "liquid",
+                PartState {
+                    scale_y: 0.0,
+                    ..PartState::default()
+                },
+            )
             .mechanics(Mechanics::default()),
     )
     .instance_spec(

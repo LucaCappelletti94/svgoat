@@ -4013,15 +4013,41 @@ impl<'a> Compositor<'a> {
         )
     }
 
-    /// Inside, liquid and `liquid` part of instance `index` when that part sits in a clip and its
-    /// liquid moves at the start, or what holds that part is turned at the start or moves.
-    fn sloshing(&self, index: usize) -> Option<(Vessel, Liquid, &'a Part)> {
-        let placed = &self.instances[index];
-        let asset = placed.asset;
+    /// Inside of the container instance `index` draws and its `liquid` part, when that part sits
+    /// in a clip that keeps it inside.
+    fn vessel(&self, index: usize) -> Option<(Vessel, &'a Part)> {
+        let asset = self.instances[index].asset;
         let info = asset.info();
         let part = info.part(LIQUID_PART)?;
-        let outline = confining_outline(&placed.asset.render(), LIQUID_PART, info.view_box)?;
-        let vessel = Vessel::new(outline)?;
+        let outline = confining_outline(&asset.render(), LIQUID_PART, info.view_box)?;
+        Some((Vessel::new(outline)?, part))
+    }
+
+    /// Corners of `part`, the `liquid` part driven by `slot` among `tracks`, as posed at `time`,
+    /// in the units it is posed in.
+    fn liquid_bounds(
+        tracks: &BTreeMap<Slot, Track>,
+        slot: &Slot,
+        part: &Part,
+        time: f64,
+    ) -> [Point; 4] {
+        let posed = Frame::SCENE
+            .within(
+                &Self::slot_pose(tracks, slot, time),
+                part.pivot,
+                part.axis,
+                None,
+            )
+            .affine;
+        part.bounds.corners().map(|corner| posed.apply(corner))
+    }
+
+    /// Inside, liquid and `liquid` part of instance `index` when that part sits in a clip and its
+    /// liquid moves at the start, what holds that part is turned at the start or moves, or the
+    /// bodies lying in it move it.
+    fn sloshing(&self, index: usize) -> Option<(Vessel, Liquid, &'a Part)> {
+        let placed = &self.instances[index];
+        let (vessel, part) = self.vessel(index)?;
         let tracks = self.slot_tracks();
         let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
         let first = self.holder_frame(index, 0.0, &pose);
@@ -4029,6 +4055,9 @@ impl<'a> Compositor<'a> {
         let simulated = placed.spec.swing.is_some()
             || sideways.abs() > 1e-9
             || down <= 0.0
+            || self.model.liquids.get(&index).is_some_and(|(_, sloshing)| {
+                sloshing.surfaces.windows(2).any(|pair| pair[0] != pair[1])
+            })
             || self
                 .sample_times()
                 .iter()
@@ -4071,10 +4100,10 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Outlines of the liquid of instance `index` in `vessel` through the scene, its amount the
-    /// area of the inside its `liquid` part `part` covers in its pose, warning when it still moves
-    /// at the end and when what the container draws over a moving liquid hides most of its
-    /// surface throughout.
+    /// Outlines of the liquid of instance `index` in `vessel` through the scene, from the model
+    /// of bodies when it holds them, its amount the area of the inside its `liquid` part `part`
+    /// covers in its pose, warning when it still moves at the end and when what the container
+    /// draws over a moving liquid hides most of its surface throughout.
     fn slosh(
         &mut self,
         index: usize,
@@ -4090,38 +4119,38 @@ impl<'a> Compositor<'a> {
             LIQUID_PART,
             info.view_box,
         );
-        let corners = part.bounds.corners();
-        let slot = Slot::Part(index, LIQUID_PART.to_owned());
-        let tracks = self.slot_tracks();
-        let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
-        let amount = |time: f64| {
-            let posed = Frame::SCENE
-                .within(&pose(&slot, time), part.pivot, part.axis, None)
-                .affine;
-            vessel.area_within(&corners.map(|corner| posed.apply(corner)))
-        };
-        let frame = |time: f64| self.holder_frame(index, time, &pose);
-        let steps = (self.duration * KEYS_PER_SECOND).ceil().clamp(1.0, 1e6);
-        debug_assert!(steps.is_finite(), "scene durations are finite");
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a whole number clamped to 1..=1e6"
-        )]
-        let count = steps as u32;
-        let times: Vec<f64> = (0..=count)
-            .map(|key| self.duration * f64::from(key) / f64::from(count))
-            .collect();
         let start = self.instances[index].spec.swing.clone();
-        let sloshing = Sloshed {
-            liquid,
-            vessel,
-            frame: &frame,
-            amount: &amount,
-            pivot: info.pivot,
-            start: start.as_ref(),
-        }
-        .run(&times);
+        let (times, sloshing) = if let Some(modelled) = self.model.liquids.remove(&index) {
+            modelled
+        } else {
+            let slot = Slot::Part(index, LIQUID_PART.to_owned());
+            let tracks = self.slot_tracks();
+            let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
+            let amount =
+                |time: f64| vessel.area_within(&Self::liquid_bounds(&tracks, &slot, part, time));
+            let frame = |time: f64| self.holder_frame(index, time, &pose);
+            let steps = (self.duration * KEYS_PER_SECOND).ceil().clamp(1.0, 1e6);
+            debug_assert!(steps.is_finite(), "scene durations are finite");
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a whole number clamped to 1..=1e6"
+            )]
+            let count = steps as u32;
+            let times: Vec<f64> = (0..=count)
+                .map(|key| self.duration * f64::from(key) / f64::from(count))
+                .collect();
+            let sloshing = Sloshed {
+                liquid,
+                vessel,
+                frame: &frame,
+                amount: &amount,
+                pivot: info.pivot,
+                start: start.as_ref(),
+            }
+            .run(&times);
+            (times, sloshing)
+        };
         let outlines = thinned(
             times
                 .iter()
