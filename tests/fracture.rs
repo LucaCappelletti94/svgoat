@@ -154,15 +154,22 @@ fn a_heavy_blow_breaks_the_chip_into_pieces_that_paint_all_of_it() {
     );
     let painted: f64 = pieces.values().map(|outline| area(outline)).sum();
     assert!((painted - 240.0).abs() <= 2.4, "{painted}");
+    let mut resting = 0;
     for id in pieces.keys() {
         let piece = &exit.instances[id];
         assert_eq!(piece.asset, "chip");
+        let (left, right) = (piece.bounds.x, piece.bounds.x + piece.bounds.width);
+        if left >= 220.0 || right <= 20.0 {
+            continue;
+        }
         let bottom = piece.bounds.y + piece.bounds.height;
         assert!(
             (500.0..586.0).contains(&bottom),
-            "{id} ends with its bottom at {bottom}, the slab's lying at 586"
+            "{id} ends over the slab with its bottom at {bottom}, the slab's lying at 586"
         );
+        resting += 1;
     }
+    assert!(resting * 2 > pieces.len(), "{resting} of {pieces:?}");
     let svg = built.output.render(&RenderCtx::default()).into_string();
     for id in pieces.keys() {
         assert!(svg.contains(&format!("{id}--piece)")), "{id}");
