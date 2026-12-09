@@ -35,6 +35,10 @@ pub struct Mechanics {
     pub hardening: f64,
     /// Ratio of the friction to the push between two bodies in contact.
     pub friction: f64,
+    /// Share of the speed at which two bodies meet that they part at, from 0, where they stay
+    /// together, to 1, where they part as fast as they met. Two bodies keep the larger share of
+    /// the two.
+    pub restitution: f64,
     /// Spring holding the instance to the pose the scene keys for it, rigid when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,
@@ -53,6 +57,7 @@ impl Default for Mechanics {
             yield_strain: 0.04,
             hardening: 0.1,
             friction: 0.6,
+            restitution: 0.0,
             hold: None,
             parts: BTreeMap::new(),
         }
@@ -107,6 +112,13 @@ impl Mechanics {
     #[must_use]
     pub fn friction(mut self, friction: f64) -> Self {
         self.friction = friction;
+        self
+    }
+
+    /// Sets the share of the speed at which bodies meet that they part at.
+    #[must_use]
+    pub fn restitution(mut self, restitution: f64) -> Self {
+        self.restitution = restitution;
         self
     }
 
