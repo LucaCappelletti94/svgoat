@@ -321,21 +321,30 @@ fn spin(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     Ok(())
 }
 
-fn mouth(context: &AnimationContext<'_>, index: usize, rotation: f64) -> Result<Point, AnimError> {
-    let target = context.target(index)?;
-    let local = target
+/// Scene point of the mouth of target `index` at the start of the step.
+fn mouth(context: &AnimationContext<'_>, index: usize) -> Result<Point, AnimError> {
+    let local = context
+        .target(index)?
         .asset
         .info()
         .anchors
         .get("mouth")
         .copied()
         .ok_or_else(|| AnimError("missing mouth anchor".into()))?;
-    let placed = target.placement.to_scene(local);
-    let mut pose = context.pose_before(&TargetPath::Root(index), context.start());
-    pose.rotate += rotation;
-    Ok(pose
-        .affine(target.placement.to_scene(target.asset.info().pivot))
-        .apply(placed))
+    Ok(scene_frame(context, index)?.apply(local))
+}
+
+/// Scene frame of the asset units of target `index` at the start of the step.
+fn scene_frame(context: &AnimationContext<'_>, index: usize) -> Result<Affine, AnimError> {
+    let target = context.target(index)?;
+    Ok(context
+        .placed_in(index, context.start())?
+        .then(
+            &context
+                .pose_before(&TargetPath::Root(index), context.start())
+                .affine(target.placement.to_scene(target.asset.info().pivot)),
+        )
+        .then(&target.placement.affine()))
 }
 
 /// Inside, opening and `liquid` part of `asset`, the `role` of a pour, failing when no clip holds
@@ -402,35 +411,22 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         None
     };
     let source = context.target(0)?;
-    let info = source.asset.info();
     let (vessel, opening, part) = poured_container(source.asset, "source")?;
     let held = context
         .liquid_before(0, context.start())
         .unwrap_or_default();
     let receiver = context.target(1)?;
     let (receiver_vessel, receiver_opening, _) = poured_container(receiver.asset, "destination")?;
-    let receiver_frame = context
-        .pose_before(&TargetPath::Root(1), context.start())
-        .affine(receiver.placement.to_scene(receiver.asset.info().pivot))
-        .then(&receiver.placement.affine());
+    let receiver_frame = scene_frame(context, 1)?;
     let [first, last] = receiver_opening.ends().map(|end| receiver_frame.apply(end));
     let width = first.distance(last);
-    let side = if mouth(context, 1, 0.0)?.x >= mouth(context, 0, 0.0)?.x {
+    let towards = if mouth(context, 1)?.x >= mouth(context, 0)?.x {
         1.0
     } else {
         -1.0
     };
-    let pose = context.pose_before(&TargetPath::Root(0), context.start());
-    let pivot = source.placement.to_scene(info.pivot);
-    let placed = source.placement.affine();
-    let frame = move |turn: f64| {
-        Pose {
-            rotate: pose.rotate + side * turn,
-            ..pose
-        }
-        .affine(pivot)
-        .then(&placed)
-    };
+    let turning = Turning::new(context, towards)?;
+    let frame = move |turn: f64| turning.scene(turn);
     let scale = area_scale(&frame(0.0));
     let asked = if let Some(keep) = keep {
         covered(
@@ -484,17 +480,77 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
             .0
             .clamp(brim, turn)
     });
-    let destination = mouth(context, 1, 0.0)?;
-    let target = Point::new(
-        destination.x - (0.5 - LIP_INSET) * width * side,
+    let destination = mouth(context, 1)?;
+    let target = turning.from_scene.apply(Point::new(
+        destination.x - (0.5 - LIP_INSET) * width * towards,
         destination.y - catching.map_or((width / 4.0).max(4.0), |(_, fall)| fall),
-    );
+    ));
     let offset = move |angle: f64| {
-        let at = frame(angle).apply(lip);
+        let at = turning.carried(angle).apply(lip);
         [target.x - at.x, target.y - at.y]
     };
-    key_pour(context, side, stages, (ready, turn), &tipping, offset);
+    key_pour(
+        context,
+        turning.side,
+        stages,
+        (ready, turn),
+        &tipping,
+        offset,
+    );
     Ok(())
+}
+
+/// The source of a pour turning towards the destination, by `side` times the turn on top of `pose`
+/// about `pivot`, drawn by `placed` in the units `carrier` places in the scene and `from_scene`
+/// maps the scene back to.
+#[derive(Clone, Copy)]
+struct Turning {
+    carrier: Affine,
+    from_scene: Affine,
+    side: f64,
+    pose: Pose,
+    pivot: Point,
+    placed: Affine,
+}
+
+impl Turning {
+    /// The source of the pour in `context` as the step starts, turning towards the side of the
+    /// scene `towards` gives, failing while what carries it is flattened.
+    fn new(context: &AnimationContext<'_>, towards: f64) -> Result<Self, AnimError> {
+        let source = context.target(0)?;
+        let carrier = context.placed_in(0, context.start())?;
+        let from_scene = carrier
+            .inverse()
+            .ok_or_else(|| AnimError("what carries the source is flattened".into()))?;
+        let [a, b, c, d, ..] = carrier.matrix();
+        Ok(Self {
+            carrier,
+            from_scene,
+            side: if a * d - b * c < 0.0 {
+                -towards
+            } else {
+                towards
+            },
+            pose: context.pose_before(&TargetPath::Root(0), context.start()),
+            pivot: source.placement.to_scene(source.asset.info().pivot),
+            placed: source.placement.affine(),
+        })
+    }
+
+    /// Frame of the source's asset units turned by `turn`, in the units its carrier places.
+    fn carried(&self, turn: f64) -> Affine {
+        Pose {
+            rotate: self.pose.rotate + self.side * turn,
+            ..self.pose
+        }
+        .affine(self.pivot)
+        .then(&self.placed)
+    }
+
+    /// Scene frame of the source's asset units turned by `turn`.
+    fn scene(&self, turn: f64) -> Affine {
+        self.carrier.then(&self.carried(turn))
+    }
 }
 
 /// Greatest head of liquid over the lip whose stream lands inside a mouth `width` across, and the

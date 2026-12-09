@@ -2655,6 +2655,10 @@ impl<'a> Compositor<'a> {
             Self::pose(channels, &slot_for(&indices, overlay_base, path), time)
         };
         let liquid = self.liquid_reader(&indices);
+        let placed_in = |target: usize, time: f64| {
+            let pose = |slot: &Slot, time: f64| Self::pose(channels, slot, time);
+            self.parent_frame(indices[target], time, &pose).affine
+        };
         let mut context = AnimationContext {
             start: step.start,
             end: step.end,
@@ -2665,6 +2669,7 @@ impl<'a> Compositor<'a> {
             registry: self.registry,
             earlier: &earlier,
             liquid: &liquid,
+            placed_in: &placed_in,
             out: StepOutput::default(),
         };
         animation
@@ -2679,7 +2684,7 @@ impl<'a> Compositor<'a> {
         for (_, channel) in &mut output.channels {
             channel.step = Some(position);
         }
-        drop((targets, liquid));
+        drop((targets, liquid, placed_in));
         self.merge_output(index, step, &indices, overlay_base, output)
     }
 

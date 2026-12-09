@@ -9,7 +9,7 @@ use svgoat::render::Renderer;
 use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    Built, InstanceSpec, Params, Point, Rect, Registry, RenderCtx, Scene, SceneBuilder,
+    BuildError, Built, InstanceSpec, Params, Point, Rect, Registry, RenderCtx, Scene, SceneBuilder,
     StandardScene, SvgAsset, Theme,
 };
 
@@ -919,6 +919,101 @@ fn decanted(flask: [f64; 2], tub: f64, keep: f64) -> Built<StandardScene> {
     )
     .build()
     .expect("The scene builds.")
+}
+
+/// A scene of 9 seconds in which a flask 0.6 full drawn at three quarters size pours into an
+/// empty tub until it keeps 0.2, the flask hanging from a holder drawn at that size and stretched
+/// across by `held_flask` when given and the tub standing on a holder when `held_tub`, each where
+/// it stands free otherwise.
+fn poured_between(
+    held_flask: Option<f64>,
+    held_tub: bool,
+) -> Result<Built<StandardScene>, BuildError> {
+    let registry = registry();
+    let theme = theme();
+    let flask = |at: [f64; 2]| {
+        InstanceSpec::new("flask", "flask", at)
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6))
+    };
+    let tub = |at: [f64; 2]| {
+        InstanceSpec::new("tub", "tub", at)
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.0))
+    };
+    let mut builder = SceneBuilder::new(
+        "between",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(9),
+        &registry,
+        &theme,
+    );
+    builder = if let Some(across) = held_flask {
+        builder
+            .instance_spec(
+                InstanceSpec::new("holder", "holder", [180.0, 127.5])
+                    .scale(0.75)
+                    .pose(PartState {
+                        scale_x: across,
+                        ..PartState::default()
+                    }),
+            )
+            .instance_spec(flask([0.0, 0.0]).attach("holder", "grip"))
+    } else {
+        builder.instance_spec(flask([180.0, 120.0]).scale(0.75))
+    };
+    builder = if held_tub {
+        builder
+            .instance_spec(InstanceSpec::new("stand", "holder", [60.0, 245.0]))
+            .instance_spec(tub([0.0, 0.0]).attach("stand", "grip"))
+    } else {
+        builder.instance_spec(tub([60.0, 235.0]))
+    };
+    builder
+        .step(
+            "pour",
+            &["flask", "tub"],
+            0.3,
+            8.3,
+            Params::new().with("keep", 0.2),
+        )
+        .build()
+}
+
+#[test]
+fn a_pour_between_held_containers_lands_as_between_free_ones() {
+    let free = ends(
+        &poured_between(None, false).expect("The scene builds."),
+        "tub",
+    );
+    assert!(free > 0.1, "{free}");
+    for (held_flask, held_tub) in [
+        (Some(1.0), false),
+        (None, true),
+        (Some(1.0), true),
+        (Some(-1.0), true),
+    ] {
+        let built = poured_between(held_flask, held_tub).expect("The scene builds.");
+        let held = ends(&built, "tub");
+        assert!(
+            (held - free).abs() < free * 0.01,
+            "{held} against {free} with the flask held {held_flask:?} and the tub held {held_tub}"
+        );
+        assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
+    }
+}
+
+#[test]
+fn a_pour_from_a_flask_on_a_flattened_holder_does_not_build() {
+    let Err(error) = poured_between(Some(0.0), false) else {
+        panic!("A pour from a flattened holder builds.");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("what carries the source is flattened"),
+        "{error}"
+    );
 }
 
 #[test]
