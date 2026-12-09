@@ -1131,3 +1131,20 @@ fn pose_bodies(world: &mut World, rig: &Rig, bodies: &Bodies) -> Result<(), Mech
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inside_drawn_back_to_its_start_below_the_mouth_holds_no_empty_side() {
+        let open =
+            [(0.0, 10.0), (10.0, 10.0), (10.0, -5.0), (0.0, -5.0)].map(|(x, y)| Point::new(x, y));
+        let mut closed = open.to_vec();
+        closed.push(open[0]);
+        let mouth = Point::new(5.0, 0.0);
+        let expected = below_mouth(&open, mouth).expect("The inside reaches below the mouth.");
+        assert_eq!(expected.0.len(), 4, "{expected:?}");
+        assert_eq!(below_mouth(&closed, mouth), Some(expected));
+    }
+}

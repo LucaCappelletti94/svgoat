@@ -313,12 +313,23 @@ fn clipped(polygon: &[Point], origin: Point, normal: Point) -> Vec<Point> {
             dot(sub(point, origin), normal),
             dot(sub(next, origin), normal),
         );
+        let mut keep = |corner: Point| {
+            if kept
+                .last()
+                .is_none_or(|last: &Point| length(sub(*last, corner)) > 1e-9)
+            {
+                kept.push(corner);
+            }
+        };
         if here >= 0.0 {
-            kept.push(point);
+            keep(point);
         }
-        if (here >= 0.0) != (there >= 0.0) {
-            kept.push(add(point, scaled(sub(next, point), here / (here - there))));
+        if here * there < 0.0 {
+            keep(add(point, scaled(sub(next, point), here / (here - there))));
         }
+    }
+    if kept.len() > 1 && length(sub(kept[0], kept[kept.len() - 1])) <= 1e-9 {
+        kept.pop();
     }
     kept
 }
@@ -351,27 +362,26 @@ fn convex_parts(corners: &[Point]) -> Vec<Vec<Point>> {
             let (before, here, after) = corner(at);
             cross(sub(ring[here], ring[before]), sub(ring[after], ring[here]))
         };
+        let ear = |at: usize| {
+            let (before, here, after) = corner(at);
+            turn(at) > 0.0
+                && left.iter().all(|&other| {
+                    [before, here, after].contains(&other)
+                        || [(before, here), (here, after), (after, before)].iter().any(
+                            |&(start, end)| {
+                                cross(sub(ring[end], ring[start]), sub(ring[other], ring[start]))
+                                    < 0.0
+                            },
+                        )
+                })
+        };
         let ear = (0..count)
-            .find(|&at| {
-                let (before, here, after) = corner(at);
-                turn(at) > 0.0
-                    && left.iter().all(|&other| {
-                        [before, here, after].contains(&other)
-                            || [(before, here), (here, after), (after, before)].iter().any(
-                                |&(start, end)| {
-                                    cross(
-                                        sub(ring[end], ring[start]),
-                                        sub(ring[other], ring[start]),
-                                    ) < 0.0
-                                },
-                            )
-                    })
+            .max_by(|&first, &second| {
+                ear(first)
+                    .cmp(&ear(second))
+                    .then(turn(first).total_cmp(&turn(second)))
             })
-            .unwrap_or_else(|| {
-                (0..count)
-                    .max_by(|&first, &second| turn(first).total_cmp(&turn(second)))
-                    .unwrap_or(0)
-            });
+            .unwrap_or(0);
         let (before, here, after) = corner(ear);
         parts.push(vec![before, here, after]);
         left.remove(ear);
@@ -422,9 +432,6 @@ fn without(piece: Vec<Point>, part: &[Point]) -> Vec<Vec<Point>> {
     let mut rest = piece;
     let mut pieces = Vec::new();
     for (start, _, inward) in inward_sides(part) {
-        if rest.len() < 3 {
-            break;
-        }
         let outside = clipped(&rest, start, scaled(inward, -1.0));
         if area(&outside) > 1e-9 {
             pieces.push(outside);
@@ -1385,6 +1392,18 @@ mod tests {
         assert!((normal.y - 1.0).abs() < 1e-9, "{normal:?}");
         assert_eq!(points.len(), 2);
         assert!(pass(normal, &points, 0.5));
+    }
+
+    #[test]
+    fn a_square_cut_along_its_diagonal_keeps_each_corner_once() {
+        let normal = scaled(Point::new(1.0, -1.0), 1.0 / 2.0_f64.sqrt());
+        let origin = sub(Point::new(-1.0, -1.0), scaled(normal, 1e-12));
+        let kept = clipped(&square(Point::default(), 1.0), origin, normal);
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        for (index, corner) in kept.iter().enumerate() {
+            let next = kept[(index + 1) % kept.len()];
+            assert!(length(sub(next, *corner)) > 1.0, "{kept:?}");
+        }
     }
 
     #[test]
