@@ -13,7 +13,6 @@ parts = { liquid = { scale_y = 0.6 } }
 [[instances]]
 id = "flask"
 asset = "flask"
-scale = 1.5
 at = [300.0, 230.0]
 slots = { liquid = "fluid" }
 parts = { liquid = { scale_y = 0.0 } }

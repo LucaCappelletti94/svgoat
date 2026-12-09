@@ -10,6 +10,12 @@ use crate::geom::{Affine, Point, Rect, convex_hull, moments};
 
 const DISCHARGE: f64 = 0.6;
 
+/// Area a second, in the units of the scene, that leaves over the lower end of an opening at least
+/// `head` across lying `head` under the surface of a liquid pulled by `gravity`.
+pub(crate) fn spilling_rate(gravity: f64, head: f64) -> f64 {
+    DISCHARGE * 2.0 / 3.0 * (2.0 * gravity).sqrt() * head.max(0.0).powf(1.5)
+}
+
 const OPENING_SAMPLES: u32 = 16;
 
 const STREAM_POINTS: u32 = 24;

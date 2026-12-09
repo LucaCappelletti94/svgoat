@@ -19,7 +19,7 @@ use crate::timeline::Pose;
 
 mod flow;
 
-pub(crate) use flow::flow;
+pub(crate) use flow::{flow, spilling_rate};
 
 /// Name of the part a container draws its liquid in.
 pub const LIQUID_PART: &str = "liquid";

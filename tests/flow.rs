@@ -20,6 +20,8 @@ const DROPPER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10
 const HOLDER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="role:ink"/><circle id="anchor-origin" cx="10" cy="20" r="1"/><circle id="anchor-grip" cx="10" cy="10" r="1"/></svg>"#;
 /// A tub whose mouth lies on the edge of its inside, so nothing falls in through it.
 const SEALED: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"><defs><clipPath id="inner"><path d="M0 0H60V40H0Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="60" height="38" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="30" cy="40" r="1"/><circle id="anchor-mouth" cx="30" cy="0" r="1"/><circle id="anchor-pivot-liquid" cx="30" cy="40" r="1"/></svg>"#;
+/// A flask whose mouth is a quarter as wide as its base.
+const NARROW: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60"><defs><clipPath id="inner"><path d="M15 6H25V22L37 56H3L15 22Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="2" y="6" width="36" height="52" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="20" cy="57" r="1"/><circle id="anchor-mouth" cx="20" cy="8" r="1"/><circle id="anchor-pivot-liquid" cx="20" cy="56" r="1"/></svg>"#;
 const LIQUID: [u8; 3] = [0x70, 0x39, 0xD0];
 const WIDTH: u32 = 960;
 
@@ -67,6 +69,10 @@ fn registry() -> Registry {
         SvgAsset::parse(HOLDER).expect("The holder parses."),
     );
     registry.register_asset("sealed", SvgAsset::parse(SEALED).expect("The tub parses."));
+    registry.register_asset(
+        "narrow",
+        SvgAsset::parse(NARROW).expect("The flask parses."),
+    );
     registry
 }
 
@@ -897,6 +903,54 @@ fn the_standard_pour_lets_out_only_what_the_destination_holds() {
     assert!(ends(&built, "bottle") < 0.05, "{}", ends(&built, "bottle"));
     assert!(ends(&built, "beaker") > 0.97, "{}", ends(&built, "beaker"));
     assert!(warned(&built, DiagnosticCode::Spilled).contains(&"beaker".to_owned()));
+}
+
+/// A scene in which a standard bottle 0.6 full pours for `seconds` into an empty flask whose mouth
+/// is a quarter as wide as its base.
+fn poured_into_narrow(seconds: f64) -> Built<StandardScene> {
+    let registry = registry();
+    let theme = theme();
+    SceneBuilder::new(
+        "narrow",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs_f64(seconds + 3.0),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("bottle", "bottle", [60.0, 210.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::new("flask", "narrow", [170.0, 210.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.0)),
+    )
+    .step(
+        "pour",
+        &["bottle", "flask"],
+        0.5,
+        0.5 + seconds,
+        Params::new(),
+    )
+    .build()
+    .expect("The scene builds.")
+}
+
+#[test]
+fn a_short_pour_into_a_narrow_mouth_lets_out_only_what_lands_in_it() {
+    let built = poured_into_narrow(4.0);
+    assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
+    let flask = ends(&built, "flask");
+    assert!((0.2..0.9).contains(&flask), "{flask}");
+}
+
+#[test]
+fn a_long_pour_into_a_narrow_mouth_fills_it_into_its_neck() {
+    let built = poured_into_narrow(12.0);
+    assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
+    assert!(ends(&built, "flask") > 0.8, "{}", ends(&built, "flask"));
 }
 
 #[test]

@@ -2590,6 +2590,7 @@ impl<'a> Compositor<'a> {
                     asset: placed.asset,
                     placement: placed.placement,
                     slots: &placed.spec.slots,
+                    liquid: placed.spec.liquid.as_ref(),
                 }
             })
             .collect();

@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::asset::Asset;
 use crate::geom::{Affine, Point, ViewBox};
+use crate::liquid::Liquid;
 use crate::params::{ParamValue, Params, Values};
 use crate::registry::Registry;
 use crate::time::{Ease, Easing, Spring};
@@ -239,6 +240,8 @@ pub struct Target<'a> {
     pub placement: Placement,
     /// Colour slot bindings of the instance.
     pub slots: &'a BTreeMap<String, String>,
+    /// How the liquid of the instance moves, absent when it moves as [`Liquid::default`] does.
+    pub liquid: Option<&'a Liquid>,
 }
 
 /// What an overlay draws.

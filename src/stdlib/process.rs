@@ -9,7 +9,8 @@ use crate::animation::{
 use crate::asset::{Asset, Part};
 use crate::geom::{Affine, Point, Rect};
 use crate::liquid::{
-    LIQUID_PART, Opening, Vessel, asked, asking, covered, covering, pouring_turn, vessel_of,
+    LIQUID_PART, Liquid, Opening, Vessel, asked, asking, covered, covering, pouring_turn,
+    spilling_rate, vessel_of,
 };
 use crate::params::{ParamValue, Params};
 use crate::registry::Registry;
@@ -357,12 +358,43 @@ fn poured_container<'a>(
         })
 }
 
+/// Fraction of the destination's mouth, from its end nearer the source, over which the lip rests.
+const LIP_INSET: f64 = 0.2;
+
+/// Fraction of the destination's mouth, from its end nearer the source, inside which the stream
+/// lands.
+const LANDING: f64 = 0.8;
+
+/// Fraction of its capacity a paced source can still take under its lip when it comes to rest
+/// over the mouth, room for the liquid to swing on as it stops.
+const CLEARANCE: f64 = 0.1;
+
+/// Fraction of the flow landing inside the mouth at which a paced source pours, room for its
+/// surges.
+const SURGES: f64 = 0.5;
+
+/// Fractions of the step at which the source comes to rest over the mouth, has tipped, starts
+/// back and is back over the mouth.
+const POUR_STAGES: [f64; 4] = [0.25, 0.5, 0.8, 0.9];
+
+/// The `POUR_STAGES` of a paced source, slower to come to rest over the mouth and to leave it.
+const PACED_STAGES: [f64; 4] = [0.3, 0.55, 0.78, 0.85];
+
+/// Fraction of the tip of a paced source that brings the liquid up to the lip.
+const DRY: f64 = 0.3;
+
+/// Fraction of the rest of the tip spent speeding the flow up, and as much slowing it down.
+const RAMP: f64 = 0.25;
+
 /// Moves and turns the source towards the destination until its liquid reaches its lower lip,
 /// with that lip over the side of the destination's mouth nearer the source, turns it about that
 /// lip on to the angle at which it keeps no more than `keep` of its `liquid` part, or else what the
-/// destination has no room for, holds it, turns it back about the lip and brings it back. Both
-/// hold what earlier steps leave them once liquid has flowed, and what flows out of the source is
-/// left to the liquid.
+/// destination has no room for, holds it, turns it back about the lip and brings it back. A source
+/// whose stream could fall past a mouth narrower than its own is paced, its lip held just over the
+/// mouth, its liquid kept clear of the lip until it comes to rest there, and it keeps whatever
+/// more the flow whose stream lands inside the mouth cannot let out in the step, letting the rest
+/// out at that flow. Both hold what earlier steps leave them once liquid has flowed, and what
+/// flows out of the source is left to the liquid.
 fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let keep = if context.param("keep").is_some() {
         Some(finite(context, "keep", 0.0)?.clamp(0.0, 1.0))
@@ -383,8 +415,7 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         .then(&receiver.placement.affine());
     let [first, last] = receiver_opening.ends().map(|end| receiver_frame.apply(end));
     let width = first.distance(last);
-    let destination = mouth(context, 1, 0.0)?;
-    let side = if destination.x >= mouth(context, 0, 0.0)?.x {
+    let side = if mouth(context, 1, 0.0)?.x >= mouth(context, 0, 0.0)?.x {
         1.0
     } else {
         -1.0
@@ -400,7 +431,8 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         .affine(pivot)
         .then(&placed)
     };
-    let kept = if let Some(keep) = keep {
+    let scale = area_scale(&frame(0.0));
+    let asked = if let Some(keep) = keep {
         covered(
             &vessel,
             part,
@@ -414,31 +446,93 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
             .liquid_before(1, context.start())
             .unwrap_or_default();
         let room = (receiver_vessel.capacity() - filled).max(0.0) * area_scale(&receiver_frame);
-        (held - room / area_scale(&frame(0.0))).max(0.0)
+        (held - room / scale).max(0.0)
     };
+    let [lower, upper] = opening.ends().map(|end| frame(0.0).apply(end));
+    let catching = catching(width, lower.distance(upper));
+    let narrow = catching.is_some();
+    let stages = if narrow { PACED_STAGES } else { POUR_STAGES };
+    let kept = catching.map_or(asked, |(landing, _)| {
+        let gravity = source
+            .liquid
+            .map_or_else(|| Liquid::default().gravity, |liquid| liquid.gravity);
+        let [readied, tipped, back, _] = stages;
+        let pouring =
+            (context.end() - context.start()) * ((tipped - readied) * (1.0 - DRY) + back - tipped);
+        asked.max(held - SURGES * spilling_rate(gravity, landing) * pouring / scale)
+    });
     let (turn, lip) = pouring_turn(&vessel, &opening, frame, kept);
     let brim = pouring_turn(&vessel, &opening, frame, held).0.min(turn);
+    let clearance = if narrow { CLEARANCE } else { 0.0 };
+    let ready = pouring_turn(
+        &vessel,
+        &opening,
+        frame,
+        held + clearance * vessel.capacity(),
+    )
+    .0
+    .min(brim);
+    let tipping = Arc::new(move |progress: f64| {
+        if !narrow {
+            return brim + (turn - brim) * in_out(progress);
+        }
+        if progress < DRY {
+            return ready + (brim - ready) * in_out(progress / DRY);
+        }
+        let retained = held + (kept - held) * steady((progress - DRY) / (1.0 - DRY));
+        pouring_turn(&vessel, &opening, frame, retained)
+            .0
+            .clamp(brim, turn)
+    });
+    let destination = mouth(context, 1, 0.0)?;
     let target = Point::new(
-        destination.x - 0.3 * width * side,
-        destination.y - (width / 4.0).max(4.0),
+        destination.x - (0.5 - LIP_INSET) * width * side,
+        destination.y - catching.map_or((width / 4.0).max(4.0), |(_, fall)| fall),
     );
     let offset = move |angle: f64| {
         let at = frame(angle).apply(lip);
         [target.x - at.x, target.y - at.y]
     };
-    key_pour(context, side, (brim, turn), offset);
+    key_pour(context, side, stages, (ready, turn), &tipping, offset);
     Ok(())
 }
 
-/// Keys the source of a pour from rest to the turn `brim`, about its lip on to `turn`, held, back
-/// about its lip to `brim` and back to rest, turned towards `side` and moved by what `offset`
-/// gives for each turn. Every stretch starts and ends at rest so the liquid feels no jolt.
+/// Greatest head of liquid over the lip whose stream lands inside a mouth `width` across, and the
+/// height over the mouth the lip is held at for it, when a source with a mouth `outlet` across
+/// could let out more.
+fn catching(width: f64, outlet: f64) -> Option<(f64, f64)> {
+    let reach = width * (LANDING - LIP_INSET);
+    let fall = (width / 10.0).clamp(0.5, 4.0);
+    let landing = reach * reach / (4.0 * fall);
+    (landing < outlet).then_some((landing, fall))
+}
+
+/// Progress through a stretch that speeds up from rest over its first `RAMP`, keeps its pace and
+/// slows to rest over its last `RAMP`, at `progress` of its time.
+fn steady(progress: f64) -> f64 {
+    let top = 1.0 / (1.0 - RAMP);
+    if progress < RAMP {
+        top * progress * progress / (2.0 * RAMP)
+    } else if progress > 1.0 - RAMP {
+        1.0 - top * (1.0 - progress) * (1.0 - progress) / (2.0 * RAMP)
+    } else {
+        top * (RAMP / 2.0 + progress - RAMP)
+    }
+}
+
+/// Keys the source of a pour from rest to the turn `ready`, about its lip on to `turn` as
+/// `tipping` gives the turn at each progress, held, back about its lip to `ready` and back to
+/// rest, at the fractions of the step in `stages`, turned towards `side` and moved by what
+/// `offset` gives for each turn. Every stretch starts and ends at rest so the liquid feels no jolt.
 fn key_pour(
     context: &mut AnimationContext<'_>,
     side: f64,
-    (brim, turn): (f64, f64),
+    stages: [f64; 4],
+    (ready, turn): (f64, f64),
+    tipping: &Arc<impl Fn(f64) -> f64 + Send + Sync + 'static>,
     offset: impl Fn(f64) -> [f64; 2] + Copy + Send + Sync + 'static,
 ) {
+    let [readied, tipped, back, upright] = stages;
     for (index, property) in [Prop::Rotate, Prop::TranslateX, Prop::TranslateY]
         .into_iter()
         .enumerate()
@@ -452,21 +546,22 @@ fn key_pour(
         };
         let mut keyed =
             vec![Key::new(context.at(0.0), 0.0).eased(Easing::Custom(Arc::new(in_out)))];
-        if (turn - brim).abs() <= 1e-9 {
+        if (turn - ready).abs() <= 1e-9 {
             keyed.extend([
-                Key::new(context.at(0.25), value(brim)),
-                Key::new(context.at(0.9), value(brim)),
+                Key::new(context.at(readied), value(ready)),
+                Key::new(context.at(upright), value(ready)),
             ]);
         } else {
+            let forth = Arc::clone(tipping);
             keyed.extend(about_lip(
                 context,
-                (0.25, 0.5),
-                Arc::new(move |progress| value(brim + (turn - brim) * in_out(progress))),
+                (readied, tipped),
+                Arc::new(move |progress| value(forth(progress))),
             ));
             keyed.extend(about_lip(
                 context,
-                (0.8, 0.9),
-                Arc::new(move |progress| value(turn + (brim - turn) * in_out(progress))),
+                (back, upright),
+                Arc::new(move |progress| value(turn + (ready - turn) * in_out(progress))),
             ));
         }
         if let Some(key) = keyed.pop() {
