@@ -562,4 +562,7 @@ pub enum MechanicsError {
     /// A `release` step drops it once it is already free of its keys.
     #[error("it is already free of its keys")]
     Dropped,
+    /// Its pose or a step scales it, which the model cannot weigh.
+    #[error("its pose or a step scales it, which the model cannot weigh, so scale its placement")]
+    Scaled,
 }

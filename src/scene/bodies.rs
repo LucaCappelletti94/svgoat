@@ -101,12 +101,6 @@ fn below_mouth(
             }
         }
     }
-    if corners.len() > 1 && corners[0].distance(corners[corners.len() - 1]) <= 1e-9 {
-        corners.pop();
-        if opening == Some(corners.len()) {
-            opening = Some(0);
-        }
-    }
     if corners.len() < 3 {
         return None;
     }
@@ -141,13 +135,8 @@ fn below_mouth(
         .copied()
         .filter(|wall| *wall >= mouth.x)
         .fold(f64::INFINITY, f64::min);
-    let (near_start, near_end) = if start.x <= end.x {
-        (left, right)
-    } else {
-        (right, left)
-    };
-    let span = |wall: f64| Point::new(wall.clamp(start.x.min(end.x), start.x.max(end.x)), level);
-    Some((corners, opening, [span(near_start), span(near_end)]))
+    let span = |wall: f64| Point::new(wall.max(start.x).min(end.x), level);
+    Some((corners, opening, [span(left), span(right)]))
 }
 
 /// Element id of the path drawing shape `order` of instance `key` as it bends.
@@ -169,12 +158,14 @@ pub(super) fn bend(drawing: &mut Element, bends: &[Bend]) {
                 path.set(name.as_str(), value.as_str());
             }
         }
-        if let Some(first) = bend.outlines.first() {
-            path.set(
-                "d",
-                crate::timeline::path_data(&bend.contours, &first.corners),
-            );
-        }
+        let first = bend
+            .outlines
+            .first()
+            .expect("every bend keeps the outline it starts from");
+        path.set(
+            "d",
+            crate::timeline::path_data(&bend.contours, &first.corners),
+        );
         *element = path;
     });
 }
@@ -210,14 +201,13 @@ fn transforms(prop: Prop) -> bool {
     )
 }
 
-/// Offset, turn in degrees and scale of `map` about `pivot`.
-fn decomposed(map: Affine, pivot: Point) -> (Point, f64, f64) {
+/// Offset and turn in degrees of `map` about `pivot`.
+fn decomposed(map: Affine, pivot: Point) -> (Point, f64) {
     let [horizontal, vertical, ..] = map.matrix();
     let moved = map.apply(pivot);
     (
         Point::new(moved.x - pivot.x, moved.y - pivot.y),
         vertical.atan2(horizontal).to_degrees(),
-        horizontal.hypot(vertical),
     )
 }
 
@@ -232,13 +222,13 @@ fn thinned_keys(keys: Vec<Key>) -> Vec<Key> {
     })
 }
 
-/// Absolute channels through the offsets, turns and scales of `poses` at `times`, turns unwound
-/// from `start` degrees so no key jumps a full turn, scale left out while it stays 1.
-fn pose_channels(times: &[f64], poses: &[(Point, f64, f64)], start: f64) -> Vec<Channel> {
+/// Absolute channels through the offsets and turns of `poses` at `times`, turns unwound from
+/// `start` degrees so no key jumps a full turn.
+fn pose_channels(times: &[f64], poses: &[(Point, f64)], start: f64) -> Vec<Channel> {
     let mut turn = start;
     let unwound: Vec<f64> = poses
         .iter()
-        .map(|&(_, rotate, _)| {
+        .map(|&(_, rotate)| {
             turn = rotate - 360.0 * ((rotate - turn) / 360.0).round();
             turn
         })
@@ -251,19 +241,11 @@ fn pose_channels(times: &[f64], poses: &[(Point, f64, f64)], start: f64) -> Vec<
             .collect();
         Channel::new(prop, Basis::Absolute, thinned_keys(keys))
     };
-    let mut channels = vec![
+    vec![
         channel(Prop::TranslateX, &|index| poses[index].0.x),
         channel(Prop::TranslateY, &|index| poses[index].0.y),
         channel(Prop::Rotate, &|index| unwound[index]),
-    ];
-    if poses
-        .iter()
-        .any(|&(_, _, scale)| (scale - 1.0).abs() > 1e-6)
-    {
-        channels.push(channel(Prop::ScaleX, &|index| poses[index].2));
-        channels.push(channel(Prop::ScaleY, &|index| poses[index].2));
-    }
-    channels
+    ]
 }
 
 impl Compositor<'_> {
@@ -325,9 +307,11 @@ impl Compositor<'_> {
     /// Records that `part` of modelled instance `source` goes on as instance `piece` from `time`,
     /// with the mechanics of the source that bear on what it draws.
     pub(super) fn cut_bodies(&mut self, source: usize, part: &str, piece: usize, time: f64) {
-        let Some(mut mechanics) = self.instances[source].spec.mechanics.clone() else {
-            return;
-        };
+        let mut mechanics = self.instances[source]
+            .spec
+            .mechanics
+            .clone()
+            .expect("a cut source states mechanics");
         let own = mechanics.parts.remove(part);
         let info = self.instances[piece].asset.info();
         mechanics.parts.retain(|name, _| info.part(name).is_some());
@@ -384,12 +368,18 @@ impl Compositor<'_> {
         Ok(())
     }
 
-    /// Fails when a modelled instance of `sources` rides another or has a part keyed.
+    /// Fails when a modelled instance of `sources` rides another, is scaled by its pose or a step,
+    /// or has a part keyed.
     fn check_model(&self, sources: &[usize]) -> Result<(), BuildError> {
+        let scaled =
+            |pose_x: f64, pose_y: f64| (pose_x - 1.0).abs() > 1e-9 || (pose_y - 1.0).abs() > 1e-9;
         for &source in sources {
             let placed = &self.instances[source];
             if placed.mount.is_some() {
                 return Err(self.mechanics_error(source, MechanicsError::Mounted));
+            }
+            if scaled(placed.spec.pose.scale_x, placed.spec.pose.scale_y) {
+                return Err(self.mechanics_error(source, MechanicsError::Scaled));
             }
             if let Some((name, _)) = placed.spec.parts.iter().find(|(_, pose)| {
                 [
@@ -406,7 +396,18 @@ impl Compositor<'_> {
                 return Err(self.mechanics_error(source, MechanicsError::KeyedPart(name.clone())));
             }
         }
+        let tracks = self.slot_tracks();
         for (slot, channel) in &self.channels {
+            if let Slot::Root(index) = slot
+                && sources.contains(index)
+                && matches!(channel.prop, Prop::ScaleX | Prop::ScaleY)
+                && channel.keys.iter().any(|key| {
+                    let pose = Self::slot_pose(&tracks, slot, key.time);
+                    scaled(pose.scale_x, pose.scale_y)
+                })
+            {
+                return Err(self.mechanics_error(*index, MechanicsError::Scaled));
+            }
             if let Slot::Part(index, name) = slot
                 && channel.step.is_some()
                 && transforms(channel.prop)
@@ -575,9 +576,7 @@ impl Compositor<'_> {
             while let Some(next) = cuts.get(cut).filter(|next| next.time <= time + 1e-9) {
                 let rig = &rigs[&next.source];
                 let info = self.instances[next.source].asset.info();
-                if let Some(joint) = rig.regions[&Some(next.part.clone())].base {
-                    world.joints[joint].active = false;
-                }
+                world.joints[rig.joints[&next.part]].active = false;
                 for (key, region) in &rig.regions {
                     if key
                         .as_deref()
@@ -594,17 +593,16 @@ impl Compositor<'_> {
                 cut += 1;
             }
             while let Some(&(target, _)) = drops.get(dropped).filter(|next| next.1 <= time + 1e-9) {
-                if let Some(rig) = rigs.get(&target) {
-                    match rig.anchor {
-                        Some(anchor) => {
-                            for joint in &mut world.joints {
-                                if joint.parent == anchor {
-                                    joint.active = false;
-                                }
+                let rig = &rigs[&target];
+                match rig.anchor {
+                    Some(anchor) => {
+                        for joint in &mut world.joints {
+                            if joint.parent == anchor {
+                                joint.active = false;
                             }
                         }
-                        None => world.bodies[rig.root()].keyed = None,
                     }
+                    None => world.bodies[rig.root()].keyed = None,
                 }
                 dropped += 1;
             }
@@ -674,9 +672,7 @@ impl Compositor<'_> {
             );
         }
         for (group, container, time, placings) in entries {
-            let Some(&item) = showing.get(&group) else {
-                continue;
-            };
+            let item = showing[&group];
             let (owner, mount) = &containers[container];
             let mount = Mount {
                 parent: *owner,
@@ -694,9 +690,7 @@ impl Compositor<'_> {
             );
             let root = rig.regions[&item_shown.regions[&None]].bodies[0];
             let body = carried(world.bodies[root].drawn, placings[root], rig.drawing);
-            let Some(inverse) = holder.inverse() else {
-                continue;
-            };
+            let inverse = holder.inverse().unwrap_or_default();
             let relative = Frame {
                 affine: inverse.then(&body),
                 ..Frame::SCENE
@@ -760,7 +754,7 @@ impl Compositor<'_> {
             let mut written: Vec<(Slot, Channel)> = Vec::new();
             if !view.keyed {
                 let pivot = placement.apply(info.pivot);
-                let poses: Vec<(Point, f64, f64)> = snapshots
+                let poses: Vec<(Point, f64)> = snapshots
                     .iter()
                     .map(|(_, placings)| {
                         let parent = holder(placings).inverse().unwrap_or_default();
@@ -797,17 +791,17 @@ impl Compositor<'_> {
                     continue;
                 }
                 let cut = cut_at(&part.name);
-                let poses: Vec<(Point, f64, f64)> = snapshots
+                let poses: Vec<(Point, f64)> = snapshots
                     .iter()
                     .map(|(time, placings)| {
                         if after_cut(cut, *time) {
-                            return (Point::default(), 0.0, 1.0);
+                            return (Point::default(), 0.0);
                         }
                         let parent = map(parent, placings).inverse().unwrap_or_default();
                         decomposed(parent.then(&map(carrier, placings)), part.pivot)
                     })
                     .collect();
-                let still = poses.iter().all(|(offset, rotate, _)| {
+                let still = poses.iter().all(|(offset, rotate)| {
                     offset.x.abs() < KEY_TOLERANCE
                         && offset.y.abs() < KEY_TOLERANCE
                         && rotate.abs() < KEY_TOLERANCE
@@ -929,12 +923,11 @@ impl Compositor<'_> {
                 }
                 for segment in 1..region.bodies.len() {
                     let rig_name = format!("{}:{segment}", key.as_deref().unwrap_or_default());
-                    if let Some(&joint) = rig.joints.get(&rig_name) {
-                        joints.insert(
-                            format!("{}:{segment}", own.as_deref().unwrap_or_default()),
-                            state(joint),
-                        );
-                    }
+                    let joint = rig.joints[&rig_name];
+                    joints.insert(
+                        format!("{}:{segment}", own.as_deref().unwrap_or_default()),
+                        state(joint),
+                    );
                 }
             }
             let root_body = &world.bodies[root];

@@ -1110,7 +1110,7 @@ pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, 
                 path.line_to(point);
             }
         }
-        if closed {
+        if closed && !path.elements().is_empty() {
             path.close_path();
         }
         path
@@ -1152,7 +1152,7 @@ pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, 
     let mut runs: Vec<(Vec<Point>, bool)> = Vec::new();
     kurbo::flatten(path, tolerance.max(1e-6), |element| match element {
         PathEl::MoveTo(point) => runs.push((vec![Point::new(point.x, point.y)], false)),
-        PathEl::LineTo(point) => {
+        PathEl::LineTo(point) | PathEl::QuadTo(_, point) | PathEl::CurveTo(_, _, point) => {
             if let Some((points, _)) = runs.last_mut()
                 && points.last() != Some(&Point::new(point.x, point.y))
             {
@@ -1160,14 +1160,14 @@ pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, 
             }
         }
         PathEl::ClosePath => {
-            if let Some((points, closed)) = runs.last_mut() {
-                if points.len() > 1 && points.first() == points.last() {
-                    points.pop();
-                }
-                *closed = true;
+            let (points, closed) = runs
+                .last_mut()
+                .expect("every outline opens with a move before it closes");
+            if points.len() > 1 && points.first() == points.last() {
+                points.pop();
             }
+            *closed = true;
         }
-        PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
     });
     runs.retain(|(points, _)| points.len() > 1);
     runs

@@ -261,12 +261,10 @@ impl Bodies {
             ..JointState::default()
         };
         let matched = self.joints.keys().chain(other.joints.keys()).all(|name| {
-            let (joint, other_joint) = match (self.joints.get(name), other.joints.get(name)) {
-                (Some(joint), Some(other_joint)) => (*joint, *other_joint),
-                (Some(joint), None) => (*joint, resting(joint.set)),
-                (None, Some(other_joint)) => (resting(other_joint.set), *other_joint),
-                (None, None) => return true,
-            };
+            let (own, others) = (self.joints.get(name), other.joints.get(name));
+            let set = own.or(others).map_or(0.0, |joint| joint.set);
+            let joint = own.copied().unwrap_or_else(|| resting(set));
+            let other_joint = others.copied().unwrap_or_else(|| resting(set));
             near(joint.angle, other_joint.angle, 0.5)
                 && near(joint.speed, other_joint.speed, 0.5)
                 && near(joint.set, other_joint.set, 0.5)

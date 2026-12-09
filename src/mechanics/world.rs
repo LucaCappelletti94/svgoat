@@ -461,20 +461,16 @@ impl World {
             let weight = self.bodies[parent].weight(parent_offset, normal)
                 + self.bodies[child].weight(child_offset, normal);
             let softness = joint.linear_compliance / (step * step);
-            if weight + softness > 0.0 {
-                let impulse = scaled(normal, -distance / (weight + softness));
-                self.bodies[child].push(child_offset, impulse);
-                self.bodies[parent].push(parent_offset, scaled(impulse, -1.0));
-            }
+            let impulse = scaled(normal, -distance / (weight + softness));
+            self.bodies[child].push(child_offset, impulse);
+            self.bodies[parent].push(parent_offset, scaled(impulse, -1.0));
         }
         let joint = &self.joints[index];
         let weight = self.bodies[parent].inverse_inertia() + self.bodies[child].inverse_inertia();
         let softness = joint.compliance / (step * step);
-        if weight + softness > 0.0 {
-            let turn = -(joint.angle(&self.bodies) - joint.set) / (weight + softness);
-            self.bodies[child].placing.angle += turn * self.bodies[child].inverse_inertia();
-            self.bodies[parent].placing.angle -= turn * self.bodies[parent].inverse_inertia();
-        }
+        let turn = -(joint.angle(&self.bodies) - joint.set) / (weight + softness);
+        self.bodies[child].placing.angle += turn * self.bodies[child].inverse_inertia();
+        self.bodies[parent].placing.angle -= turn * self.bodies[parent].inverse_inertia();
     }
 
     fn damp_joint(&mut self, index: usize, step: f64) {
@@ -592,11 +588,9 @@ impl World {
             let direction = scaled(tangential, 1.0 / distance);
             let weight = self.bodies[first].weight(first_offset, direction)
                 + self.bodies[second].weight(second_offset, direction);
-            if weight > 0.0 {
-                let impulse = scaled(direction, -distance / weight);
-                self.bodies[second].push(second_offset, impulse);
-                self.bodies[first].push(first_offset, scaled(impulse, -1.0));
-            }
+            let impulse = scaled(direction, -distance / weight);
+            self.bodies[second].push(second_offset, impulse);
+            self.bodies[first].push(first_offset, scaled(impulse, -1.0));
         }
     }
 
@@ -836,6 +830,184 @@ mod tests {
             Point::new(centre.x + half, centre.y + half),
             Point::new(centre.x - half, centre.y + half),
         ]
+    }
+
+    /// `polygon` with its corners in the opposite turning order.
+    fn reversed(mut polygon: Vec<Point>) -> Vec<Point> {
+        polygon.reverse();
+        polygon
+    }
+
+    /// A body of unit mass and inertia resting at `position`, followed exactly there when `keyed`.
+    fn resting(position: Point, keyed: bool, hulls: Vec<Vec<Point>>) -> Body {
+        let placing = Placing {
+            position,
+            angle: 0.0,
+        };
+        let mut body = Body::new(1.0, 1.0, position, placing, hulls);
+        body.keyed = keyed.then(|| vec![placing]);
+        body
+    }
+
+    #[test]
+    fn the_sides_of_a_container_face_inwards_whichever_way_its_corners_turn() {
+        let bodies = [resting(Point::new(5.0, 5.0), true, Vec::new())];
+        for corners in [
+            square(Point::default(), 10.0),
+            reversed(square(Point::default(), 10.0)),
+        ] {
+            let container = Container {
+                body: 0,
+                corners,
+                opening: 0,
+                mouth: [Point::default(); 2],
+            };
+            for (start, end, normal) in container.sides(&bodies) {
+                let middle = scaled(add(start, end), 0.5);
+                let inward = sub(Point::new(5.0, 5.0), middle);
+                assert!((length(normal) - 1.0).abs() < 1e-9, "{normal:?}");
+                assert!(
+                    (dot(normal, inward) - length(inward)).abs() < 1e-9,
+                    "{normal:?} at {middle:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn squares_press_apart_the_same_whichever_way_their_corners_turn() {
+        let (normal, points) = manifold(
+            &reversed(square(Point::new(0.0, 0.0), 1.0)),
+            &reversed(square(Point::new(0.0, 1.5), 1.0)),
+        )
+        .expect("The squares overlap.");
+        assert!((normal.y - 1.0).abs() < 1e-9, "{normal:?}");
+        assert_eq!(points.len(), 2);
+        assert!(points.iter().all(|(_, depth)| (depth - 0.5).abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_square_pressing_past_the_end_of_a_side_touches_only_along_the_overlap() {
+        let (normal, points) = manifold(
+            &square(Point::new(0.0, 0.0), 1.0),
+            &square(Point::new(1.0, 1.5), 1.0),
+        )
+        .expect("The squares overlap.");
+        assert!((normal.y - 1.0).abs() < 1e-9, "{normal:?}");
+        let mut across: Vec<f64> = points.iter().map(|(point, _)| point.x).collect();
+        across.sort_by(f64::total_cmp);
+        assert_eq!(across, [0.0, 1.0]);
+        assert!(points.iter().all(|(_, depth)| (depth - 0.5).abs() < 1e-9));
+    }
+
+    #[test]
+    fn squares_meeting_along_a_side_do_not_press() {
+        assert!(
+            manifold(
+                &square(Point::new(0.0, 0.0), 1.0),
+                &square(Point::new(0.0, 2.0), 1.0)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_segment_presses_on_nothing() {
+        let segment = [Point::new(-2.0, 0.0), Point::new(2.0, 0.0)];
+        let square = square(Point::new(0.0, 0.0), 1.0);
+        assert!(manifold(&segment, &square).is_none());
+        assert!(manifold(&square, &segment).is_none());
+    }
+
+    #[test]
+    fn a_side_too_short_to_give_a_unit_normal_never_presses() {
+        let notched = vec![
+            Point::new(-1.0, -1.0),
+            Point::new(1.0, -1.0),
+            Point::new(1.0, 1.0),
+            Point::new(1.0 - 1e-13, 1.0),
+            Point::new(-1.0, 1.0),
+        ];
+        assert!(manifold(&notched, &square(Point::new(0.0, 1.5), 1.0)).is_none());
+    }
+
+    #[test]
+    fn a_body_pushed_into_a_corner_of_its_container_presses_on_the_side_it_passes_furthest() {
+        let mut world = World::default();
+        world
+            .bodies
+            .push(resting(Point::new(0.0, 0.0), true, Vec::new()));
+        let mut inside = resting(
+            Point::new(9.0, 9.0),
+            false,
+            vec![vec![
+                Point::new(1.5, 1.3),
+                Point::new(0.0, -1.0),
+                Point::new(-1.0, 0.0),
+            ]],
+        );
+        inside.contained = Some(0);
+        world.bodies.push(inside);
+        world.containers.push(Container {
+            body: 0,
+            corners: square(Point::default(), 10.0),
+            opening: 0,
+            mouth: [Point::new(-10.0, -10.0), Point::new(10.0, -10.0)],
+        });
+        let contacts = world.contacts();
+        assert_eq!(contacts.len(), 1, "{contacts:?}");
+        let contact = contacts[0];
+        assert!((contact.depth - 0.5).abs() < 1e-9, "{contact:?}");
+        assert!(
+            (contact.normal.x + 1.0).abs() < 1e-9 && contact.normal.y.abs() < 1e-9,
+            "{contact:?}"
+        );
+    }
+
+    #[test]
+    fn a_contact_between_two_keyed_bodies_moves_neither() {
+        let mut world = World::default();
+        world
+            .bodies
+            .push(resting(Point::new(0.0, 0.0), true, Vec::new()));
+        world
+            .bodies
+            .push(resting(Point::new(0.0, 1.0), true, Vec::new()));
+        world.bodies[1].velocity = Point::new(0.0, 3.0);
+        let mut contact = Contact {
+            first: 0,
+            second: 1,
+            normal: Point::new(0.0, 1.0),
+            point: Point::new(0.0, 0.5),
+            depth: 0.5,
+            push: 0.0,
+        };
+        world.solve_contact(&mut contact);
+        world.rub(&contact, 0.01);
+        let placed: Vec<(Placing, Point)> = world
+            .bodies
+            .iter()
+            .map(|body| (body.placing, body.velocity))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                (
+                    Placing {
+                        position: Point::new(0.0, 0.0),
+                        angle: 0.0
+                    },
+                    Point::new(0.0, 0.0)
+                ),
+                (
+                    Placing {
+                        position: Point::new(0.0, 1.0),
+                        angle: 0.0
+                    },
+                    Point::new(0.0, 3.0)
+                ),
+            ]
+        );
     }
 
     #[test]

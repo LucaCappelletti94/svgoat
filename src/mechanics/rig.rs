@@ -91,23 +91,23 @@ impl Spine {
         best.1
     }
 
-    /// The point of the line `arc` along it.
+    /// The point of the line `arc` along it, on its last segment when `arc` passes its end.
     fn at(&self, arc: f64) -> Point {
-        for (index, pair) in self.points.windows(2).enumerate() {
-            let (from, to) = (self.arcs[index], self.arcs[index + 1]);
-            if arc <= to || index + 2 == self.points.len() {
-                let fraction = if to > from {
-                    ((arc - from) / (to - from)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                return Point::new(
-                    pair[0].x + (pair[1].x - pair[0].x) * fraction,
-                    pair[0].y + (pair[1].y - pair[0].y) * fraction,
-                );
-            }
-        }
-        self.points[0]
+        let last = self.points.len() - 2;
+        let index = (0..last)
+            .find(|&index| arc <= self.arcs[index + 1])
+            .unwrap_or(last);
+        let (from, to) = (self.arcs[index], self.arcs[index + 1]);
+        let fraction = if to > from {
+            ((arc - from) / (to - from)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (start, end) = (self.points[index], self.points[index + 1]);
+        Point::new(
+            start.x + (end.x - start.x) * fraction,
+            start.y + (end.y - start.y) * fraction,
+        )
     }
 
     /// Segment holding the place `arc` along the line.
@@ -373,11 +373,6 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         instance,
     } = *drawing;
     validate(mechanics, info)?;
-    for name in separate {
-        if info.part(name).is_none() {
-            return Err(MechanicsError::UnknownPart(name.clone()));
-        }
-    }
     let scale = transform_scale(placement);
     let base = world.bodies.len();
     let mut regions: BTreeMap<Option<String>, Region> = BTreeMap::new();
@@ -505,10 +500,20 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         for (run, closed) in &runs {
             let mut grouped: BTreeMap<usize, Vec<Point>> = BTreeMap::new();
             for point in densified(run, *closed, longest) {
-                grouped
+                let points = grouped
                     .entry(owner(&rig, &shape.part, point) - base)
-                    .or_default()
-                    .push(placement.apply(point));
+                    .or_default();
+                if half > 0.0 {
+                    points.extend((0..8).map(|step| {
+                        let angle = real(step) * TAU / 8.0;
+                        placement.apply(Point::new(
+                            point.x + half * angle.cos(),
+                            point.y + half * angle.sin(),
+                        ))
+                    }));
+                } else {
+                    points.push(placement.apply(point));
+                }
             }
             for (body, mut points) in grouped {
                 convex_hull(&mut points);
@@ -637,9 +642,10 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                 .push(pinned(parent, bodies[0], at, &world.bodies));
             springs.push((joint, at, spring));
             rig.joints.insert(name.to_owned(), joint);
-            if let Some(region) = rig.regions.get_mut(&key) {
-                region.base = Some(joint);
-            }
+            rig.regions
+                .get_mut(&key)
+                .expect("each key names a region")
+                .base = Some(joint);
         }
         if let (Some(step), Some(spine)) = (spine_step, rig.regions[&key].spine.clone()) {
             for (segment, pair) in bodies.windows(2).enumerate() {
@@ -790,5 +796,92 @@ mod tests {
         assert!((share - 0.5).abs() < 1e-9 && (rest - 0.5).abs() < 1e-9);
         assert_eq!(spine.segment(39.0), 3);
         assert!((spine.arc(Point::new(25.0, 3.0)) - 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_spine_drawn_with_a_repeated_corner_measures_and_places_along_its_drawn_line() {
+        let spine = Spine::new(
+            vec![
+                Point::new(0.0, 0.0),
+                Point::new(0.0, 0.0),
+                Point::new(20.0, 0.0),
+                Point::new(20.0, 20.0),
+            ],
+            1.0,
+        );
+        assert!(spine.arc(Point::new(-3.0, 4.0)).abs() < 1e-9);
+        assert!((spine.arc(Point::new(5.0, -1.0)) - 5.0).abs() < 1e-9);
+        assert!((spine.arc(Point::new(21.0, 15.0)) - 35.0).abs() < 1e-9);
+        assert_eq!(spine.at(0.0), Point::new(0.0, 0.0));
+        assert_eq!(spine.at(10.0), Point::new(10.0, 0.0));
+        assert_eq!(spine.at(30.0), Point::new(20.0, 10.0));
+        assert_eq!(spine.at(50.0), Point::new(20.0, 20.0));
+    }
+
+    #[test]
+    fn the_distance_to_a_side_collapsed_to_a_point_is_the_distance_to_that_point() {
+        let corner = Point::new(1.0, 1.0);
+        assert!((distance_to(Point::new(4.0, 5.0), corner, corner) - 5.0).abs() < 1e-12);
+    }
+
+    /// The stiffness of the base joint of a drawing whose part `stem` holds `stem` and bends along a
+    /// spine from 120,220 up to 120,80, placed as drawn, with that spine's segment length.
+    fn stem_joint(stem: &str) -> (f64, f64) {
+        use crate::asset::{Asset, SvgAsset, drawn_shapes};
+        let asset = SvgAsset::parse(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+<circle id="anchor-origin" cx="120" cy="220" r="1"/>
+<rect x="100" y="220" width="40" height="10" fill="role:ink"/>
+<g id="part-stem">{stem}<path id="spine-stem" d="M120 220L120 80" fill="none"/></g>
+</svg>"#
+        ))
+        .expect("The drawing parses.");
+        let mut world = World::default();
+        let rig = rig(
+            &mut world,
+            &Drawing {
+                info: asset.info(),
+                shapes: &drawn_shapes(&asset.render()),
+                mechanics: &Mechanics::default(),
+                placement: Affine::default(),
+                separate: &BTreeSet::new(),
+                absent: &BTreeSet::new(),
+                instance: 0,
+            },
+        )
+        .expect("The drawing rigs.");
+        let segment = rig.regions[&Some("stem".to_owned())]
+            .spine
+            .as_ref()
+            .expect("The stem bends.")
+            .step();
+        (1.0 / world.joints[rig.joints["stem"]].compliance, segment)
+    }
+
+    /// Width of a beam of the default material of segment length `step` and stiffness `stiffness`.
+    fn beam_width(stiffness: f64, step: f64) -> f64 {
+        (stiffness * 12.0 * step / Mechanics::default().modulus).cbrt()
+    }
+
+    #[test]
+    fn a_bending_part_drawn_short_of_its_base_is_as_stiff_there_as_it_is_wide_on_average() {
+        let (stiffness, step) =
+            stem_joint(r#"<rect x="117" y="80" width="6" height="120" fill="role:ink"/>"#);
+        let width = beam_width(stiffness, step);
+        let average = 6.0 * 120.0 / 140.0;
+        assert!(
+            (width / average - 1.0).abs() < 0.1,
+            "the base bends as a beam {width} wide"
+        );
+    }
+
+    #[test]
+    fn a_bending_part_that_draws_nothing_still_bends_as_a_beam_of_some_width() {
+        let (stiffness, step) = stem_joint("");
+        let width = beam_width(stiffness, step);
+        assert!(
+            width.is_finite() && width > 0.0,
+            "the base bends as a beam {width} wide"
+        );
     }
 }
