@@ -1,7 +1,7 @@
 //! Rigid bodies in the plane of the scene, held by joints and pushed apart where they touch,
 //! stepped by small-step extended position-based dynamics.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 use crate::geom::Point;
@@ -11,6 +11,9 @@ const SUBSTEPS: u32 = 64;
 
 /// Distance in scene units by which two bodies are looked at as maybe touching.
 const MARGIN: f64 = 2.0;
+
+/// Speed in scene units per second at which bodies overlapping as a substep starts are pushed apart.
+const PUSH_OUT: f64 = 100.0;
 
 fn add(first: Point, second: Point) -> Point {
     Point::new(first.x + second.x, first.y + second.y)
@@ -155,6 +158,18 @@ impl Body {
         self.placing.angle += cross(offset, impulse) * self.inverse_inertia();
     }
 
+    /// Moves it by the impulse `impulse` at `offset` from its centre of mass where it is now and
+    /// where it was as the substep began alike, so the move leaves its speed as it was.
+    fn shift(&mut self, offset: Point, impulse: Point) {
+        let before = self.placing;
+        self.push(offset, impulse);
+        self.previous.position = add(
+            self.previous.position,
+            sub(self.placing.position, before.position),
+        );
+        self.previous.angle += self.placing.angle - before.angle;
+    }
+
     /// Changes its velocity by the impulse `impulse` at `offset` from its centre of mass.
     fn kick(&mut self, offset: Point, impulse: Point) {
         self.velocity = add(self.velocity, scaled(impulse, self.inverse_mass()));
@@ -290,10 +305,57 @@ struct Contact {
     second: usize,
     /// Unit direction pushing the second body away from the first.
     normal: Point,
-    point: Point,
+    /// Where the first body touches, as an offset from its centre of mass as drawn.
+    on_first: Point,
+    /// Where the second body touches, as an offset from its centre of mass as drawn.
+    on_second: Point,
+    /// How far the touching points had passed each other along the normal when found.
     depth: f64,
-    /// Push applied along the normal in this substep.
+    /// Push applied along the normal in this substep against how far they moved into each other.
     push: f64,
+}
+
+impl Contact {
+    /// A contact pushing `second` away from `first` along `normal`, touching at `on_first` and
+    /// `on_second` as the bodies are placed now.
+    fn new(
+        bodies: &[Body],
+        (first, on_first): (usize, Point),
+        (second, on_second): (usize, Point),
+        normal: Point,
+    ) -> Self {
+        let drawn = |body: &Body, point: Point| {
+            turned(sub(point, body.placing.position), -body.placing.angle)
+        };
+        Self {
+            first,
+            second,
+            normal,
+            on_first: drawn(&bodies[first], on_first),
+            on_second: drawn(&bodies[second], on_second),
+            depth: dot(sub(on_first, on_second), normal),
+            push: 0.0,
+        }
+    }
+
+    /// Offsets of the touching points from each centre of mass as the bodies are turned now.
+    fn offsets(&self, bodies: &[Body]) -> (Point, Point) {
+        (
+            turned(self.on_first, bodies[self.first].placing.angle),
+            turned(self.on_second, bodies[self.second].placing.angle),
+        )
+    }
+
+    /// How far the touching point of the second body has moved from that of the first since the
+    /// substep began.
+    fn slid(&self, bodies: &[Body]) -> Point {
+        let moved =
+            |body: &Body, drawn: Point| sub(body.placing.apply(drawn), body.previous.apply(drawn));
+        sub(
+            moved(&bodies[self.second], self.on_second),
+            moved(&bodies[self.first], self.on_first),
+        )
+    }
 }
 
 /// Bodies, joints and containers stepped together.
@@ -416,7 +478,7 @@ impl World {
         }
         let mut contacts = self.contacts();
         for contact in &mut contacts {
-            self.solve_contact(contact);
+            self.solve_contact(contact, step);
         }
         for body in &mut self.bodies {
             body.velocity = scaled(
@@ -521,13 +583,13 @@ impl World {
             for hull in one.placed_hulls() {
                 for second_hull in &hulls {
                     if let Some((normal, points)) = manifold(&hull, second_hull) {
-                        contacts.extend(points.into_iter().map(|(point, depth)| Contact {
-                            first,
-                            second,
-                            normal,
-                            point,
-                            depth,
-                            push: 0.0,
+                        contacts.extend(points.into_iter().map(|(on_first, on_second)| {
+                            Contact::new(
+                                &self.bodies,
+                                (first, on_first),
+                                (second, on_second),
+                                normal,
+                            )
                         }));
                     }
                 }
@@ -548,49 +610,50 @@ impl World {
                     .filter(|(depth, _)| *depth > 0.0)
                     .max_by(|first, second| first.0.total_cmp(&second.0));
                 if let Some((depth, normal)) = deepest {
-                    contacts.push(Contact {
-                        first: container.body,
-                        second: index,
+                    contacts.push(Contact::new(
+                        &self.bodies,
+                        (container.body, add(point, scaled(normal, depth))),
+                        (index, point),
                         normal,
-                        point,
-                        depth,
-                        push: 0.0,
-                    });
+                    ));
                 }
             }
         }
         contacts
     }
 
-    fn solve_contact(&mut self, contact: &mut Contact) {
+    /// Pushes the two bodies of `contact` apart by as much as they moved into each other over this
+    /// substep of `step` seconds, and further through how far they overlapped as it began by at
+    /// most [`PUSH_OUT`] times `step`, that further push leaving their speeds as they were.
+    fn solve_contact(&mut self, contact: &mut Contact, step: f64) {
         let (first, second) = (contact.first, contact.second);
-        let first_offset = sub(contact.point, self.bodies[first].placing.position);
-        let second_offset = sub(contact.point, self.bodies[second].placing.position);
+        let pressing = contact
+            .depth
+            .min((-dot(contact.slid(&self.bodies), contact.normal)).max(0.0));
+        let overlap = (contact.depth - pressing).min(PUSH_OUT * step);
+        let (first_offset, second_offset) = contact.offsets(&self.bodies);
         let weight = self.bodies[first].weight(first_offset, contact.normal)
             + self.bodies[second].weight(second_offset, contact.normal);
         if weight <= 0.0 {
             return;
         }
-        contact.push = contact.depth / weight;
-        let impulse = scaled(contact.normal, contact.push);
-        self.bodies[second].push(second_offset, impulse);
-        self.bodies[first].push(first_offset, scaled(impulse, -1.0));
-        let moved = |body: &Body, offset: Point| {
-            sub(
-                add(body.placing.position, offset),
-                body.previous.apply(turned(offset, -body.placing.angle)),
-            )
-        };
-        let slip = sub(
-            moved(&self.bodies[second], second_offset),
-            moved(&self.bodies[first], first_offset),
+        contact.push = pressing / weight;
+        let (pushed, shifted) = (
+            scaled(contact.normal, contact.push),
+            scaled(contact.normal, overlap / weight),
         );
+        self.bodies[second].push(second_offset, pushed);
+        self.bodies[first].push(first_offset, scaled(pushed, -1.0));
+        self.bodies[second].shift(second_offset, shifted);
+        self.bodies[first].shift(first_offset, scaled(shifted, -1.0));
+        let slip = contact.slid(&self.bodies);
         let tangential = sub(slip, scaled(contact.normal, dot(slip, contact.normal)));
         let distance = length(tangential);
         let friction = self.bodies[first]
             .friction
             .max(self.bodies[second].friction);
-        if distance > 1e-12 && distance < friction * contact.depth {
+        if distance > 1e-12 && distance < friction * pressing {
+            let (first_offset, second_offset) = contact.offsets(&self.bodies);
             let direction = scaled(tangential, 1.0 / distance);
             let weight = self.bodies[first].weight(first_offset, direction)
                 + self.bodies[second].weight(second_offset, direction);
@@ -603,8 +666,7 @@ impl World {
     /// Stops two bodies pressing together from parting or sliding faster than friction lets them.
     fn rub(&mut self, contact: &Contact, step: f64) {
         let (first, second) = (contact.first, contact.second);
-        let first_offset = sub(contact.point, self.bodies[first].placing.position);
-        let second_offset = sub(contact.point, self.bodies[second].placing.position);
+        let (first_offset, second_offset) = contact.offsets(&self.bodies);
         let relative = sub(
             self.bodies[second].velocity_at(second_offset),
             self.bodies[first].velocity_at(first_offset),
@@ -635,7 +697,9 @@ impl World {
         self.bodies[first].kick(first_offset, scaled(impulse, -1.0));
     }
 
-    /// Puts each free group whose body crossed a container's opening this frame inside it.
+    /// Puts each free group inside a container once its outline passes the container's opening
+    /// while all of it lies over the mouth, or once the centre of mass of one of its bodies
+    /// crosses the mouth this frame, as for a group straddling the rim.
     fn enter_containers(&mut self, before: &[Point]) {
         for (index, container) in self.containers.iter().enumerate() {
             let sides = container.sides(&self.bodies);
@@ -645,28 +709,50 @@ impl World {
                 placing.apply(container.mouth[0]),
                 placing.apply(container.mouth[1]),
             );
-            let entering: Vec<usize> = (0..self.bodies.len())
-                .filter(|&body| {
-                    let candidate = &self.bodies[body];
-                    let from = before[body];
-                    let to = candidate.placing.position;
-                    candidate.contained.is_none()
-                        && candidate.keyed.is_none()
-                        && candidate.group != self.bodies[container.body].group
-                        && dot(sub(from, start), normal) < 0.0
-                        && dot(sub(to, start), normal) >= 0.0
-                        && crosses(from, to, left, right)
-                        && sides
-                            .iter()
-                            .all(|&(corner, _, inward)| dot(sub(to, corner), inward) >= -1e-9)
-                })
-                .collect();
-            for body in entering {
-                let group = self.bodies[body].group;
-                for other in &mut self.bodies {
-                    if other.group == group {
-                        other.contained = Some(index);
-                    }
+            let (span, owner) = (sub(right, left), self.bodies[container.body].group);
+            let past = |point: Point| dot(sub(point, start), normal);
+            let inside = |point: Point| {
+                sides
+                    .iter()
+                    .all(|&(corner, _, inward)| dot(sub(point, corner), inward) >= -1e-9)
+            };
+            let over = |point: Point| {
+                let along = dot(sub(point, left), span);
+                (-1e-9..=dot(span, span) + 1e-9).contains(&along)
+            };
+            let mut outlined: BTreeMap<usize, (bool, bool)> = BTreeMap::new();
+            let mut entering = BTreeSet::new();
+            for (body, candidate) in self.bodies.iter().enumerate() {
+                if candidate.contained.is_some()
+                    || candidate.keyed.is_some()
+                    || candidate.group == owner
+                {
+                    continue;
+                }
+                let (from, to) = (before[body], candidate.placing.position);
+                if past(from) < 0.0
+                    && past(to) >= 0.0
+                    && crosses(from, to, left, right)
+                    && inside(to)
+                {
+                    entering.insert(candidate.group);
+                }
+                let (passed, clean) = outlined.entry(candidate.group).or_insert((false, true));
+                for drawn in candidate.hulls.iter().flatten() {
+                    let point = candidate.placing.apply(*drawn);
+                    let through = past(point) > 0.0;
+                    *passed |= through;
+                    *clean &= over(point) && (!through || inside(point));
+                }
+            }
+            entering.extend(
+                outlined
+                    .into_iter()
+                    .filter_map(|(group, (passed, clean))| (passed && clean).then_some(group)),
+            );
+            for body in &mut self.bodies {
+                if entering.contains(&body.group) {
+                    body.contained = Some(index);
                 }
             }
         }
@@ -734,9 +820,9 @@ fn overlapping(first: &[Point], second: &[Point]) -> bool {
         && separation(second, &normals(second), first).0 < 0.0
 }
 
-/// Unit normal pushing `second` away from `first` and the points where they press together with
-/// their depths, when two convex polygons overlap.
-fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, f64)>)> {
+/// Unit normal pushing `second` away from `first` and the pairs of points, one on `first` and one
+/// on `second`, where they press together, when two convex polygons overlap.
+fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Point)>)> {
     if first.len() < 3 || second.len() < 3 {
         return None;
     }
@@ -805,11 +891,18 @@ fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, f64
             }
         }
     }
-    let touching: Vec<(Point, f64)> = points
+    let touching: Vec<(Point, Point)> = points
         .into_iter()
         .filter_map(|point| {
             let gap = dot(sub(point, start), normal);
-            (gap < 0.0).then_some((point, -gap))
+            (gap < 0.0).then(|| {
+                let on_reference = sub(point, scaled(normal, gap));
+                if flipped {
+                    (point, on_reference)
+                } else {
+                    (on_reference, point)
+                }
+            })
         })
         .collect();
     if touching.is_empty() {
@@ -889,7 +982,7 @@ mod tests {
         .expect("The squares overlap.");
         assert!((normal.y - 1.0).abs() < 1e-9, "{normal:?}");
         assert_eq!(points.len(), 2);
-        assert!(points.iter().all(|(_, depth)| (depth - 0.5).abs() < 1e-9));
+        assert!(pass(normal, &points, 0.5));
     }
 
     #[test]
@@ -900,10 +993,10 @@ mod tests {
         )
         .expect("The squares overlap.");
         assert!((normal.y - 1.0).abs() < 1e-9, "{normal:?}");
-        let mut across: Vec<f64> = points.iter().map(|(point, _)| point.x).collect();
+        let mut across: Vec<f64> = points.iter().map(|(_, on_second)| on_second.x).collect();
         across.sort_by(f64::total_cmp);
         assert_eq!(across, [0.0, 1.0]);
-        assert!(points.iter().all(|(_, depth)| (depth - 0.5).abs() < 1e-9));
+        assert!(pass(normal, &points, 0.5));
     }
 
     #[test]
@@ -980,15 +1073,13 @@ mod tests {
             .bodies
             .push(resting(Point::new(0.0, 1.0), true, Vec::new()));
         world.bodies[1].velocity = Point::new(0.0, 3.0);
-        let mut contact = Contact {
-            first: 0,
-            second: 1,
-            normal: Point::new(0.0, 1.0),
-            point: Point::new(0.0, 0.5),
-            depth: 0.5,
-            push: 0.0,
-        };
-        world.solve_contact(&mut contact);
+        let mut contact = Contact::new(
+            &world.bodies,
+            (0, Point::new(0.0, 0.5)),
+            (1, Point::new(0.0, 0.0)),
+            Point::new(0.0, 1.0),
+        );
+        world.solve_contact(&mut contact, 0.01);
         world.rub(&contact, 0.01);
         let placed: Vec<(Placing, Point)> = world
             .bodies
@@ -1017,6 +1108,49 @@ mod tests {
     }
 
     #[test]
+    fn a_body_found_overlapping_the_wall_of_its_container_is_pushed_out_without_gaining_speed() {
+        let mut world = World::default();
+        world
+            .bodies
+            .push(resting(Point::new(0.0, 0.0), true, Vec::new()));
+        let round: Vec<Point> = (0..16)
+            .map(|corner| {
+                let angle = PI / 8.0 * f64::from(corner);
+                Point::new(2.0 * angle.sin(), 2.0 * angle.cos())
+            })
+            .collect();
+        let mut overlapping = resting(Point::new(9.0, 0.0), false, vec![round]);
+        overlapping.contained = Some(0);
+        world.bodies.push(overlapping);
+        world.containers.push(Container {
+            body: 0,
+            corners: square(Point::default(), 10.0),
+            opening: 0,
+            mouth: [Point::new(-10.0, -10.0), Point::new(10.0, -10.0)],
+        });
+        for _ in 0..100 {
+            world.substep(0.0, 1e-3, 0, 1.0);
+            let body = &world.bodies[1];
+            assert!(
+                length(body.velocity) < 1e-6 && body.spin.abs() < 1e-6,
+                "the body moves at {:?} turning at {}",
+                body.velocity,
+                body.spin
+            );
+        }
+        let right = world.bodies[1]
+            .placed_hulls()
+            .into_iter()
+            .flatten()
+            .map(|point| point.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (9.0..=10.0 + 1e-9).contains(&right),
+            "the body reaches {right}"
+        );
+    }
+
+    #[test]
     fn overlapping_squares_press_apart_along_the_shallowest_side() {
         let (normal, points) = manifold(
             &square(Point::new(0.0, 0.0), 1.0),
@@ -1025,7 +1159,7 @@ mod tests {
         .expect("The squares overlap.");
         assert!((normal.y - 1.0).abs() < 1e-9, "{normal:?}");
         assert_eq!(points.len(), 2);
-        assert!(points.iter().all(|(_, depth)| (depth - 0.5).abs() < 1e-9));
+        assert!(pass(normal, &points, 0.5));
     }
 
     #[test]
@@ -1037,5 +1171,12 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// Whether each pair of touching points has passed each other along `normal` by `depth`.
+    fn pass(normal: Point, points: &[(Point, Point)], depth: f64) -> bool {
+        points.iter().all(|&(on_first, on_second)| {
+            (dot(sub(on_first, on_second), normal) - depth).abs() < 1e-9
+        })
     }
 }
