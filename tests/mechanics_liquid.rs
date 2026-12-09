@@ -1,0 +1,326 @@
+//! Bodies sink, float and stir in the liquid of a container that states mechanics.
+
+use core::f64::consts::PI;
+use core::time::Duration;
+use std::collections::BTreeMap;
+
+use svgoat::liquid::{Liquid, Swing};
+use svgoat::state::PartState;
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::timeline::Track;
+use svgoat::{
+    BuildError, Built, Hold, InstanceSpec, Mechanics, MechanicsError, Params, Point, Rect,
+    Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+};
+
+const WIDTH: f64 = 41.0;
+
+const DISC_AREA: f64 = PI * 12.0 * 12.0;
+
+fn theme() -> Theme {
+    let roles = [
+        ("ink", "#0F172B"),
+        ("paper", "#FFFFFF"),
+        ("liquid", "#7039D0"),
+    ]
+    .into_iter()
+    .map(|(name, color)| {
+        (
+            name.to_owned(),
+            Role {
+                color: color.parse().expect("A color parses."),
+                pattern: None,
+            },
+        )
+    })
+    .collect::<BTreeMap<_, _>>();
+    Theme::new(ThemeSpec {
+        min_delta_e: 8.0,
+        roles,
+    })
+    .expect("The theme holds.")
+}
+
+fn disc() -> SvgAsset {
+    SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="12" fill="role:ink"/></svg>"#,
+    )
+    .expect("The disc parses.")
+}
+
+/// The standard beaker drawn at twice its size with its bottom at 280, `full` of `liquid`.
+fn beaker(full: f64, liquid: Liquid) -> InstanceSpec {
+    InstanceSpec::new("beaker", "beaker", [200.0, 280.0])
+        .scale(2.0)
+        .slot("liquid", "liquid")
+        .part(
+            "liquid",
+            PartState {
+                scale_y: full,
+                ..PartState::default()
+            },
+        )
+        .liquid(liquid)
+        .mechanics(Mechanics::default())
+}
+
+/// A scene of `seconds` in which `beaker` stands still and, when `disc` gives a density and
+/// where its centre starts, a disc of that density is let go there.
+fn scene(
+    beaker: InstanceSpec,
+    disc: Option<(f64, [f64; 2])>,
+    seconds: f64,
+) -> Result<Built<StandardScene>, BuildError> {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("disc", self::disc());
+    let mut builder = SceneBuilder::new(
+        "sink",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs_f64(seconds),
+        &registry,
+        &theme,
+    )
+    .instance_spec(beaker);
+    if let Some((density, at)) = disc {
+        builder = builder
+            .instance_spec(
+                InstanceSpec::new("disc", "disc", at)
+                    .mechanics(Mechanics::default().density(density)),
+            )
+            .step("release", &["disc"], 0.0, 0.0, Params::new());
+    }
+    builder.build()
+}
+
+/// A scene of `seconds` in which `beaker` stands still and, when `density` is given, a disc of
+/// that density is let go at `x`, 100 units down the frame.
+fn dropped(
+    beaker: InstanceSpec,
+    density: Option<f64>,
+    x: f64,
+    seconds: f64,
+) -> Built<StandardScene> {
+    scene(
+        beaker,
+        density.map(|density| (density, [x, 100.0])),
+        seconds,
+    )
+    .expect("The scene builds.")
+}
+
+/// The track of the copy of the disc that lies in the beaker.
+fn held(scene: &StandardScene) -> &Track {
+    scene
+        .timeline()
+        .tracks
+        .iter()
+        .find_map(|(name, track)| name.starts_with("disc--held").then_some(track))
+        .expect("The disc falls into the beaker.")
+}
+
+/// First instant at which the disc in the beaker comes within half a unit of where it ends.
+fn landing(scene: &StandardScene, seconds: f64) -> f64 {
+    let track = held(scene);
+    let end = track.pose_at(seconds);
+    (0..=6000_u32)
+        .map(|step| seconds * f64::from(step) / 6000.0)
+        .find(|&time| {
+            let pose = track.pose_at(time);
+            (pose.translate_x - end.translate_x).hypot(pose.translate_y - end.translate_y) < 0.5
+        })
+        .expect("The disc ends where it ends.")
+}
+
+/// Points of the surface of the liquid at `time`, in the units of the beaker.
+fn surface(scene: &StandardScene, time: f64) -> Vec<Point> {
+    let corners = scene.timeline().tracks["beaker--surface-liquid"]
+        .outline_at(time)
+        .expect("The liquid has an outline.");
+    corners[1..corners.len() - 3].to_vec()
+}
+
+/// Mean height of the surface at `time` in the units of the beaker, down positive.
+fn level(scene: &StandardScene, time: f64) -> f64 {
+    let points = surface(scene, time);
+    points.iter().map(|point| point.y).sum::<f64>()
+        / f64::from(u32::try_from(points.len()).expect("few points"))
+}
+
+/// Centre of the disc in the scene when the scene ends.
+fn centre(scene: &StandardScene) -> Point {
+    scene.exit_state().instances["disc"].bounds.center()
+}
+
+#[test]
+fn a_modelled_beaker_states_how_full_it_is() {
+    let built = dropped(beaker(0.6, Liquid::default()), Some(20.0), 197.0, 1.0);
+    let exit = &built.output.exit_state().instances["beaker"];
+    assert!(
+        (exit.parts["liquid"].scale_y - 0.6).abs() < 1e-9,
+        "{:?}",
+        exit.parts
+    );
+}
+
+#[test]
+fn a_heavy_disc_reaches_the_floor_later_through_a_liquid_than_through_an_empty_beaker() {
+    let seconds = 1.5;
+    let empty = dropped(beaker(0.0, Liquid::default()), Some(20.0), 197.0, seconds).output;
+    let full = dropped(beaker(1.0, Liquid::default()), Some(20.0), 197.0, seconds).output;
+    let (dry, wet) = (landing(&empty, seconds), landing(&full, seconds));
+    assert!(wet > dry, "through air {dry} s, through the liquid {wet} s");
+    for scene in [&empty, &full] {
+        let bottom = centre(scene).y + 12.0;
+        assert_eq!(
+            scene.exit_state().instances["disc"].inside.as_deref(),
+            Some("beaker")
+        );
+        assert!(
+            (270.0..=277.0).contains(&bottom),
+            "the disc rests with its bottom at {bottom}"
+        );
+    }
+}
+
+/// Share of the area of the disc under the surface when `scene` ends at `seconds`.
+fn share_under(scene: &StandardScene, seconds: f64) -> f64 {
+    let surface = 280.0 + 2.0 * (level(scene, seconds) - 58.0);
+    let depth = (centre(scene).y + 12.0 - surface).clamp(0.0, 24.0);
+    let angle = 2.0 * ((12.0 - depth) / 12.0).acos();
+    (angle - angle.sin()) / (2.0 * PI)
+}
+
+#[test]
+fn a_light_disc_floats_with_its_share_of_area_under_the_surface() {
+    let scene = dropped(beaker(0.6, Liquid::default()), Some(0.05), 197.0, 5.0).output;
+    let share = share_under(&scene, 5.0);
+    assert!(
+        (0.04..=0.06).contains(&share),
+        "{share} of the disc lies under the surface"
+    );
+    assert_eq!(
+        scene.exit_state().instances["disc"].inside.as_deref(),
+        Some("beaker")
+    );
+}
+
+#[test]
+fn a_light_disc_let_go_under_the_surface_rises_to_float_on_it() {
+    let scene = scene(
+        beaker(0.6, Liquid::default()),
+        Some((0.05, [197.0, 255.0])),
+        5.0,
+    )
+    .expect("The scene builds.")
+    .output;
+    let share = share_under(&scene, 5.0);
+    assert!(
+        (0.04..=0.06).contains(&share),
+        "{share} of the disc lies under the surface"
+    );
+}
+
+#[test]
+fn a_held_beaker_gives_more_under_a_heavier_disc_floating_in_it() {
+    let give = |density: f64| {
+        let held = beaker(0.6, Liquid::default())
+            .mechanics(Mechanics::default().hold(Hold::new(2.0, 0.5)));
+        let scene = dropped(held, Some(density), 197.0, 4.0).output;
+        assert!(
+            share_under(&scene, 4.0) < 0.9,
+            "the disc of density {density} floats"
+        );
+        scene.timeline().tracks["beaker"].pose_at(4.0).translate_y
+    };
+    let (light, heavier) = (give(0.1), give(0.6));
+    assert!(
+        heavier > light + 0.1,
+        "the beaker gives {light} under the light disc and {heavier} under the heavier one"
+    );
+}
+
+#[test]
+fn a_liquid_out_of_range_fails_the_build() {
+    for (liquid, setting) in [
+        (
+            Liquid {
+                density: 0.0,
+                ..Liquid::default()
+            },
+            "liquid.density",
+        ),
+        (
+            Liquid {
+                drag: -1.0,
+                ..Liquid::default()
+            },
+            "liquid.drag",
+        ),
+    ] {
+        assert!(
+            matches!(
+                scene(beaker(0.6, liquid), None, 1.0),
+                Err(BuildError::Mechanics {
+                    error: MechanicsError::OutOfRange(failing),
+                    ..
+                }) if failing == setting
+            ),
+            "{setting}"
+        );
+    }
+}
+
+#[test]
+fn the_surface_rises_by_the_area_the_sunken_disc_takes_and_the_liquid_keeps_its_own() {
+    let scene = dropped(beaker(0.6, Liquid::default()), Some(20.0), 197.0, 3.0).output;
+    let rise = level(&scene, 0.0) - level(&scene, 3.0);
+    let stated = WIDTH * 0.6 * 52.0;
+    let taken = DISC_AREA / 4.0;
+    assert!(
+        (rise * WIDTH - taken).abs() < stated * 0.01,
+        "the surface rises by {rise}, holding {} for a disc of {taken}",
+        rise * WIDTH
+    );
+}
+
+#[test]
+fn a_disc_dropped_in_the_middle_stirs_the_surface_and_the_end_holds_how_it_moves() {
+    let scene = dropped(beaker(0.6, Liquid::default()), Some(20.0), 197.0, 0.6).output;
+    let bent = (1..=60_u32)
+        .map(|step| 0.6 * f64::from(step) / 60.0)
+        .map(|time| {
+            let points = surface(&scene, time);
+            let (first, last) = (points[0], points[points.len() - 1]);
+            points
+                .iter()
+                .map(|point| {
+                    let along = (point.x - first.x) / (last.x - first.x);
+                    (point.y - (first.y + (last.y - first.y) * along)).abs()
+                })
+                .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max);
+    assert!(bent > 0.5, "the surface bends by at most {bent}");
+    let exit = scene.exit_state();
+    assert!(exit.instances["beaker"].swing.is_some());
+    assert!(exit.instances["disc"].bodies.is_some());
+    assert_eq!(exit.instances["disc"].inside.as_deref(), Some("beaker"));
+}
+
+#[test]
+fn a_swinging_liquid_pushes_the_disc_floating_on_it() {
+    let still = dropped(beaker(0.6, Liquid::default()), Some(0.05), 197.0, 1.0).output;
+    let mut swinging = beaker(0.6, Liquid::default());
+    swinging.swing = Some(Swing {
+        tilt: 0.3,
+        ..Swing::default()
+    });
+    let swung = dropped(swinging, Some(0.05), 197.0, 1.0).output;
+    let (calm, pushed) = (centre(&still).x, centre(&swung).x);
+    assert!(
+        (pushed - calm).abs() > 3.0,
+        "the disc ends at {calm} on a still liquid and {pushed} on a swinging one"
+    );
+}
