@@ -285,6 +285,7 @@ fn scene(name: &str) -> ReportScene {
         )]),
         swing: None,
         sediment: None,
+        carries: None,
         bodies: None,
         piece: None,
     };

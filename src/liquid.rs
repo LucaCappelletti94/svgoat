@@ -528,6 +528,16 @@ impl Bed {
             placed(towards, first - pad, deepest + pad),
         ]
     }
+
+    /// Where no solid lies under `surface` in `vessel`, nothing packed and nothing afloat.
+    pub(crate) fn clear(vessel: &Vessel, surface: &Surface) -> Self {
+        let level = extent(vessel.outline.iter().copied(), surface.normal).1;
+        Self {
+            towards: surface.normal,
+            level,
+            front: (level - surface.level).max(0.0),
+        }
+    }
 }
 
 /// Point at `position` along a surface across `normal` and at `depth` along `normal`.
@@ -613,11 +623,14 @@ pub(crate) struct Sloshing {
     /// surface of the one before, or of the first with an area, none when no instant has one.
     pub(crate) surfaces: Vec<Surface>,
     /// Where the solid the liquid carries lies at the instant of each of `surfaces`, none when it
-    /// carries none.
+    /// never carries one.
     pub(crate) beds: Vec<Bed>,
+    /// The solid the liquid carries after the last instant, absent when it carries none.
+    pub(crate) carried: Option<Carried>,
     /// How the liquid moves after the last instant, absent when it lies still.
     pub(crate) end: Option<Swing>,
-    /// Where the solid the liquid carries lies at the first instant, absent when it carries none.
+    /// Where the solid the liquid carries lies at the first instant, absent when it carries none
+    /// then.
     pub(crate) initial: Option<Sediment>,
     /// Where the solid the liquid carries lies after the last instant, absent when it carries
     /// none.
@@ -642,12 +655,13 @@ pub(crate) struct Sloshing {
 impl Sloshing {
     /// The surface and where the solid lies at each instant of `instants`, each instant without
     /// them taking the one before, or the first present, with how the liquid moves after the
-    /// last, `end`, and where the solid lies at the first instant and after the last, absent
-    /// when it carries none, with nothing coming in or leaving.
+    /// last, `end`, the solid it `carried` and where that lies at the first instant and after the
+    /// last, with nothing coming in or leaving.
     pub(crate) fn new(
         instants: Vec<Option<Instant>>,
         end: Option<Swing>,
-        sediments: Option<(Sediment, Sediment)>,
+        carried: Option<Carried>,
+        (initial, sediment): (Option<Sediment>, Option<Sediment>),
     ) -> Self {
         let mut held = instants.iter().flatten().next().cloned();
         let (surfaces, beds): (Vec<Surface>, Vec<Option<Bed>>) = instants
@@ -663,10 +677,10 @@ impl Sloshing {
             .unwrap_or_default()
             .into_iter()
             .unzip();
-        let (initial, sediment) = sediments.unzip();
         Self {
             surfaces,
             beds: beds.into_iter().flatten().collect(),
+            carried,
             end,
             initial,
             sediment,
@@ -1304,6 +1318,38 @@ impl Packing {
             self.pellet = (self.pellet - (lacking - turbid)).max(0.0);
             self.repack(vessel);
         }
+    }
+
+    /// Whether `at` lies in the turbid liquid of `vessel` under a straight surface across
+    /// `normal`, beside the polygons `displaced`.
+    pub(crate) fn turbid_at(
+        &self,
+        vessel: &Vessel,
+        normal: Point,
+        at: Point,
+        displaced: &[Vec<Point>],
+    ) -> bool {
+        self.afloat > 0.0
+            && dot(at, normal)
+                >= self
+                    .rest
+                    .as_ref()
+                    .unwrap_or(vessel)
+                    .level(normal, self.afloat, displaced)
+    }
+
+    /// Takes `taken` of the liquid holding `amount`, the turbid liquid first when `turbid` and
+    /// else the clear liquid first, giving the area of turbid liquid taken.
+    pub(crate) fn take(&mut self, amount: f64, taken: f64, turbid: bool) -> f64 {
+        let clear = (amount - self.pellet - self.afloat).max(0.0);
+        let cloudy = if turbid { taken } else { taken - clear }.clamp(0.0, self.afloat);
+        self.afloat -= cloudy;
+        cloudy
+    }
+
+    /// Adds `turbid` of turbid liquid that came into the liquid now holding `amount`.
+    pub(crate) fn join(&mut self, turbid: f64, amount: f64) {
+        self.afloat = (self.afloat + turbid).min((amount - self.pellet).max(0.0));
     }
 
     /// Sinks the solid for `step` seconds under `pull` through the liquid under `shape` in the

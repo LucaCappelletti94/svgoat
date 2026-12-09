@@ -1058,6 +1058,9 @@ struct Liquids {
     swings: BTreeMap<usize, (Option<Swing>, Option<Swing>)>,
     /// Where the solid it carries lies at the start and at the end.
     sediments: BTreeMap<usize, (Option<Sediment>, Option<Sediment>)>,
+    /// The solid it carries at the end, which it carried at the start too when it had a sediment
+    /// then.
+    solids: BTreeMap<usize, Carried>,
     /// Area it holds through the scene while it flows.
     levels: BTreeMap<usize, Level>,
 }
@@ -2469,6 +2472,13 @@ impl<'a> Compositor<'a> {
                     released,
                     swing: state.swing.clone(),
                     sediment: state.sediment.clone(),
+                    liquid: match &state.carries {
+                        Some(carried) => Some(Liquid {
+                            carries: Some(carried.clone()),
+                            ..placed.spec.liquid.clone().unwrap_or_default()
+                        }),
+                        None => placed.spec.liquid.clone(),
+                    },
                     mechanics: placed.spec.mechanics.clone().filter(|_| modelled),
                     bodies: state.bodies.clone().filter(|_| modelled),
                     ..placed.spec.clone()
@@ -4807,11 +4817,9 @@ impl<'a> Compositor<'a> {
                 self.liquids
                     .swings
                     .insert(index, (start, sloshing.end.clone()));
-                let settled = self.instances[index]
-                    .spec
-                    .liquid
+                let settled = sloshing
+                    .carried
                     .as_ref()
-                    .and_then(|liquid| liquid.carries.as_ref())
                     .map(|carried| settled(carried, &container.vessel, times, &sloshing));
                 Some(Poured {
                     surface: outlines,
@@ -4834,6 +4842,9 @@ impl<'a> Compositor<'a> {
             self.liquids
                 .sediments
                 .insert(index, (sloshing.initial, Some(end)));
+        }
+        if let Some(carried) = sloshing.carried {
+            self.liquids.solids.insert(index, carried);
         }
         let stream = (!sloshing.stream.is_empty()).then(|| {
             thinned(
@@ -5239,6 +5250,13 @@ impl<'a> Compositor<'a> {
         }
     }
 
+    /// The solid the liquid of instance `index` carries at the start while `playing` and at the
+    /// end otherwise, absent while it has no sediment.
+    fn carried_at(&self, index: usize, playing: bool) -> Option<Carried> {
+        end_state(self.liquids.sediments.get(&index), playing)
+            .and(self.liquids.solids.get(&index).cloned())
+    }
+
     fn state_at(&self, timeline: &Timeline, time: f64, camera: CameraState) -> SceneState {
         let pose = |slot: &Slot, time: f64| {
             let id = self.slot_element(slot);
@@ -5296,6 +5314,7 @@ impl<'a> Compositor<'a> {
                     piece: instance.piece.clone(),
                     swing: end_state(self.liquids.swings.get(&index), time < self.duration),
                     sediment: end_state(self.liquids.sediments.get(&index), time < self.duration),
+                    carries: self.carried_at(index, time < self.duration),
                     bodies: end_state(self.model.states.get(&index), time < self.duration),
                 },
             );

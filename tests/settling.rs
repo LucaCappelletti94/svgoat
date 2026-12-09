@@ -44,6 +44,21 @@ const CONE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60
 <g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="17" width="32" height="39" fill="slot:liquid" stroke="none"/></g></g>
 </svg>"#;
 
+/// A flask open at its mouth, whose `liquid` part covers [`FLASK_FULL`] of its inside when full.
+const FLASK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 80"><defs><clipPath id="inner"><path d="M14 0H26V20L40 26V80H0V26L14 20Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="40" height="78" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="20" cy="80" r="1"/><circle id="anchor-mouth" cx="20" cy="2" r="1"/><circle id="anchor-pivot" cx="20" cy="50" r="1"/><circle id="anchor-pivot-liquid" cx="20" cy="80" r="1"/></svg>"#;
+
+/// Area of the inside of [`FLASK`] its `liquid` part covers when full.
+const FLASK_FULL: f64 = 40.0 * 54.0 + 26.0 * 6.0 + 12.0 * 18.0;
+
+/// An open tub whose inside, 60 by 38, is its `liquid` part when full.
+const TUB: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"><defs><clipPath id="inner"><path d="M0 0H60V40H0Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="60" height="38" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="30" cy="40" r="1"/><circle id="anchor-mouth" cx="30" cy="2" r="1"/><circle id="anchor-pivot-liquid" cx="30" cy="40" r="1"/></svg>"#;
+
+/// Area of the inside of [`TUB`].
+const TUB_FULL: f64 = 60.0 * 38.0;
+
+/// A dropper drawing up and letting out liquid at its tip.
+const DROPPER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 60"><defs><clipPath id="inner"><path d="M0 0H10V50L6 60H4L0 50Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="0" width="10" height="60" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="5" cy="60" r="1"/><circle id="anchor-tip" cx="5" cy="60" r="1"/><circle id="anchor-pivot-liquid" cx="5" cy="60" r="1"/></svg>"#;
+
 fn theme() -> Theme {
     let roles = [
         ("ink", "#0F172B"),
@@ -74,6 +89,12 @@ fn registry() -> Registry {
     registry.register_asset("jar", SvgAsset::parse(JAR).expect("The jar parses."));
     registry.register_asset("rotor", SvgAsset::parse(ROTOR).expect("The rotor parses."));
     registry.register_asset("cone", SvgAsset::parse(CONE).expect("The cone parses."));
+    registry.register_asset("flask", SvgAsset::parse(FLASK).expect("The flask parses."));
+    registry.register_asset("tub", SvgAsset::parse(TUB).expect("The tub parses."));
+    registry.register_asset(
+        "dropper",
+        SvgAsset::parse(DROPPER).expect("The dropper parses."),
+    );
     registry.register_animation("whirl", Whirl);
     registry
 }
@@ -771,4 +792,176 @@ fn a_liquid_carrying_all_of_itself_or_sinking_upwards_does_not_build() {
             built.err()
         );
     }
+}
+
+/// [`suspension`] sinking at no speed.
+fn still() -> Liquid {
+    Liquid {
+        carries: Some(Carried {
+            sedimentation: 0.0,
+            ..suspension().carries.expect("It carries.")
+        }),
+        ..Liquid::default()
+    }
+}
+
+/// The instance `id` of `asset` at `at`, `amount` full of a clear liquid, with the slots a liquid
+/// carrying what [`suspension`] carries paints.
+fn holding(id: &str, asset: &str, at: [f64; 2], amount: f64) -> InstanceSpec {
+    InstanceSpec::new(id, asset, at)
+        .slot("liquid", "liquid")
+        .slot("debris", "debris")
+        .part(
+            "liquid",
+            PartState {
+                scale_y: amount,
+                ..PartState::default()
+            },
+        )
+}
+
+/// Where what the liquid of `id` carries lies when the scene ends, with what it carries, both
+/// absent when it carries nothing.
+fn carried(built: &Built<StandardScene>, id: &str) -> Option<(Sediment, Carried)> {
+    let state = &built.output.exit_state().instances[id];
+    state.sediment.clone().zip(state.carries.clone())
+}
+
+/// How full `id` ends.
+fn ends(built: &Built<StandardScene>, id: &str) -> f64 {
+    built.output.exit_state().instances[id].parts["liquid"].scale_y
+}
+
+/// The flask 0.6 full of `liquid` lying as `sediment` says poured into the empty tub until it
+/// keeps `keep`.
+fn decanted(liquid: Liquid, sediment: Option<Sediment>, keep: f64) -> Built<StandardScene> {
+    let flask = InstanceSpec {
+        sediment,
+        ..holding("flask", "flask", [60.0, 120.0], 0.6).liquid(liquid)
+    };
+    scene(
+        9,
+        [flask, holding("tub", "tub", [170.0, 235.0], 0.0)],
+        &[(
+            "pour",
+            &["flask", "tub"],
+            0.3,
+            8.3,
+            Params::new().with("keep", keep),
+        )],
+    )
+}
+
+#[test]
+fn a_suspension_poured_into_a_clear_tub_carries_its_solid_into_it() {
+    let built = decanted(suspension(), None, 0.2);
+    let (sediment, solid) = carried(&built, "tub").expect("The tub received the solid.");
+    assert_eq!(Some(solid), suspension().carries);
+    near(sediment.pellet, 0.0, 0.01);
+    near(sediment.afloat, ends(&built, "tub"), 0.02);
+    let (left, _) = carried(&built, "flask").expect("The flask keeps its solid.");
+    let entry = built.output.entry_state().instances["flask"]
+        .sediment
+        .clone()
+        .expect("The flask starts carrying its solid.");
+    near(
+        left.afloat * FLASK_FULL + sediment.afloat * TUB_FULL,
+        entry.afloat * FLASK_FULL,
+        0.03 * entry.afloat * FLASK_FULL,
+    );
+    assert_eq!(built.output.entry_state().instances["tub"].carries, None);
+    let registry = registry();
+    let theme = theme();
+    let next = SceneBuilder::new(
+        "next",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .continues(&built.output)
+    .build()
+    .expect("The continued scene builds.")
+    .output;
+    assert_eq!(built.output.exit_state().diff(next.entry_state(), 1e-9), []);
+    assert!(next.exit_state().instances["tub"].carries.is_some());
+}
+
+#[test]
+fn a_settled_flask_pours_its_clear_layer_before_its_turbid_one() {
+    let settled = Sediment {
+        pellet: 0.05,
+        afloat: 0.1,
+        towards: FRAC_PI_2,
+    };
+    let built = decanted(still(), Some(settled.clone()), 0.2);
+    assert_eq!(carried(&built, "tub"), None);
+    let (left, _) = carried(&built, "flask").expect("The flask keeps its solid.");
+    near(left.afloat, settled.afloat, 0.005);
+    let built = decanted(still(), Some(settled.clone()), 0.02);
+    let (received, _) = carried(&built, "tub").expect("The tub received turbid liquid.");
+    let (left, _) = carried(&built, "flask").expect("The flask keeps its solid.");
+    assert!(
+        received.afloat * TUB_FULL > 0.2 * settled.afloat * FLASK_FULL,
+        "{received:?}"
+    );
+    near(
+        left.afloat * FLASK_FULL + received.afloat * TUB_FULL,
+        settled.afloat * FLASK_FULL,
+        0.03 * settled.afloat * FLASK_FULL,
+    );
+}
+
+/// A dropper with its tip at `depth` in a tub 0.6 full whose lowest fifth is turbid, drawing up,
+/// moved over a clear cup and letting all of it out there.
+fn dropped(depth: f64) -> Built<StandardScene> {
+    let source = InstanceSpec {
+        sediment: Some(Sediment {
+            pellet: 0.0,
+            afloat: 0.2,
+            towards: FRAC_PI_2,
+        }),
+        ..holding("source", "tub", [120.0, 235.0], 0.6).liquid(still())
+    };
+    scene(
+        4,
+        [
+            source,
+            holding("cup", "tub", [40.0, 235.0], 0.0),
+            holding("dropper", "dropper", [120.0, depth], 0.0),
+        ],
+        &[
+            (
+                "draw",
+                &["dropper"],
+                0.3,
+                0.9,
+                Params::new().with("amount", 0.8),
+            ),
+            (
+                "move",
+                &["dropper"],
+                1.0,
+                1.6,
+                Params::new().with("by", [-80.0, 185.0 - depth]),
+            ),
+            ("expel", &["dropper"], 1.8, 2.4, Params::new()),
+        ],
+    )
+}
+
+#[test]
+fn a_dropper_draws_turbid_liquid_while_its_tip_lies_in_the_turbid_layer() {
+    let built = dropped(233.0);
+    let under = 2.0 / 38.0;
+    let (received, _) = carried(&built, "cup").expect("The cup received turbid liquid.");
+    near(received.afloat, 0.2 - under, 0.005);
+    assert!(ends(&built, "cup") > 0.15, "{}", ends(&built, "cup"));
+    let (left, _) = carried(&built, "source").expect("The source keeps its solid.");
+    near(left.afloat, under, 0.005);
+    let built = dropped(224.0);
+    assert!(ends(&built, "cup") > 0.15, "{}", ends(&built, "cup"));
+    assert_eq!(carried(&built, "cup"), None);
+    let (left, _) = carried(&built, "source").expect("The source keeps its solid.");
+    near(left.afloat, 0.2, 0.005);
 }

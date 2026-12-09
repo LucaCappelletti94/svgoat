@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
-use crate::liquid::{Sediment, Swing};
+use crate::liquid::{Carried, Sediment, Swing};
 use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
 
@@ -123,6 +123,9 @@ pub struct InstanceState {
     /// Where the solid the liquid of its `liquid` part carries lies, absent when it carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sediment: Option<Sediment>,
+    /// The solid the liquid of its `liquid` part carries, absent when it carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carries: Option<Carried>,
     /// How its bodies move, absent when it states no mechanics or rests in its drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Bodies>,
@@ -317,11 +320,12 @@ fn liquid_difference(
         (Some(before), Some(after)) => before.close(after, tolerance),
         _ => false,
     };
-    let lies = match (&before.sediment, &after.sediment) {
-        (None, None) => true,
-        (Some(before), Some(after)) => before.close(after),
-        _ => false,
-    };
+    let lies = before.carries == after.carries
+        && match (&before.sediment, &after.sediment) {
+            (None, None) => true,
+            (Some(before), Some(after)) => before.close(after),
+            _ => false,
+        };
     let text = |state: &InstanceState| {
         let moving = state.swing.as_ref().map_or_else(
             || "at rest".to_owned(),
@@ -639,6 +643,7 @@ mod tests {
             parts: BTreeMap::new(),
             swing: None,
             sediment: None,
+            carries: None,
             bodies: None,
             piece: None,
         }

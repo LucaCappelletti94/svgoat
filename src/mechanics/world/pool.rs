@@ -232,7 +232,12 @@ impl Pool {
     /// at the frame boundary last readied.
     pub(crate) fn sloshing(&self, instants: Vec<Option<Instant>>) -> Sloshing {
         let (end, sediment) = self.state();
-        Sloshing::new(instants, end, self.sediment.clone().zip(sediment))
+        Sloshing::new(
+            instants,
+            end,
+            self.liquid.carries.clone(),
+            self.sediment.clone().zip(sediment).unzip(),
+        )
     }
 
     /// Lifts and holds back each body lying in the liquid over a substep of `step` seconds, by
