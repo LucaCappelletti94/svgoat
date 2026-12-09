@@ -6,6 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
+use crate::grains::Heap;
 use crate::liquid::{Sediment, Swing};
 use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
@@ -126,6 +127,9 @@ pub struct InstanceState {
     /// How its bodies move, absent when it states no mechanics or rests in its drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Bodies>,
+    /// Where its grains lie and how they move, absent when it is no mass of grains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heap: Option<Heap>,
     /// Convex outline in asset units of the piece of its drawing it shows, absent when it shows
     /// the whole drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,6 +281,8 @@ pub enum DifferenceKind {
     Liquid,
     /// How the bodies of an instance move.
     Bodies,
+    /// Where the grains of a mass lie and how they move.
+    Grains,
 }
 
 /// One difference between an exit state and the next entry state.
@@ -303,6 +309,44 @@ fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
         && close(before.skew_x, after.skew_x, 0.5)
         && close(before.opacity, after.opacity, 0.02)
         && close(before.draw, after.draw, 0.02)
+}
+
+/// How the bodies of `before` and of `after` move as text, when they move apart.
+fn bodies_difference(
+    before: &InstanceState,
+    after: &InstanceState,
+    tolerance: f64,
+) -> Option<String> {
+    let at_rest = Bodies::default();
+    let (before, after) = (
+        before.bodies.as_ref().unwrap_or(&at_rest),
+        after.bodies.as_ref().unwrap_or(&at_rest),
+    );
+    (!before.close(after, tolerance)).then(|| "bodies move differently".to_owned())
+}
+
+/// How the grains of `before` and of `after` lie and move as text, when they lie or move apart.
+fn grains_difference(
+    before: &InstanceState,
+    after: &InstanceState,
+    tolerance: f64,
+) -> Option<String> {
+    let empty = Heap::default();
+    let (before, after) = (
+        before.heap.as_ref().unwrap_or(&empty),
+        after.heap.as_ref().unwrap_or(&empty),
+    );
+    (!before.close(after, tolerance)).then(|| {
+        if before.grains.len() == after.grains.len() {
+            "grains lie or move differently".to_owned()
+        } else {
+            format!(
+                "{} grains → {} grains",
+                before.grains.len(),
+                after.grains.len()
+            )
+        }
+    })
 }
 
 /// How the liquid of `before` and of `after` move and where the solid they carry lies as text,
@@ -490,17 +534,11 @@ impl SceneState {
             if let Some(detail) = liquid_difference(before, after, tolerance) {
                 push(id, DifferenceKind::Liquid, detail);
             }
-            let at_rest = Bodies::default();
-            let (before_bodies, after_bodies) = (
-                before.bodies.as_ref().unwrap_or(&at_rest),
-                after.bodies.as_ref().unwrap_or(&at_rest),
-            );
-            if !before_bodies.close(after_bodies, tolerance) {
-                push(
-                    id,
-                    DifferenceKind::Bodies,
-                    "bodies move differently".to_owned(),
-                );
+            if let Some(detail) = bodies_difference(before, after, tolerance) {
+                push(id, DifferenceKind::Bodies, detail);
+            }
+            if let Some(detail) = grains_difference(before, after, tolerance) {
+                push(id, DifferenceKind::Grains, detail);
             }
         }
         for (id, after) in &next.instances {
@@ -640,6 +678,7 @@ mod tests {
             swing: None,
             sediment: None,
             bodies: None,
+            heap: None,
             piece: None,
         }
     }

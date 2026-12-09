@@ -7,8 +7,10 @@ use std::f64::consts::PI;
 
 use crate::geom::Point;
 
+mod grains;
 mod pool;
 
+pub(crate) use grains::{Grain, Granular};
 pub(crate) use pool::{Holder, Pool};
 
 /// Substeps in one frame of the world.
@@ -191,7 +193,7 @@ impl Body {
     }
 
     /// Velocity of the point `offset` from its centre of mass.
-    fn velocity_at(&self, offset: Point) -> Point {
+    pub(crate) fn velocity_at(&self, offset: Point) -> Point {
         Point::new(
             self.velocity.x - self.spin * offset.y,
             self.velocity.y + self.spin * offset.x,
@@ -299,15 +301,19 @@ pub(crate) struct Container {
 impl Container {
     /// The corners of the inside placed as its body is now, with the ends of the opening and its
     /// normal pointing inside.
-    fn placed(&self, bodies: &[Body]) -> (Vec<Point>, (Point, Point, Point)) {
-        let placing = bodies[self.body].placing;
-        let corners: Vec<Point> = self
-            .corners
-            .iter()
-            .map(|corner| placing.apply(*corner))
-            .collect();
-        let opening = inward_side(&corners, self.opening, signed_area(&corners).signum());
+    pub(crate) fn placed(&self, bodies: &[Body]) -> (Vec<Point>, (Point, Point, Point)) {
+        let mut corners = Vec::with_capacity(self.corners.len());
+        let opening = self.place(bodies, &mut corners);
         (corners, opening)
+    }
+
+    /// Places the corners of the inside into `corners` as its body is now, giving the ends of the
+    /// opening and its normal pointing inside.
+    pub(crate) fn place(&self, bodies: &[Body], corners: &mut Vec<Point>) -> (Point, Point, Point) {
+        let placing = bodies[self.body].placing;
+        corners.clear();
+        corners.extend(self.corners.iter().map(|corner| placing.apply(*corner)));
+        inward_side(corners, self.opening, signed_area(corners).signum())
     }
 }
 
@@ -648,6 +654,7 @@ pub(crate) struct World {
     /// Joints by which a keyed body pulls a point of a tree, left out of the trees the dampers
     /// damp and damped on their own. The dampers leave the speed of a point a rigid one holds.
     pulls: Vec<usize>,
+    pub(crate) granular: Granular,
     /// Hardest blow each breakable body took over the last frame, by body.
     pub(crate) blows: BTreeMap<usize, Blow>,
 }
@@ -815,12 +822,26 @@ impl World {
             .collect();
         let step = length / f64::from(SUBSTEPS);
         self.dampers = self.dampers(step);
+        let grained = !self.granular.grains.is_empty();
+        if grained {
+            self.prepare_grains(time, length);
+        }
+        let grain_step = step * f64::from(grains::RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP);
         for substep in 0..SUBSTEPS {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
             self.substep(time + step * f64::from(substep), step, frame, progress);
+            if grained && (substep + 1) % grains::RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP == 0 {
+                self.grain_substep(
+                    time + step * f64::from(substep + 1) - grain_step,
+                    grain_step,
+                );
+            }
         }
         self.leave_containers();
         self.enter_containers(&before);
+        if grained {
+            self.cross_grains();
+        }
         for pool in &mut self.pools {
             pool.advance(length);
         }
@@ -1619,20 +1640,18 @@ fn mean(points: &[Point]) -> Point {
 }
 
 /// Unit outward normal of each side of convex `polygon`.
-fn normals(polygon: &[Point]) -> Vec<Point> {
+fn normals(polygon: &[Point]) -> impl Iterator<Item = Point> + '_ {
     let centre = mean(polygon);
-    (0..polygon.len())
-        .map(|index| {
-            let (start, end) = (polygon[index], polygon[(index + 1) % polygon.len()]);
-            let along = sub(end, start);
-            let mut normal = Point::new(along.y, -along.x);
-            normal = scaled(normal, 1.0 / length(normal).max(1e-12));
-            if dot(sub(start, centre), normal) < 0.0 {
-                normal = scaled(normal, -1.0);
-            }
-            normal
-        })
-        .collect()
+    (0..polygon.len()).map(move |index| {
+        let (start, end) = (polygon[index], polygon[(index + 1) % polygon.len()]);
+        let along = sub(end, start);
+        let mut normal = Point::new(along.y, -along.x);
+        normal = scaled(normal, 1.0 / length(normal).max(1e-12));
+        if dot(sub(start, centre), normal) < 0.0 {
+            normal = scaled(normal, -1.0);
+        }
+        normal
+    })
 }
 
 /// Greatest separation of `other` from a side of `polygon`, with that side.
@@ -1658,8 +1677,8 @@ fn separation(polygon: &[Point], normals: &[Point], other: &[Point]) -> (f64, us
 fn overlapping(first: &[Point], second: &[Point]) -> bool {
     first.len() >= 3
         && second.len() >= 3
-        && separation(first, &normals(first), second).0 < 0.0
-        && separation(second, &normals(second), first).0 < 0.0
+        && separation(first, &normals(first).collect::<Vec<_>>(), second).0 < 0.0
+        && separation(second, &normals(second).collect::<Vec<_>>(), first).0 < 0.0
 }
 
 /// Unit normal pushing `second` away from `first` and the pairs of points, one on `first` and one
@@ -1668,7 +1687,8 @@ fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Poi
     if first.len() < 3 || second.len() < 3 {
         return None;
     }
-    let (first_normals, second_normals) = (normals(first), normals(second));
+    let (first_normals, second_normals): (Vec<Point>, Vec<Point>) =
+        (normals(first).collect(), normals(second).collect());
     let (first_gap, first_side) = separation(first, &first_normals, second);
     if first_gap > 0.0 {
         return None;
