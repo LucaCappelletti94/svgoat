@@ -1111,7 +1111,8 @@ fn a_part_cut_off_while_pulled_hangs_on_the_pull_until_it_lets_go() {
 }
 
 /// A stem 90 units tall on its foot that bends along its spine and bears a round head 20 units
-/// past its paint, turning about the middle of the head, where the stem marks `tip`.
+/// past its paint, turning about the middle of the head, where the stem marks `tip`. The stem
+/// marks its top `top`.
 fn sprout() -> SvgAsset {
     SvgAsset::parse(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
@@ -1119,7 +1120,7 @@ fn sprout() -> SvgAsset {
 <circle id="anchor-pivot-head" cx="120" cy="110" r="1"/>
 <g id="part-stem"><path d="M117 220L117 130L123 130L123 220Z" fill="role:ink"/>
 <path id="spine-stem" d="M120 220L120 130" fill="none"/>
-<circle id="anchor-tip" cx="120" cy="110" r="1"/>
+<circle id="anchor-tip" cx="120" cy="110" r="1"/><circle id="anchor-top" cx="120" cy="130" r="1"/>
 <g id="part-head"><circle cx="120" cy="110" r="20" fill="role:ink"/></g></g>
 </svg>"#,
     )
@@ -1168,6 +1169,52 @@ fn a_part_to_be_cut_off_rides_a_rigidly_pulled_stem_as_one_never_cut_does() {
     let bud = |instant: f64| posed(cut.timeline(), &["bud"], instant).apply(pivot).y;
     let fallen = bud(3.0) - bud(2.5);
     assert!(fallen > 50.0, "the head falls by {fallen} once cut");
+}
+
+#[test]
+fn a_critically_damped_stem_follows_a_rigid_pull_of_its_top_and_holds_still() {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("sprout".to_owned(), sprout());
+    let top = |by: [f64; 2]| Params::new().with("point", "top").with("by", by);
+    let built = SceneBuilder::new(
+        "pulled",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("sprout", "sprout", [120.0, 220.0])
+            .mechanics(Mechanics::default().damping(1.0)),
+    )
+    .step("pull", &["sprout"], 0.5, 1.0, top([5.0, 0.0]))
+    .step("pull", &["sprout"], 1.0, 1.5, top([0.0, 0.0]))
+    .build()
+    .expect("The scene builds.");
+    let timeline = built.output.timeline();
+    let head = ["sprout", "sprout--part-stem", "sprout--part-head"];
+    let middle = Point::new(120.0, 110.0);
+    let at = |instant: f64| posed(timeline, &head, instant).apply(middle);
+    let reached = at(1.0);
+    assert!(
+        reached.x - middle.x > 4.0,
+        "the head is pulled to {reached:?}"
+    );
+    for instant in instants(1.0, 1.5) {
+        let drift = at(instant).distance(reached);
+        assert!(
+            drift < 0.5,
+            "the held head drifts by {drift} at {instant} s"
+        );
+    }
+    assert!(
+        !built
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds),
+        "the sprout leaves the view"
+    );
 }
 
 #[test]
