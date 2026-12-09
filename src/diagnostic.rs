@@ -281,6 +281,18 @@ pub enum BuildError {
         /// Why.
         error: ReleaseError,
     },
+    /// A `pull` step cannot pull a point of its target.
+    #[error("scene `{scene}`: step {step} cannot pull `{instance}`, {error}")]
+    Pull {
+        /// Scene id.
+        scene: String,
+        /// Step index.
+        step: usize,
+        /// Instance id.
+        instance: String,
+        /// Why.
+        error: PullError,
+    },
     /// An instance cannot take the model of bodies it states.
     #[error("scene `{scene}`: instance `{instance}` cannot take its mechanics, {error}")]
     Mechanics {
@@ -538,6 +550,44 @@ pub enum ReleaseError {
     Moving(String),
 }
 
+/// Why a `pull` step cannot pull a point of its target.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum PullError {
+    /// The target states no mechanics.
+    #[error("it states no mechanics")]
+    Unmodelled,
+    /// The target is a piece a `release` step cuts free in the same scene.
+    #[error("it is cut free in this scene, so pull the point through the instance it is cut from")]
+    Piece,
+    /// The anchor lies in a part an earlier scene cut off.
+    #[error("anchor `{point}` lies in part `{part}`, cut off in an earlier scene")]
+    CutOff {
+        /// Anchor name.
+        point: String,
+        /// Part cut off.
+        part: String,
+    },
+    /// A parameter has the wrong kind of value or lies out of range, `point` taking a name, `to`
+    /// and `by` a point, `easing` an easing, `ring` a positive number and `damping` one of at
+    /// least 0.
+    #[error("parameter `{0}` has the wrong kind of value or lies out of range")]
+    Param(&'static str),
+    /// The step names neither `to` nor `by`.
+    #[error("it names neither `to` nor `by`")]
+    NoPlace,
+    /// The step damps a pull it states no `ring` for, which is rigid.
+    #[error("`damping` needs a `ring`, without which the pull is rigid")]
+    RigidDamping,
+    /// Another pull holds the same point over part of the step.
+    #[error("another pull holds the point from {start} s to {end} s")]
+    Overlapping {
+        /// When that pull starts, in seconds.
+        start: f64,
+        /// When it ends, in seconds.
+        end: f64,
+    },
+}
+
 /// Why an instance cannot take the model of bodies it states.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MechanicsError {
@@ -545,7 +595,7 @@ pub enum MechanicsError {
     #[error("it is attached to or drawn inside another instance")]
     Mounted,
     /// A step or the instance keys how a part moves, which the model works out itself.
-    #[error("part `{0}` is keyed, though the model moves it")]
+    #[error("part `{0}` is keyed, though the model moves it, so pull a point of it instead")]
     KeyedPart(String),
     /// The mechanics name a part the drawing lacks.
     #[error("its mechanics name part `{0}`, which its drawing lacks")]

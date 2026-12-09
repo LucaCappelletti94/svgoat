@@ -210,7 +210,7 @@ pub(crate) struct Joint {
     /// Inverse of the stiffness pulling the anchors together, zero for a pin.
     pub(crate) linear_compliance: f64,
     pub(crate) linear_damping: f64,
-    /// Inverse of the rotational stiffness.
+    /// Inverse of the rotational stiffness, infinite for a joint free to turn.
     pub(crate) compliance: f64,
     pub(crate) damping: f64,
     /// Radians the child rests at from the parent, unloaded.
@@ -374,6 +374,46 @@ impl World {
     /// Seconds of one frame, at whose boundaries keyed placings are given.
     pub(crate) const FRAME: f64 = 1.0 / 600.0;
 
+    /// Adds a keyed body on the point `offset` from the centre of mass of `body` as drawn, keyed
+    /// there at `frames` + 1 frame boundaries, and an inactive joint free to turn by which it pulls
+    /// that point on a spring of `stiffness` damped by `damping`, rigid at infinite stiffness. Gives
+    /// the joint.
+    pub(crate) fn add_pull(
+        &mut self,
+        body: usize,
+        offset: Point,
+        (stiffness, damping): (f64, f64),
+        frames: usize,
+    ) -> usize {
+        let pulled = &self.bodies[body];
+        let placing = Placing {
+            position: pulled.placing.apply(offset),
+            angle: 0.0,
+        };
+        let mut anchor = Body::new(1.0, 1.0, placing.position, placing, Vec::new());
+        anchor.group = pulled.group;
+        anchor.instance = pulled.instance;
+        anchor.keyed = Some(vec![placing; frames + 1]);
+        self.bodies.push(anchor);
+        self.joints.push(Joint {
+            parent: self.bodies.len() - 1,
+            child: body,
+            parent_anchor: Point::default(),
+            child_anchor: offset,
+            offset: Point::default(),
+            linear_compliance: 1.0 / stiffness,
+            linear_damping: damping,
+            compliance: f64::INFINITY,
+            damping: 0.0,
+            set: 0.0,
+            rest: 0.0,
+            yield_angle: f64::INFINITY,
+            hardening: 0.0,
+            active: false,
+        });
+        self.joints.len() - 1
+    }
+
     /// Leaves every pair of bodies of different groups that overlap now out of contact until
     /// they come apart, among pairs holding a body of `groups`, or every pair when empty.
     pub(crate) fn exclude_overlapping(&mut self, groups: &[usize]) {
@@ -529,9 +569,11 @@ impl World {
             let weight = self.bodies[parent].weight(parent_offset, normal)
                 + self.bodies[child].weight(child_offset, normal);
             let softness = joint.linear_compliance / (step * step);
-            let impulse = scaled(normal, -distance / (weight + softness));
-            self.bodies[child].push(child_offset, impulse);
-            self.bodies[parent].push(parent_offset, scaled(impulse, -1.0));
+            if weight + softness > 0.0 {
+                let impulse = scaled(normal, -distance / (weight + softness));
+                self.bodies[child].push(child_offset, impulse);
+                self.bodies[parent].push(parent_offset, scaled(impulse, -1.0));
+            }
         }
         let joint = &self.joints[index];
         let weight = self.bodies[parent].inverse_inertia() + self.bodies[child].inverse_inertia();
