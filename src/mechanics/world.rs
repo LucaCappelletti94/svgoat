@@ -83,6 +83,10 @@ pub(crate) struct Body {
     pub(crate) instance: usize,
     pub(crate) gravity: f64,
     pub(crate) friction: f64,
+    /// Share of the speed along a contact it parts at.
+    pub(crate) restitution: f64,
+    /// Speed gravity and wind gave it over this substep.
+    gained: f64,
     /// Drawn area in square scene units, what wind pushes on.
     pub(crate) area: f64,
     /// Convex outlines as offsets from the centre of mass as drawn.
@@ -119,6 +123,8 @@ impl Body {
             instance: 0,
             gravity: 0.0,
             friction: 0.0,
+            restitution: 0.0,
+            gained: 0.0,
             area: 0.0,
             hulls,
             contained: None,
@@ -516,6 +522,9 @@ struct Contact {
     on_second: Point,
     /// How far the touching points had passed each other along the normal when found.
     depth: f64,
+    /// Speed at which the touching points moved apart along the normal when found, negative as
+    /// they close.
+    approach: f64,
     /// Push applied along the normal in this substep against how far they moved into each other.
     push: f64,
 }
@@ -532,13 +541,19 @@ impl Contact {
         let drawn = |body: &Body, point: Point| {
             turned(sub(point, body.placing.position), -body.placing.angle)
         };
+        let (one, other) = (&bodies[first], &bodies[second]);
+        let relative = sub(
+            other.velocity_at(sub(on_second, other.placing.position)),
+            one.velocity_at(sub(on_first, one.placing.position)),
+        );
         Self {
             first,
             second,
             normal,
-            on_first: drawn(&bodies[first], on_first),
-            on_second: drawn(&bodies[second], on_second),
+            on_first: drawn(one, on_first),
+            on_second: drawn(other, on_second),
             depth: dot(sub(on_first, on_second), normal),
+            approach: dot(relative, normal),
             push: 0.0,
         }
     }
@@ -735,6 +750,7 @@ impl World {
                     ),
                     angle: from.angle + (to.angle - from.angle) * progress,
                 };
+                body.gained = 0.0;
                 continue;
             }
             let mut force = Point::new(0.0, body.gravity * body.mass);
@@ -746,6 +762,7 @@ impl World {
                     );
                 }
             }
+            body.gained = length(force) * step / body.mass;
             body.velocity = add(body.velocity, scaled(force, step / body.mass));
             body.placing.position = add(body.placing.position, scaled(body.velocity, step));
             body.placing.angle += body.spin * step;
@@ -943,7 +960,10 @@ impl World {
         }
     }
 
-    /// Stops two bodies pressing together from parting or sliding faster than friction lets them.
+    /// Stops two bodies pressing together from sliding faster than friction lets them, and from
+    /// parting faster than the larger of their restitutions times the speed they met at, when that
+    /// speed is more than twice what gravity and wind gave them over the substep, so what rests
+    /// stays at rest.
     fn rub(&mut self, contact: &Contact, step: f64) {
         let (first, second) = (contact.first, contact.second);
         let (first_offset, second_offset) = contact.offsets(&self.bodies);
@@ -954,10 +974,16 @@ impl World {
         let normal_speed = dot(relative, contact.normal);
         let tangential = sub(relative, scaled(contact.normal, normal_speed));
         let sliding = length(tangential);
-        let friction = self.bodies[first]
-            .friction
-            .max(self.bodies[second].friction);
-        let mut change = scaled(contact.normal, -normal_speed);
+        let (one, other) = (&self.bodies[first], &self.bodies[second]);
+        let friction = one.friction.max(other.friction);
+        let restitution = one.restitution.max(other.restitution);
+        let parting = if restitution > 0.0 && contact.approach < -2.0 * (one.gained + other.gained)
+        {
+            -restitution * contact.approach
+        } else {
+            0.0
+        };
+        let mut change = scaled(contact.normal, parting - normal_speed);
         if sliding > 1e-12 {
             let slowing = (friction * contact.push / step).min(sliding);
             change = add(change, scaled(tangential, -slowing / sliding));

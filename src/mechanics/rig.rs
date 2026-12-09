@@ -368,6 +368,9 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
     checked(mechanics.yield_strain, "yield_strain", positive)?;
     checked(mechanics.hardening, "hardening", fraction)?;
     checked(mechanics.friction, "friction", unsigned)?;
+    checked(mechanics.restitution, "restitution", |value| {
+        (0.0..=1.0).contains(&value)
+    })?;
     if let Some(hold) = mechanics.hold {
         checked(hold.ring, "hold.ring", positive)?;
         checked(hold.damping, "hold.damping", unsigned)?;
@@ -685,6 +688,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         body.instance = instance;
         body.gravity = mechanics.gravity;
         body.friction = mechanics.friction;
+        body.restitution = mechanics.restitution;
         body.area = mass.area;
         world.bodies.push(body);
     }

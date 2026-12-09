@@ -455,12 +455,108 @@ fn a_fall_four_times_higher_takes_twice_the_time_and_the_held_tray_gives_more() 
     assert!(high.1 > 1.5 * low.1, "low {low:?} high {high:?}");
 }
 
+/// Height above its rest, every thousandth of a second over 3 s, of a disc dropped from `fall`
+/// units onto a slab that does not move, both keeping `restitution` of their speed along the
+/// contact, with the diagnostics of the scene.
+fn bounce(fall: f64, restitution: f64) -> (Vec<f64>, Vec<DiagnosticCode>) {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("disc".to_owned(), disc());
+    registry.register_asset("slab".to_owned(), tray());
+    let mechanics = || Mechanics::default().restitution(restitution);
+    let rest = 580.0 - 6.0 - 12.0;
+    let built = SceneBuilder::new(
+        "bounce",
+        Rect::new(0.0, 0.0, 240.0, 600.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(mechanics()))
+    .instance_spec(InstanceSpec::new("disc", "disc", [120.0, rest - fall]).mechanics(mechanics()))
+    .step("release", &["disc"], 0.0, 0.0, Params::new())
+    .build()
+    .expect("The scene builds.");
+    let disc = &built.output.timeline().tracks["disc"];
+    let heights = (0..=3000_u32)
+        .map(|step| fall - disc.pose_at(0.001 * f64::from(step)).translate_y)
+        .collect();
+    let codes = built
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect();
+    (heights, codes)
+}
+
+/// Each height above 0.5 at which `heights` turns from rising to falling.
+fn rebounds(heights: &[f64]) -> Vec<f64> {
+    heights
+        .windows(3)
+        .filter(|around| around[0] < around[1] && around[1] >= around[2] && around[1] > 0.5)
+        .map(|around| around[1])
+        .collect()
+}
+
+#[test]
+fn a_disc_keeping_half_its_speed_comes_back_up_a_quarter_then_a_sixteenth_and_comes_to_rest() {
+    let (heights, codes) = bounce(100.0, 0.5);
+    let peaks = rebounds(&heights);
+    assert!(
+        peaks.len() >= 2 && (peaks[0] - 25.0).abs() < 2.0 && (peaks[1] - 6.25).abs() < 1.0,
+        "the disc comes back up to {peaks:?}"
+    );
+    let last = &heights[2500..];
+    assert!(
+        last.iter().all(|height| height.abs() < 0.05),
+        "the disc lies at {:?} as the scene ends",
+        &last[last.len() - 5..]
+    );
+    assert!(!codes.contains(&DiagnosticCode::Settling), "{codes:?}");
+}
+
+#[test]
+fn a_disc_keeping_none_of_its_speed_stays_down() {
+    for fall in [50.0, 400.0] {
+        let (heights, _) = bounce(fall, 0.0);
+        let lowest = heights.iter().copied().fold(f64::MAX, f64::min);
+        let turned = heights
+            .iter()
+            .position(|height| *height <= lowest)
+            .expect("The disc has a lowest instant.");
+        let rebound = heights[turned..].iter().copied().fold(f64::MIN, f64::max);
+        assert!(
+            rebound - lowest < 1e-3,
+            "fall {fall} comes back up by {}",
+            rebound - lowest
+        );
+    }
+}
+
+#[test]
+fn a_disc_lying_on_the_slab_stays_there_at_any_share() {
+    for restitution in [0.0, 0.5, 1.0] {
+        let (heights, codes) = bounce(0.0, restitution);
+        let strayed = heights
+            .iter()
+            .map(|height| height.abs())
+            .fold(0.0, f64::max);
+        assert!(
+            strayed < 1e-3,
+            "at {restitution} the disc strays by {strayed}"
+        );
+        assert!(!codes.contains(&DiagnosticCode::Settling), "{codes:?}");
+    }
+}
+
 #[test]
 fn mechanics_out_of_range_fail_the_build() {
     for (mechanics, setting) in [
         (Mechanics::default().modulus(-1.0), "modulus"),
         (Mechanics::default().hardening(1.0), "hardening"),
         (Mechanics::default().hardening(-0.1), "hardening"),
+        (Mechanics::default().restitution(-0.1), "restitution"),
+        (Mechanics::default().restitution(1.1), "restitution"),
     ] {
         assert!(
             matches!(
