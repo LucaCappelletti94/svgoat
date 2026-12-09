@@ -287,6 +287,7 @@ fn scene(name: &str) -> ReportScene {
         sediment: None,
         carries: None,
         bodies: None,
+        heap: None,
         piece: None,
     };
     let entry = SceneState {

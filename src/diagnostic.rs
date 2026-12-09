@@ -43,7 +43,7 @@ pub enum DiagnosticCode {
     Sloshing,
     /// Most of the surface of a moving liquid stays behind what its container draws over it.
     HiddenSurface,
-    /// Bodies of the model still move when the scene ends.
+    /// Bodies or grains of the model still move when the scene ends.
     Settling,
     /// A joint of the model cannot hold what its drawing hangs on it and starts yielding.
     Overloaded,
@@ -317,7 +317,7 @@ pub enum BuildError {
         /// Why.
         error: PullError,
     },
-    /// An instance cannot take the model of bodies it states.
+    /// An instance cannot take the model of bodies or grains it states.
     #[error("scene `{scene}`: instance `{instance}` cannot take its mechanics, {error}")]
     Mechanics {
         /// Scene id.
@@ -625,7 +625,7 @@ pub enum PullError {
     },
 }
 
-/// Why an instance cannot take the model of bodies it states.
+/// Why an instance cannot take the model of bodies or grains it states.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MechanicsError {
     /// The instance rides another, which the model cannot push back.
@@ -652,6 +652,26 @@ pub enum MechanicsError {
     /// Its pose or a step scales it, which the model cannot weigh.
     #[error("its pose or a step scales it, which the model cannot weigh, so scale its placement")]
     Scaled,
+    /// It states grains but its drawing paints nothing a grain could be.
+    #[error("it states grains, though its drawing paints nothing a grain could be")]
+    Grainless,
+    /// It states grains and lies in a container that states no mechanics, whose walls the
+    /// grains could not meet.
+    #[error("its grains lie in a container that states no mechanics")]
+    UnmodelledContainer,
+    /// Its grains do not fit in its container below the mouth.
+    #[error("its {0} grains do not fit in its container below the mouth")]
+    Overfull(u32),
+    /// The heap it starts with holds another number of grains than it states.
+    #[error("the heap it starts with holds {0} grains, though it states {1}")]
+    HeapCount(usize, u32),
+    /// A step or its stated pose moves, turns, scales or releases a mass of grains, whose grains
+    /// move on their own.
+    #[error("a step or its pose moves it, though its grains move on their own")]
+    MovedGrains,
+    /// A mass of grains states a fracture, though its grains never break.
+    #[error("it breaks, though it is a mass of grains, which never break")]
+    FracturedGrains,
     /// It breaks, though its drawing moves as more than one body, which no crack cuts alone.
     #[error("it breaks, though its drawing moves as more than one body, which no crack cuts alone")]
     FractureJointed,
