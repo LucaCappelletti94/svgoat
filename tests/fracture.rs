@@ -4,6 +4,7 @@
 use core::time::Duration;
 use std::collections::BTreeMap;
 
+use svgoat::state::DifferenceKind;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
     BuildError, Built, Fracture, InstanceSpec, Mechanics, MechanicsError, Params, Rect, Registry,
@@ -67,6 +68,38 @@ fn registry() -> Registry {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
 <circle id="anchor-origin" cx="20" cy="40" r="1"/><rect x="4" y="12" width="32" height="28" fill="role:ink"/>
 <g id="part-lid"><rect x="2" y="4" width="36" height="8" fill="role:ink"/></g></svg>"#,
+        ),
+    );
+    registry.register_asset(
+        "tile",
+        parsed(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 6">
+<circle id="anchor-origin" cx="20" cy="3" r="1"/><g id="state-plain"><rect x="0" y="0" width="40" height="6" fill="role:ink"/></g>
+<g id="state-marked"><rect x="0" y="0" width="40" height="6" fill="role:paper"/></g></svg>"#,
+        ),
+    );
+    registry.register_asset(
+        "tagged",
+        parsed(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 6">
+<circle id="anchor-origin" cx="20" cy="3" r="1"/><rect x="0" y="0" width="40" height="6" fill="role:ink"/>
+<g id="part-label"><rect x="16" y="1" width="8" height="4" fill="role:paper"/></g></svg>"#,
+        ),
+    );
+    registry.register_asset(
+        "dome",
+        parsed(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<circle id="anchor-origin" cx="20" cy="40" r="1"/><g id="part-glass"><path id="inside" d="M4 6H12V36H4Z"/>
+<rect x="2" y="4" width="36" height="34" fill="role:ink"/></g></svg>"#,
+        ),
+    );
+    registry.register_asset(
+        "pot",
+        parsed(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 40">
+<circle id="anchor-origin" cx="20" cy="40" r="1"/><defs><path id="inside" d="M6 -100H34V38H6Z"/></defs>
+<path d="M4 12H6V38H34V12H36V40H4Z" fill="role:ink"/><g id="part-handle"><rect x="36" y="20" width="6" height="12" fill="role:ink"/></g></svg>"#,
         ),
     );
     registry
@@ -309,7 +342,8 @@ fn a_lid_breaks_off_its_jar_in_pieces() {
     )
     .instance_spec(
         InstanceSpec::new("jar", "jar", [120.0, 574.0])
-            .mechanics(Mechanics::default().part_fracture("lid", Fracture::new(TOUGHNESS, 2.0))),
+            .mechanics(Mechanics::default().part_fracture("lid", Fracture::new(TOUGHNESS, 2.0)))
+            .part_role("lid", "paper"),
     )
     .step(
         "fragment",
@@ -330,6 +364,8 @@ fn a_lid_breaks_off_its_jar_in_pieces() {
     );
     for id in pieces.keys() {
         assert_eq!(exit.instances[id].asset, "jar/lid");
+        assert_eq!(exit.instances[id].role.as_deref(), Some("paper"), "{id}");
+        assert!(exit.instances[id].part_roles.is_empty(), "{id}");
     }
     let painted: f64 = pieces.values().map(|outline| area(outline)).sum();
     assert!((painted - 288.0).abs() <= 2.9, "{painted}");
@@ -367,31 +403,36 @@ fn a_breaking_body_on_a_hinge_fails() {
 }
 
 #[test]
-fn a_piece_outline_that_is_not_convex_fails() {
-    let mut chip = InstanceSpec::new("chip", "chip", [120.0, 571.0]);
-    chip.piece = Some(vec![
-        [0.0, 0.0],
-        [40.0, 0.0],
-        [20.0, 3.0],
-        [40.0, 6.0],
-        [0.0, 6.0],
-    ]);
+fn a_piece_outline_that_is_not_convex_or_not_finite_fails() {
     let registry = registry();
     let theme = theme();
-    let built = SceneBuilder::new(
-        "piece",
-        Rect::new(0.0, 0.0, 240.0, 600.0),
-        Duration::from_secs(1),
-        &registry,
-        &theme,
-    )
-    .instance_spec(chip)
-    .build();
-    assert!(
-        matches!(
-&built, Err(BuildError::InvalidPiece { instance, .. }) if instance == "chip"),
-        "{built:?}"
-    );
+    for outline in [
+        vec![
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [20.0, 3.0],
+            [40.0, 6.0],
+            [0.0, 6.0],
+        ],
+        vec![[0.0, 0.0], [40.0, 0.0], [40.0, f64::NAN], [0.0, 6.0]],
+    ] {
+        let mut chip = InstanceSpec::new("chip", "chip", [120.0, 571.0]);
+        chip.piece = Some(outline);
+        let built = SceneBuilder::new(
+            "piece",
+            Rect::new(0.0, 0.0, 240.0, 600.0),
+            Duration::from_secs(1),
+            &registry,
+            &theme,
+        )
+        .instance_spec(chip)
+        .build();
+        assert!(
+            matches!(
+    &built, Err(BuildError::InvalidPiece { instance, .. }) if instance == "chip"),
+            "{built:?}"
+        );
+    }
 }
 
 #[test]
@@ -519,4 +560,305 @@ fn a_chip_broken_in_a_beaker_that_then_moves_stays_in_pieces_inside_it() {
     for id in pieces.keys() {
         assert_eq!(exit.instances[id].inside.as_deref(), Some("beaker"), "{id}");
     }
+}
+
+/// Steps of a scene, each an animation, its targets, its start and its end.
+type Steps<'a> = [(&'a str, &'a [&'a str], f64, f64, Params)];
+
+/// A scene of `seconds` of `specs` and `steps` around the slab.
+fn on_slab(
+    seconds: u64,
+    specs: Vec<InstanceSpec>,
+    steps: &Steps<'_>,
+) -> Result<Built<StandardScene>, BuildError> {
+    let registry = registry();
+    let theme = theme();
+    let mut builder = SceneBuilder::new(
+        "slab",
+        Rect::new(0.0, 0.0, 240.0, 600.0),
+        Duration::from_secs(seconds),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
+    );
+    for spec in specs {
+        builder = builder.instance_spec(spec);
+    }
+    for (animation, targets, start, end, params) in steps {
+        builder = builder.step(*animation, targets, *start, *end, params.clone());
+    }
+    builder.build()
+}
+
+/// Instance `chip` drawing `asset` on the slab, breaking under blows.
+fn breaking_chip(asset: &str) -> InstanceSpec {
+    InstanceSpec::new("chip", asset, [120.0, 571.0])
+        .mechanics(Mechanics::default().fracture(Fracture::new(TOUGHNESS, 2.0)))
+}
+
+fn blow() -> Params {
+    Params::new().with("energy", 1.0e7)
+}
+
+/// The instance and the reason of a failed model of bodies.
+fn mechanics_error(
+    built: &Result<Built<StandardScene>, BuildError>,
+) -> Option<(&str, &MechanicsError)> {
+    match built {
+        Err(BuildError::Mechanics {
+            instance, error, ..
+        }) => Some((instance.as_str(), error)),
+        _ => None,
+    }
+}
+
+#[test]
+fn fragment_steps_stating_no_blow_fail() {
+    let cases: [(&[&str], Params); 6] = [
+        (&["chip"], Params::new()),
+        (&["chip"], Params::new().with("energy", -1.0)),
+        (&["chip"], blow().with("at", "middle")),
+        (&["chip"], blow().with("part", 3.0)),
+        (&["chip"], blow().with("part", "label")),
+        (&[], blow()),
+    ];
+    for (targets, params) in cases {
+        let built = on_slab(
+            1,
+            vec![breaking_chip("chip")],
+            &[("fragment", targets, 0.5, 0.5, params.clone())],
+        );
+        assert!(
+            matches!(&built, Err(BuildError::Animation { animation, .. }) if animation == "fragment"),
+            "{params:?}: {built:?}"
+        );
+    }
+}
+
+#[test]
+fn a_second_fragment_step_on_a_broken_chip_fails() {
+    let built = on_slab(
+        1,
+        vec![breaking_chip("chip")],
+        &[
+            ("fragment", &["chip"], 0.3, 0.3, blow()),
+            ("fragment", &["chip"], 0.6, 0.6, blow()),
+        ],
+    );
+    assert!(
+        matches!(&built, Err(BuildError::Animation { animation, .. }) if animation == "fragment"),
+        "{built:?}"
+    );
+}
+
+#[test]
+fn a_lid_released_before_its_fragment_step_breaks_as_the_instance_it_went_on_as() {
+    let jar = InstanceSpec::new("jar", "jar", [120.0, 574.0])
+        .mechanics(Mechanics::default().part_fracture("lid", Fracture::new(TOUGHNESS, 2.0)));
+    let built = on_slab(
+        1,
+        vec![jar],
+        &[
+            (
+                "release",
+                &["jar"],
+                0.1,
+                0.1,
+                Params::new().with("part", "lid").with("as", "lid"),
+            ),
+            ("fragment", &["lid"], 0.3, 0.3, blow()),
+        ],
+    )
+    .expect("The scene of the lid builds.");
+    let exit = built.output.exit_state();
+    assert!(exit.instances.contains_key("jar"));
+    assert!(!exit.instances.contains_key("lid"));
+    let pieces = pieces(&built);
+    assert!(pieces.len() > 1, "{pieces:?}");
+    assert!(pieces.keys().all(|id| id.starts_with("lid-")), "{pieces:?}");
+}
+
+#[test]
+fn bodies_no_crack_can_cut_alone_fail_to_state_a_fracture() {
+    let fracture = Fracture::new(TOUGHNESS, 2.0);
+    let hinged = InstanceSpec::new("jar", "jar", [120.0, 574.0]).mechanics(
+        Mechanics::default()
+            .hinge("lid", svgoat::Hinge::new(2.0))
+            .fracture(fracture),
+    );
+    let beaker = InstanceSpec::new("beaker", "beaker", [120.0, 574.0])
+        .mechanics(Mechanics::default().fracture(fracture));
+    let tube = InstanceSpec::new("tube", "tube", [120.0, 574.0])
+        .mechanics(Mechanics::default().part_fracture("solid", fracture));
+    let dome = InstanceSpec::new("dome", "dome", [120.0, 574.0])
+        .mechanics(Mechanics::default().part_fracture("glass", fracture));
+    for (spec, expected) in [
+        (hinged, MechanicsError::FractureJointed),
+        (beaker, MechanicsError::FractureContainer),
+        (tube, MechanicsError::PartFractureInside("solid".to_owned())),
+        (
+            dome,
+            MechanicsError::PartFractureContainer("glass".to_owned()),
+        ),
+    ] {
+        let id = spec.id.clone();
+        let built = on_slab(1, vec![spec], &[]);
+        assert_eq!(
+            mechanics_error(&built),
+            Some((id.as_str(), &expected)),
+            "{built:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lid_gone_before_the_scene_states_its_fracture_on_a_hinge_freely() {
+    let mut jar = InstanceSpec::new("jar", "jar", [120.0, 574.0]).mechanics(
+        Mechanics::default()
+            .hinge("lid", svgoat::Hinge::new(2.0))
+            .part_fracture("lid", Fracture::new(TOUGHNESS, 2.0)),
+    );
+    jar.released.insert("lid".to_owned());
+    let built = on_slab(1, vec![jar], &[]).expect("The scene of the jar without its lid builds.");
+    assert!(built.output.exit_state().instances.contains_key("jar"));
+}
+
+#[test]
+fn a_handle_breaks_off_its_pot_in_pieces() {
+    let pot = InstanceSpec::new("pot", "pot", [120.0, 574.0])
+        .mechanics(Mechanics::default().part_fracture("handle", Fracture::new(TOUGHNESS, 2.0)));
+    let built = on_slab(
+        1,
+        vec![pot],
+        &[(
+            "fragment",
+            &["pot"],
+            0.3,
+            0.3,
+            blow().with("part", "handle"),
+        )],
+    )
+    .expect("The scene of the pot builds.");
+    let pieces = pieces(&built);
+    assert!(pieces.len() > 1, "{pieces:?}");
+    assert!(
+        pieces.keys().all(|id| id.starts_with("pot-handle-")),
+        "{pieces:?}"
+    );
+}
+
+#[test]
+fn a_join_onto_another_piece_of_the_chip_reports_it() {
+    let built = on_slab(
+        1,
+        vec![breaking_chip("chip")],
+        &[("fragment", &["chip"], 0.3, 0.3, blow())],
+    )
+    .expect("The scene of the fragment builds.");
+    let exit = built.output.exit_state();
+    let mut next = exit.clone();
+    let (id, piece) = next
+        .instances
+        .iter_mut()
+        .find(|(_, state)| state.piece.is_some())
+        .expect("Some piece is left.");
+    let id = id.clone();
+    piece.piece = Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+    let differences = exit.diff(&next, 0.5);
+    assert!(
+        differences
+            .iter()
+            .any(|difference| difference.instance == id
+                && difference.kind == DifferenceKind::Asset
+                && difference.detail == "another piece of chip"),
+        "{differences:?}"
+    );
+}
+
+#[test]
+fn the_pieces_keep_the_state_the_chip_was_set_to() {
+    let built = on_slab(
+        1,
+        vec![breaking_chip("tile")],
+        &[
+            (
+                "set-state",
+                &["chip"],
+                0.02,
+                0.05,
+                Params::new().with("to", "plain"),
+            ),
+            (
+                "set-state",
+                &["chip"],
+                0.1,
+                0.2,
+                Params::new().with("to", "marked"),
+            ),
+            ("fragment", &["chip"], 0.3, 0.3, blow()),
+        ],
+    )
+    .expect("The scene of the marked tile builds.");
+    let exit = built.output.exit_state();
+    let pieces = pieces(&built);
+    assert!(pieces.len() > 1, "{pieces:?}");
+    for id in pieces.keys() {
+        assert_eq!(exit.instances[id].state.as_deref(), Some("marked"), "{id}");
+    }
+}
+
+#[test]
+fn a_label_gone_before_the_blow_weighs_nothing_in_the_pieces() {
+    let struck = |chip: InstanceSpec| {
+        let disc = InstanceSpec::new("disc", "disc", [120.0, 256.0])
+            .mechanics(Mechanics::default().density(50.0));
+        let built = on_slab(
+            2,
+            vec![chip, disc],
+            &[
+                ("release", &["chip"], 0.0, 0.0, Params::new()),
+                ("release", &["disc"], 0.0, 0.0, Params::new()),
+            ],
+        )
+        .expect("The scene of the blow builds.");
+        let exit = built.output.exit_state();
+        pieces(&built)
+            .into_iter()
+            .map(|(id, outline)| {
+                let state = &exit.instances[&id];
+                (id, outline, [state.x, state.y])
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = struck(breaking_chip("chip"));
+    assert!(plain.len() > 1, "{plain:?}");
+    let mut tagged = breaking_chip("tagged");
+    tagged.released.insert("label".to_owned());
+    assert_eq!(struck(tagged), plain);
+}
+
+#[test]
+fn wind_blowing_once_the_chip_broke_blows_its_pieces() {
+    let reach = |blown: &str| {
+        let steps = [
+            ("fragment", &["chip"][..], 0.2, 0.2, blow()),
+            (
+                "wind",
+                &[blown][..],
+                0.4,
+                1.4,
+                Params::new().with("strength", 20000.0).with("heading", 0.0),
+            ),
+        ];
+        let built =
+            on_slab(2, vec![breaking_chip("chip")], &steps).expect("The scene of the wind builds.");
+        let exit = built.output.exit_state();
+        let pieces = pieces(&built);
+        let count = f64::from(u32::try_from(pieces.len()).expect("Few pieces."));
+        pieces.keys().map(|id| exit.instances[id].x).sum::<f64>() / count
+    };
+    let (calm, blown) = (reach("slab"), reach("chip"));
+    assert!(blown > calm + 5.0, "calm {calm}, blown {blown}");
 }

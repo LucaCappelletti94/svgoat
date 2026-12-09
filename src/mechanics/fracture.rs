@@ -1,12 +1,10 @@
 //! Pieces a struck body breaks into: the cells around seeds scattered from where it was struck,
 //! as many as the energy of the blow pays the cracks between them for.
 
-use crate::geom::{Point, Rect, convex_hull};
+use crate::geom::{Point, convex_hull};
 use crate::mechanics::Fracture;
-use crate::mechanics::rig::{inside, real};
+use crate::mechanics::rig::real;
 use crate::mechanics::world::{area, clipped, intersection};
-
-const SEED_TRIES: usize = 64;
 
 /// Uniform draws from `[0, 1)`, the same for the same seed.
 struct Draws(u64);
@@ -91,34 +89,43 @@ pub(crate) fn split(
     };
     let total = painted(&outline);
     let least = fracture.smallest * fracture.smallest;
-    let bounds = Rect::from_points(outline.iter().copied())?;
     let reach = outline
         .iter()
         .map(|corner| corner.distance(impact))
         .fold(0.0, f64::max)
         .max(1e-12);
+    let fan: Vec<[Point; 3]> = (1..outline.len() - 1)
+        .map(|index| [outline[0], outline[index], outline[index + 1]])
+        .collect();
+    let reached: Vec<f64> = fan
+        .iter()
+        .scan(0.0, |sum, triangle| {
+            *sum += area(triangle);
+            Some(*sum)
+        })
+        .collect();
+    let spread = reached[reached.len() - 1];
     let mut draws = Draws(seed);
     let mut scattered = || {
-        (0..SEED_TRIES).find_map(|_| {
-            let candidate = Point::new(
-                bounds.x + bounds.width * draws.next(),
-                bounds.y + bounds.height * draws.next(),
-            );
-            inside([outline.as_slice()], candidate).then(|| {
-                let pull = (candidate.distance(impact) / reach).sqrt();
-                Point::new(
-                    impact.x + (candidate.x - impact.x) * pull,
-                    impact.y + (candidate.y - impact.y) * pull,
-                )
-            })
-        })
+        let reaching = spread * draws.next();
+        let [first, second, third] = fan[reached
+            .partition_point(|&sum| sum <= reaching)
+            .min(fan.len() - 1)];
+        let (along, across) = (draws.next().sqrt(), draws.next());
+        let candidate = Point::new(
+            first.x + along * (second.x - first.x + across * (third.x - second.x)),
+            first.y + along * (second.y - first.y + across * (third.y - second.y)),
+        );
+        let pull = (candidate.distance(impact) / reach).sqrt();
+        Point::new(
+            impact.x + (candidate.x - impact.x) * pull,
+            impact.y + (candidate.y - impact.y) * pull,
+        )
     };
     let mut seeds = vec![impact];
     let mut best = None;
     while total >= least * real(seeds.len() + 1) {
-        let Some(next) = scattered() else {
-            break;
-        };
+        let next = scattered();
         seeds.push(next);
         let cells: Vec<Vec<Point>> = (0..seeds.len())
             .map(|own| cell(&seeds, own, &outline))
@@ -220,6 +227,23 @@ mod tests {
     }
 
     #[test]
+    fn a_body_painting_no_area_never_breaks() {
+        let line = vec![
+            [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]
+                .map(|(x, y)| Point::new(x, y))
+                .to_vec(),
+        ];
+        let broken = split(
+            &line,
+            Point::new(10.0, 0.0),
+            f64::MAX,
+            Fracture::new(1.0, 0.1),
+            seed("line"),
+        );
+        assert_eq!(broken, None);
+    }
+
+    #[test]
     fn no_piece_paints_less_than_the_smallest() {
         let broken = split(
             &chip(),
@@ -244,5 +268,76 @@ mod tests {
             )
         };
         assert_eq!(blow(), blow());
+    }
+
+    #[test]
+    fn a_slanted_rod_breaks_into_about_as_many_pieces_as_the_same_rod_lying_flat() {
+        let pieces = |corners: [(f64, f64); 4], impact: Point| {
+            (0..10)
+                .map(|draw| {
+                    split(
+                        &[corners.map(|(x, y)| Point::new(x, y)).to_vec()],
+                        impact,
+                        f64::MAX,
+                        Fracture::new(1.0, 1.0),
+                        seed(&format!("rod-{draw}")),
+                    )
+                    .expect("The blow breaks the rod.")
+                    .cells
+                    .len()
+                })
+                .sum::<usize>()
+        };
+        let side = 2.0_f64.sqrt();
+        let flat = pieces(
+            [
+                (0.0, 0.0),
+                (100.0 * side, 0.0),
+                (100.0 * side, side),
+                (0.0, side),
+            ],
+            Point::new(50.0 * side, side / 2.0),
+        );
+        let slanted = pieces(
+            [(0.0, 0.0), (2.0, 0.0), (102.0, 100.0), (100.0, 100.0)],
+            Point::new(51.0, 50.0),
+        );
+        assert!(slanted * 2 >= flat, "slanted {slanted}, flat {flat}");
+    }
+
+    #[test]
+    fn the_pieces_of_a_body_painting_two_apart_squares_paint_only_the_squares() {
+        let square = |left: f64| {
+            [
+                (left, 0.0),
+                (left + 4.0, 0.0),
+                (left + 4.0, 4.0),
+                (left, 4.0),
+            ]
+            .map(|(x, y)| Point::new(x, y))
+            .to_vec()
+        };
+        let hulls = vec![square(0.0), square(40.0)];
+        let broken = split(
+            &hulls,
+            Point::new(2.0, 2.0),
+            f64::MAX,
+            Fracture::new(1.0, 1.0),
+            seed("pair"),
+        )
+        .expect("The blow breaks the pair.");
+        let paints: Vec<f64> = broken
+            .cells
+            .iter()
+            .map(|cell| {
+                hulls
+                    .iter()
+                    .map(|hull| area(&intersection(hull, cell)))
+                    .sum()
+            })
+            .collect();
+        assert!(paints.iter().all(|paint| *paint >= 1.0), "{paints:?}");
+        let painted: f64 = paints.iter().sum();
+        assert!((painted - 32.0).abs() < 1e-6, "{painted}");
     }
 }

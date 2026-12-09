@@ -1722,6 +1722,40 @@ mod tests {
     }
 
     #[test]
+    fn retiring_a_body_lets_go_only_the_joints_it_takes_part_in() {
+        let mut world = World::default();
+        for index in 0..4 {
+            let position = Point::new(10.0 * f64::from(index), 0.0);
+            world
+                .bodies
+                .push(resting(position, false, vec![square(position, 1.0)]));
+        }
+        for (parent, child) in [(0, 1), (2, 3)] {
+            world.joints.push(Joint {
+                parent,
+                child,
+                parent_anchor: Point::default(),
+                child_anchor: Point::default(),
+                offset: Point::new(10.0, 0.0),
+                linear_compliance: 0.0,
+                linear_damping: 0.0,
+                compliance: 0.0,
+                damping: 0.0,
+                set: 0.0,
+                rest: 0.0,
+                yield_angle: f64::INFINITY,
+                flow: 0.0,
+                hardening: 0.0,
+                active: true,
+            });
+        }
+        world.retire(1);
+        assert!(world.bodies[1].retired);
+        assert!(!world.joints[0].active);
+        assert!(world.joints[1].active);
+    }
+
+    #[test]
     fn the_sides_of_an_inside_face_inwards_whichever_way_its_corners_turn_and_bend() {
         for corners in [bottle(), reversed(bottle())] {
             for (start, end, normal) in inward_sides(&corners) {

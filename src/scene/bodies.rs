@@ -1280,9 +1280,11 @@ impl Compositor<'_> {
                         swap_channel(broke.time, false),
                     ));
                     self.released.push((broke.owner, part.clone(), broke.time));
-                    if let Some(view) = shown.get_mut(&broke.owner) {
-                        view.cut.insert(part, broke.time);
-                    }
+                    shown
+                        .get_mut(&broke.owner)
+                        .expect("a part breaks off an instance shown")
+                        .cut
+                        .insert(part, broke.time);
                 }
                 None => {
                     broken_at.insert(broke.owner, broke.time);
@@ -1742,19 +1744,7 @@ impl<'a> Compositor<'a> {
             None => (asset, spec.id.clone()),
             Some(part) => {
                 let name = format!("{}/{part}", spec.asset);
-                let cut = self
-                    .registry
-                    .try_asset(&name)
-                    .map_err(|error| BuildError::PartCut {
-                        scene: self.scene.clone(),
-                        asset: spec.asset.clone(),
-                        part: part.to_owned(),
-                        error,
-                    })?
-                    .ok_or_else(|| BuildError::UnknownAsset {
-                        scene: self.scene.clone(),
-                        name: name.clone(),
-                    })?;
+                let cut = self.part_asset(&spec.asset, part)?;
                 let info = cut.info();
                 piece.mechanics = Some(part_mechanics(mechanics, part, info));
                 piece.released.retain(|gone| info.part(gone).is_some());
@@ -1858,17 +1848,10 @@ impl<'a> Compositor<'a> {
                     piece: Some(&outline),
                 },
             )
-            .map_err(|error| BuildError::Mechanics {
-                scene: scene(),
-                instance: id.clone(),
-                error,
-            })?;
+            .expect("a piece rigs as the body it broke from did");
             let root = rig.root();
-            let piece = &mut world.bodies[root];
-            breaking.carry(piece);
-            if piece.breakable {
-                shards.breakers.insert(root, (index, None));
-            }
+            breaking.carry(&mut world.bodies[root]);
+            shards.breakers.insert(root, (index, None));
             for gust in &mut world.gusts {
                 if gust.instances.contains(&owner) {
                     gust.instances.push(index);

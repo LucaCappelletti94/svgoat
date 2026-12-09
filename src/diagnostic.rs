@@ -648,6 +648,11 @@ pub enum MechanicsError {
     /// A part breaks, though it lies within the instance's own inside, where it is never struck.
     #[error("part `{0}` breaks, though it lies within the inside of its own instance")]
     PartFractureInside(String),
+    /// A part breaks, though it holds the instance's inside, which its pieces cannot share.
+    #[error(
+        "part `{0}` breaks, though it holds the inside of its instance, which its pieces cannot share"
+    )]
+    PartFractureContainer(String),
     /// A `release` step cuts free a part that broke before.
     #[error("part `{0}` is released after it broke into pieces")]
     ReleasedBroken(String),

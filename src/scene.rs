@@ -3749,6 +3749,24 @@ impl<'a> Compositor<'a> {
         Ok(())
     }
 
+    /// Asset `asset` cut down to its part `part`, as the registry names it `asset/part`.
+    fn part_asset(&self, asset: &str, part: &str) -> Result<&'a dyn Asset, BuildError> {
+        let name = format!("{asset}/{part}");
+        let registry = self.registry;
+        registry
+            .try_asset(&name)
+            .map_err(|error| BuildError::PartCut {
+                scene: self.scene.clone(),
+                asset: asset.to_owned(),
+                part: part.to_owned(),
+                error,
+            })?
+            .ok_or_else(|| BuildError::UnknownAsset {
+                scene: self.scene.clone(),
+                name,
+            })
+    }
+
     /// Hides `part` of instance `target` at `time`, shows its stump, and puts a free instance
     /// `new_id` of the part cut out of the asset in its place, carrying what rides the part.
     fn release_part(
@@ -3780,19 +3798,7 @@ impl<'a> Compositor<'a> {
             });
         }
         let asset_name = format!("{}/{part}", self.instances[target].spec.asset);
-        let registry = self.registry;
-        let asset = registry
-            .try_asset(&asset_name)
-            .map_err(|error| BuildError::PartCut {
-                scene: scene.clone(),
-                asset: self.instances[target].spec.asset.clone(),
-                part: part.to_owned(),
-                error,
-            })?
-            .ok_or_else(|| BuildError::UnknownAsset {
-                scene,
-                name: asset_name.clone(),
-            })?;
+        let asset = self.part_asset(&self.instances[target].spec.asset, part)?;
         let (carried, riders) = self.carried_with(target, part);
         let mut slots = self.carriers(target);
         slots.push(Slot::Root(target));

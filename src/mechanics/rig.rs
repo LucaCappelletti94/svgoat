@@ -415,7 +415,8 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
 
 /// Fails on a fracture of `drawing` whose body no crack can cut alone: the drawing outside parts
 /// breaking while it moves as more than one body or holds an inside, or a part breaking while it
-/// bends, swings on a hinge, holds a part moving on its own, or lies within the drawing's inside.
+/// bends, swings on a hinge, holds a part moving on its own, lies within the drawing's inside or
+/// holds it.
 fn check_fractures(
     drawing: &Drawing<'_>,
     regions: &BTreeMap<Option<String>, Region>,
@@ -425,7 +426,7 @@ fn check_fractures(
         if regions.len() > 1 || regions[&None].bodies.len() > 1 {
             return Err(MechanicsError::FractureJointed);
         }
-        if info.inside.is_some() {
+        if info.inside.is_some() && drawing.piece.is_none() {
             return Err(MechanicsError::FractureContainer);
         }
     }
@@ -449,15 +450,24 @@ fn check_fractures(
         if part.spine.is_some() || mechanics.hinge_of(&part.name).is_some() || moving {
             return Err(MechanicsError::PartFractureJointed(part.name.clone()));
         }
-        if let Some(outline) = &outline
-            && part
-                .bounds
-                .corners()
-                .into_iter()
-                .chain([part.bounds.center()])
-                .any(|corner| inside([outline.as_slice()], corner))
+        let Some(outline) = &outline else {
+            continue;
+        };
+        if part
+            .bounds
+            .corners()
+            .into_iter()
+            .chain([part.bounds.center()])
+            .any(|corner| inside([outline.as_slice()], corner))
         {
             return Err(MechanicsError::PartFractureInside(part.name.clone()));
+        }
+        let bounds = part.bounds;
+        if outline.iter().all(|point| {
+            (bounds.x..=bounds.x + bounds.width).contains(&point.x)
+                && (bounds.y..=bounds.y + bounds.height).contains(&point.y)
+        }) {
+            return Err(MechanicsError::PartFractureContainer(part.name.clone()));
         }
     }
     Ok(())
