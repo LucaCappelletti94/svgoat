@@ -87,8 +87,6 @@ pub(crate) struct Body {
     pub(crate) area: f64,
     /// Convex outlines as offsets from the centre of mass as drawn.
     pub(crate) hulls: Vec<Vec<Point>>,
-    /// Whether it touches only through the inside of a container it carries.
-    pub(crate) hollow: bool,
     /// Container whose inside it lies in.
     pub(crate) contained: Option<usize>,
     reach: f64,
@@ -123,7 +121,6 @@ impl Body {
             friction: 0.0,
             area: 0.0,
             hulls,
-            hollow: false,
             contained: None,
             reach,
         }
@@ -212,6 +209,7 @@ pub(crate) struct Joint {
     pub(crate) linear_damping: f64,
     /// Inverse of the rotational stiffness, infinite for a joint free to turn.
     pub(crate) compliance: f64,
+    /// Damps how fast the child turns from its set, not how fast the set itself moves.
     pub(crate) damping: f64,
     /// Radians the child rests at from the parent, unloaded.
     pub(crate) set: f64,
@@ -219,6 +217,8 @@ pub(crate) struct Joint {
     pub(crate) rest: f64,
     /// Radians from its set past which it takes a new one.
     pub(crate) yield_angle: f64,
+    /// Radians per second its set moved over the last substep.
+    pub(crate) flow: f64,
     /// Turn against a new set as a fraction of the turn the set itself moves, from its hardening.
     pub(crate) hardening: f64,
     pub(crate) active: bool,
@@ -241,38 +241,243 @@ impl Joint {
 pub(crate) struct Container {
     /// Body carrying the inside.
     pub(crate) body: usize,
-    /// Corners of the convex inside in turning order, as offsets from that body's centre of mass
-    /// as drawn.
+    /// Corners of the inside, turning either way and maybe bending inwards, as offsets from that
+    /// body's centre of mass as drawn.
     pub(crate) corners: Vec<Point>,
     /// Side from corner `opening` to the next through which things enter.
     pub(crate) opening: usize,
-    /// Ends of the stretch of that side open to things, as offsets like `corners`.
-    pub(crate) mouth: [Point; 2],
 }
 
 impl Container {
-    /// Each side as its two ends and its inward normal, placed as its body is now.
-    fn sides(&self, bodies: &[Body]) -> Vec<(Point, Point, Point)> {
+    /// The corners of the inside placed as its body is now, with the ends of the opening and its
+    /// normal pointing inside.
+    fn placed(&self, bodies: &[Body]) -> (Vec<Point>, (Point, Point, Point)) {
         let placing = bodies[self.body].placing;
         let corners: Vec<Point> = self
             .corners
             .iter()
             .map(|corner| placing.apply(*corner))
             .collect();
-        let centre = mean(&corners);
-        (0..corners.len())
-            .map(|index| {
-                let (start, end) = (corners[index], corners[(index + 1) % corners.len()]);
-                let along = sub(end, start);
-                let mut normal = Point::new(-along.y, along.x);
-                normal = scaled(normal, 1.0 / length(normal).max(1e-12));
-                if dot(sub(centre, start), normal) < 0.0 {
-                    normal = scaled(normal, -1.0);
-                }
-                (start, end, normal)
-            })
-            .collect()
+        let opening = inward_side(&corners, self.opening, signed_area(&corners).signum());
+        (corners, opening)
     }
+}
+
+/// Side `index` of the polygon `corners` as its two ends and its normal pointing inside, when
+/// `turn` is the sign of the polygon's area.
+fn inward_side(corners: &[Point], index: usize, turn: f64) -> (Point, Point, Point) {
+    let (start, end) = (corners[index], corners[(index + 1) % corners.len()]);
+    let along = sub(end, start);
+    let normal = scaled(
+        Point::new(-along.y, along.x),
+        turn / length(along).max(1e-12),
+    );
+    (start, end, normal)
+}
+
+/// Each side of the polygon `corners` as its two ends and its normal pointing inside.
+fn inward_sides(corners: &[Point]) -> Vec<(Point, Point, Point)> {
+    let turn = signed_area(corners).signum();
+    (0..corners.len())
+        .map(|index| inward_side(corners, index, turn))
+        .collect()
+}
+
+/// The point of the side from `start` to `end` nearest `point`.
+fn nearest_on(point: Point, start: Point, end: Point) -> Point {
+    let along = sub(end, start);
+    let fraction = (dot(sub(point, start), along) / dot(along, along).max(1e-24)).clamp(0.0, 1.0);
+    add(start, scaled(along, fraction))
+}
+
+/// The point nearest `point` on the sides of the polygon `corners` but the side `opening`, and how
+/// far `point` lies from it, when `point` lies outside the polygon.
+fn beyond(corners: &[Point], opening: usize, point: Point) -> Option<(Point, f64)> {
+    if super::rig::inside([corners], point) {
+        return None;
+    }
+    let (wall, depth) = (0..corners.len())
+        .filter(|side| *side != opening)
+        .map(|side| {
+            let wall = nearest_on(point, corners[side], corners[(side + 1) % corners.len()]);
+            (wall, length(sub(wall, point)))
+        })
+        .min_by(|first, second| first.1.total_cmp(&second.1))?;
+    (depth > 1e-9).then_some((wall, depth))
+}
+
+/// What of the convex polygon `polygon` lies on the side of the line through `origin` that
+/// `normal` points to.
+fn clipped(polygon: &[Point], origin: Point, normal: Point) -> Vec<Point> {
+    let mut kept = Vec::with_capacity(polygon.len() + 1);
+    for (index, &point) in polygon.iter().enumerate() {
+        let next = polygon[(index + 1) % polygon.len()];
+        let (here, there) = (
+            dot(sub(point, origin), normal),
+            dot(sub(next, origin), normal),
+        );
+        let mut keep = |corner: Point| {
+            if kept
+                .last()
+                .is_none_or(|last: &Point| length(sub(*last, corner)) > 1e-9)
+            {
+                kept.push(corner);
+            }
+        };
+        if here >= 0.0 {
+            keep(point);
+        }
+        if here * there < 0.0 {
+            keep(add(point, scaled(sub(next, point), here / (here - there))));
+        }
+    }
+    if kept.len() > 1 && length(sub(kept[0], kept[kept.len() - 1])) <= 1e-9 {
+        kept.pop();
+    }
+    kept
+}
+
+/// Whether the corner at `here` between `before` and `after` turns the positive way or runs on
+/// straight.
+fn bulges(before: Point, here: Point, after: Point) -> bool {
+    let (incoming, outgoing) = (sub(here, before), sub(after, here));
+    cross(incoming, outgoing) >= -1e-9 * length(incoming) * length(outgoing)
+}
+
+/// Convex polygons, their corners turning the positive way, tiling the simple polygon `corners`.
+fn convex_parts(corners: &[Point]) -> Vec<Vec<Point>> {
+    let mut ring = corners.to_vec();
+    if signed_area(&ring) < 0.0 {
+        ring.reverse();
+    }
+    let mut left: Vec<usize> = (0..ring.len()).collect();
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    while left.len() > 3 {
+        let count = left.len();
+        let corner = |at: usize| {
+            (
+                left[(at + count - 1) % count],
+                left[at],
+                left[(at + 1) % count],
+            )
+        };
+        let turn = |at: usize| {
+            let (before, here, after) = corner(at);
+            cross(sub(ring[here], ring[before]), sub(ring[after], ring[here]))
+        };
+        let ear = |at: usize| {
+            let (before, here, after) = corner(at);
+            turn(at) > 0.0
+                && left.iter().all(|&other| {
+                    [before, here, after].contains(&other)
+                        || [(before, here), (here, after), (after, before)].iter().any(
+                            |&(start, end)| {
+                                cross(sub(ring[end], ring[start]), sub(ring[other], ring[start]))
+                                    < 0.0
+                            },
+                        )
+                })
+        };
+        let ear = (0..count)
+            .max_by(|&first, &second| {
+                ear(first)
+                    .cmp(&ear(second))
+                    .then(turn(first).total_cmp(&turn(second)))
+            })
+            .unwrap_or(0);
+        let (before, here, after) = corner(ear);
+        parts.push(vec![before, here, after]);
+        left.remove(ear);
+    }
+    parts.push(left);
+    while let Some((first, second, merged)) = (0..parts.len()).find_map(|first| {
+        (first + 1..parts.len()).find_map(|second| {
+            joined(&parts[first], &parts[second]).and_then(|merged| {
+                let count = merged.len();
+                (0..count)
+                    .all(|at| {
+                        bulges(
+                            ring[merged[(at + count - 1) % count]],
+                            ring[merged[at]],
+                            ring[merged[(at + 1) % count]],
+                        )
+                    })
+                    .then_some((first, second, merged))
+            })
+        })
+    }) {
+        parts[first] = merged;
+        parts.remove(second);
+    }
+    parts
+        .into_iter()
+        .map(|part| part.into_iter().map(|corner| ring[corner]).collect())
+        .collect()
+}
+
+/// The polygon `first` and `second` make through a side they share, each turning the same way.
+fn joined(first: &[usize], second: &[usize]) -> Option<Vec<usize>> {
+    let (count, other) = (first.len(), second.len());
+    (0..count).find_map(|at| {
+        let (from, to) = (first[at], first[(at + 1) % count]);
+        let back = (0..other).find(|&on| second[on] == to && second[(on + 1) % other] == from)?;
+        let mut merged: Vec<usize> = (1..=count).map(|step| first[(at + step) % count]).collect();
+        merged.extend((2..other).map(|step| second[(back + step) % other]));
+        Some(merged)
+    })
+}
+
+/// The convex pieces of the convex polygon `piece` lying outside the convex polygon `part`.
+fn without(piece: Vec<Point>, part: &[Point]) -> Vec<Vec<Point>> {
+    if !overlapping(&piece, part) {
+        return vec![piece];
+    }
+    let mut rest = piece;
+    let mut pieces = Vec::new();
+    for (start, _, inward) in inward_sides(part) {
+        let outside = clipped(&rest, start, scaled(inward, -1.0));
+        if area(&outside) > 1e-9 {
+            pieces.push(outside);
+        }
+        rest = clipped(&rest, start, inward);
+    }
+    pieces
+}
+
+/// The walls of a container in the convex `hull`, as convex pieces of it lying outside both its
+/// inside `corners` and the column that the side `opening` opens outwards.
+pub(crate) fn walls(hull: &[Point], corners: &[Point], opening: usize) -> Vec<Vec<Point>> {
+    let (start, end, inward) = inward_side(corners, opening, signed_area(corners).signum());
+    let reach = hull
+        .iter()
+        .chain(corners)
+        .map(|point| length(sub(*point, start)))
+        .fold(0.0, f64::max)
+        + 1.0;
+    let outwards = scaled(inward, -reach);
+    let (mut open, past) = (corners.to_vec(), opening + 1);
+    open.splice(past..past, [add(start, outwards), add(end, outwards)]);
+    let mut pieces = vec![hull.to_vec()];
+    for part in convex_parts(&open) {
+        pieces = pieces
+            .into_iter()
+            .flat_map(|piece| without(piece, &part))
+            .collect();
+    }
+    pieces
+}
+
+/// Area enclosed by `polygon`, positive when its corners turn the positive way.
+fn signed_area(polygon: &[Point]) -> f64 {
+    (0..polygon.len())
+        .map(|index| cross(polygon[index], polygon[(index + 1) % polygon.len()]))
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Area enclosed by `polygon`, whichever way its corners turn.
+fn area(polygon: &[Point]) -> f64 {
+    signed_area(polygon).abs()
 }
 
 /// Wind blowing on the bodies of some instances over a span.
@@ -368,6 +573,11 @@ pub(crate) struct World {
     /// Pairs of bodies drawn overlapping, not touching until they come apart.
     excluded: BTreeSet<(usize, usize)>,
     candidates: Vec<(usize, usize)>,
+    /// Damping of each tree of bodies the active joints hold together, over this frame.
+    dampers: Vec<Damper>,
+    /// Joints by which a keyed body pulls a point of a tree, left out of the trees the dampers
+    /// damp and damped on their own.
+    pulls: Vec<usize>,
 }
 
 impl World {
@@ -408,9 +618,11 @@ impl World {
             set: 0.0,
             rest: 0.0,
             yield_angle: f64::INFINITY,
+            flow: 0.0,
             hardening: 0.0,
             active: false,
         });
+        self.pulls.push(self.joints.len() - 1);
         self.joints.len() - 1
     }
 
@@ -432,12 +644,18 @@ impl World {
         }
     }
 
-    /// Whether two bodies of different groups could press together at all.
+    /// Whether two bodies of different groups could press together at all, a body never pressing
+    /// on the container it lies in, whose inside holds it instead.
     fn may_touch(&self, first: usize, second: usize) -> bool {
         let (one, other) = (&self.bodies[first], &self.bodies[second]);
+        let held_by = |body: &Body, holder: &Body| {
+            body.contained.is_some_and(|container| {
+                self.bodies[self.containers[container].body].group == holder.group
+            })
+        };
         one.group != other.group
-            && !one.hollow
-            && !other.hollow
+            && !held_by(one, other)
+            && !held_by(other, one)
             && (one.keyed.is_none() || other.keyed.is_none())
             && !one.hulls.is_empty()
             && !other.hulls.is_empty()
@@ -479,11 +697,30 @@ impl World {
             .map(|body| body.placing.position)
             .collect();
         let step = length / f64::from(SUBSTEPS);
+        self.dampers = self.dampers(step);
         for substep in 0..SUBSTEPS {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
             self.substep(time + step * f64::from(substep), step, frame, progress);
         }
+        self.leave_containers();
         self.enter_containers(&before);
+    }
+
+    /// Damping of each tree of bodies the active joints hold together, for substeps of `step`
+    /// seconds, built from where the bodies are now.
+    fn dampers(&self, step: f64) -> Vec<Damper> {
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.bodies.len()];
+        let mut held = vec![false; self.bodies.len()];
+        for (index, joint) in self.joints.iter().enumerate() {
+            if joint.active && !self.pulls.contains(&index) {
+                children[joint.parent].push(index);
+                held[joint.child] = true;
+            }
+        }
+        (0..self.bodies.len())
+            .filter(|&root| !held[root] && !children[root].is_empty())
+            .filter_map(|root| Damper::new(&self.bodies, &self.joints, &children, root, step))
+            .collect()
     }
 
     fn substep(&mut self, time: f64, step: f64, frame: usize, progress: f64) {
@@ -527,22 +764,58 @@ impl World {
             );
             body.spin = (body.placing.angle - body.previous.angle) / step;
         }
-        for index in 0..self.joints.len() {
-            self.damp_joint(index, step);
+        for damper in &self.dampers {
+            damper.damp(&mut self.bodies, &self.joints, step);
         }
+        let pulls = std::mem::take(&mut self.pulls);
+        for &pull in &pulls {
+            self.damp_pull(pull, step);
+        }
+        self.pulls = pulls;
         for contact in &contacts {
             self.rub(contact, step);
         }
         for joint in &mut self.joints {
+            joint.flow = 0.0;
             if !joint.active || !joint.yield_angle.is_finite() {
                 continue;
             }
             let excess =
                 joint.angle(&self.bodies) - joint.set - joint.hardening * (joint.set - joint.rest);
             if excess.abs() > joint.yield_angle {
-                joint.set +=
+                let moved =
                     (excess - excess.signum() * joint.yield_angle) / (1.0 + joint.hardening);
+                joint.set += moved;
+                joint.flow = moved / step;
             }
+        }
+    }
+
+    /// Slows how fast the point a pull holds moves from its place by the pull's damping over a
+    /// substep of `step` seconds.
+    fn damp_pull(&mut self, index: usize, step: f64) {
+        let joint = &self.joints[index];
+        if !joint.active || joint.linear_damping <= 0.0 {
+            return;
+        }
+        let (parent, child) = (joint.parent, joint.child);
+        let (parent_offset, child_offset) = (
+            turned(joint.parent_anchor, self.bodies[parent].placing.angle),
+            turned(joint.child_anchor, self.bodies[child].placing.angle),
+        );
+        let relative = sub(
+            self.bodies[child].velocity_at(child_offset),
+            self.bodies[parent].velocity_at(parent_offset),
+        );
+        let speed = length(relative);
+        if speed > 1e-12 {
+            let normal = scaled(relative, 1.0 / speed);
+            let weight = self.bodies[parent].weight(parent_offset, normal)
+                + self.bodies[child].weight(child_offset, normal);
+            let rate = joint.linear_damping * step;
+            let impulse = scaled(normal, -rate * speed / (1.0 + rate * weight));
+            self.bodies[child].kick(child_offset, impulse);
+            self.bodies[parent].kick(parent_offset, scaled(impulse, -1.0));
         }
     }
 
@@ -583,39 +856,6 @@ impl World {
         self.bodies[parent].placing.angle -= turn * self.bodies[parent].inverse_inertia();
     }
 
-    fn damp_joint(&mut self, index: usize, step: f64) {
-        let joint = &self.joints[index];
-        if !joint.active {
-            return;
-        }
-        let (parent, child) = (joint.parent, joint.child);
-        let weight = self.bodies[parent].inverse_inertia() + self.bodies[child].inverse_inertia();
-        let relative = joint.speed(&self.bodies);
-        let impulse = -joint.damping * step * relative / (1.0 + joint.damping * step * weight);
-        self.bodies[child].spin += impulse * self.bodies[child].inverse_inertia();
-        self.bodies[parent].spin -= impulse * self.bodies[parent].inverse_inertia();
-        if joint.linear_damping > 0.0 {
-            let (parent_offset, child_offset) = (
-                turned(joint.parent_anchor, self.bodies[parent].placing.angle),
-                turned(joint.child_anchor, self.bodies[child].placing.angle),
-            );
-            let relative = sub(
-                self.bodies[child].velocity_at(child_offset),
-                self.bodies[parent].velocity_at(parent_offset),
-            );
-            let speed = length(relative);
-            if speed > 1e-12 {
-                let normal = scaled(relative, 1.0 / speed);
-                let weight = self.bodies[parent].weight(parent_offset, normal)
-                    + self.bodies[child].weight(child_offset, normal);
-                let rate = joint.linear_damping * step;
-                let impulse = scaled(normal, -rate * speed / (1.0 + rate * weight));
-                self.bodies[child].kick(child_offset, impulse);
-                self.bodies[parent].kick(parent_offset, scaled(impulse, -1.0));
-            }
-        }
-    }
-
     /// Points where bodies press together now.
     fn contacts(&self) -> Vec<Contact> {
         let mut contacts = Vec::new();
@@ -642,21 +882,19 @@ impl World {
             else {
                 continue;
             };
-            let sides = container.sides(&self.bodies);
-            for point in body.placed_hulls().into_iter().flatten() {
-                let deepest = sides
-                    .iter()
-                    .enumerate()
-                    .filter(|(side, _)| *side != container.opening)
-                    .map(|(_, &(start, _, normal))| (-dot(sub(point, start), normal), normal))
-                    .filter(|(depth, _)| *depth > 0.0)
-                    .max_by(|first, second| first.0.total_cmp(&second.0));
-                if let Some((depth, normal)) = deepest {
+            let (corners, (mouth, _, inward)) = container.placed(&self.bodies);
+            for point in body
+                .placed_hulls()
+                .into_iter()
+                .flatten()
+                .filter(|&point| dot(sub(point, mouth), inward) > 0.0)
+            {
+                if let Some((wall, depth)) = beyond(&corners, container.opening, point) {
                     contacts.push(Contact::new(
                         &self.bodies,
-                        (container.body, add(point, scaled(normal, depth))),
+                        (container.body, wall),
                         (index, point),
-                        normal,
+                        scaled(sub(wall, point), 1.0 / depth),
                     ));
                 }
             }
@@ -739,25 +977,43 @@ impl World {
         self.bodies[first].kick(first_offset, scaled(impulse, -1.0));
     }
 
+    /// Lets each group out of its container once its centres of mass and its outline all lie back
+    /// past the container's opening.
+    fn leave_containers(&mut self) {
+        let openings: Vec<(Point, Point)> = self
+            .containers
+            .iter()
+            .map(|container| {
+                let (_, (start, _, inward)) = container.placed(&self.bodies);
+                (start, inward)
+            })
+            .collect();
+        let mut staying = BTreeSet::new();
+        for body in &self.bodies {
+            let Some((start, inward)) = body.contained.map(|container| openings[container]) else {
+                continue;
+            };
+            let within = |point: &Point| dot(sub(*point, start), inward) > 0.0;
+            if within(&body.placing.position) || body.placed_hulls().iter().flatten().any(within) {
+                staying.insert(body.group);
+            }
+        }
+        for body in &mut self.bodies {
+            if !staying.contains(&body.group) {
+                body.contained = None;
+            }
+        }
+    }
+
     /// Puts each free group inside a container once its outline passes the container's opening
     /// while all of it lies over the mouth, or once the centre of mass of one of its bodies
     /// crosses the mouth this frame, as for a group straddling the rim.
     fn enter_containers(&mut self, before: &[Point]) {
         for (index, container) in self.containers.iter().enumerate() {
-            let sides = container.sides(&self.bodies);
-            let (start, _, normal) = sides[container.opening];
-            let placing = self.bodies[container.body].placing;
-            let (left, right) = (
-                placing.apply(container.mouth[0]),
-                placing.apply(container.mouth[1]),
-            );
+            let (corners, (left, right, normal)) = container.placed(&self.bodies);
             let (span, owner) = (sub(right, left), self.bodies[container.body].group);
-            let past = |point: Point| dot(sub(point, start), normal);
-            let inside = |point: Point| {
-                sides
-                    .iter()
-                    .all(|&(corner, _, inward)| dot(sub(point, corner), inward) >= -1e-9)
-            };
+            let past = |point: Point| dot(sub(point, left), normal);
+            let inside = |point: Point| beyond(&corners, container.opening, point).is_none();
             let over = |point: Point| {
                 let along = dot(sub(point, left), span);
                 (-1e-9..=dot(span, span) + 1e-9).contains(&along)
@@ -799,6 +1055,203 @@ impl World {
             }
         }
     }
+}
+
+/// One way a tree of bodies held by joints moves.
+#[derive(Debug, Clone)]
+struct Way {
+    /// Joint that gives this way, none for a whole tree no keyed body holds.
+    joint: Option<usize>,
+    /// Unit direction it slides what it moves, or none where it turns it about `point`.
+    along: Option<Point>,
+    point: Point,
+    damping: f64,
+}
+
+impl Way {
+    /// Velocity and spin it gives a body at `position` moving one unit its way.
+    fn motion(&self, position: Point) -> (Point, f64) {
+        if let Some(along) = self.along {
+            (along, 0.0)
+        } else {
+            let arm = sub(position, self.point);
+            (Point::new(-arm.y, arm.x), 1.0)
+        }
+    }
+}
+
+/// Damping of the joints of one tree of bodies, the tree moving only the ways its joints let it,
+/// so each joint's damping meets the inertia it swings.
+#[derive(Debug, Clone)]
+struct Damper {
+    ways: Vec<Way>,
+    /// Each body of the tree, where it lay as the damper was built, and the ways that move it.
+    bodies: Vec<(usize, Point, Vec<usize>)>,
+    /// Lower triangle, row by row, of the Cholesky factor of the inertia of the tree over its ways
+    /// plus its damping over a substep.
+    factor: Vec<f64>,
+}
+
+impl Damper {
+    /// Damping of the tree of `bodies` held from `root` through the joints each body is the
+    /// parent of, `children`, over substeps of `step` seconds, none when nothing damps it.
+    fn new(
+        bodies: &[Body],
+        joints: &[Joint],
+        children: &[Vec<usize>],
+        root: usize,
+        step: f64,
+    ) -> Option<Self> {
+        let mut ways = Vec::new();
+        if bodies[root].keyed.is_none() {
+            let point = bodies[root].placing.position;
+            for along in [Some(Point::new(1.0, 0.0)), Some(Point::new(0.0, 1.0)), None] {
+                ways.push(Way {
+                    joint: None,
+                    along,
+                    point,
+                    damping: 0.0,
+                });
+            }
+        }
+        let mut moved: Vec<(usize, Point, Vec<usize>)> = vec![(
+            root,
+            bodies[root].placing.position,
+            (0..ways.len()).collect(),
+        )];
+        let mut next = 0;
+        while let Some((body, _, carried)) = moved.get(next) {
+            let (body, carried): (usize, Vec<usize>) = (*body, carried.clone());
+            for &index in &children[body] {
+                let joint = &joints[index];
+                let child = &bodies[joint.child];
+                let point = add(
+                    child.placing.position,
+                    turned(joint.child_anchor, child.placing.angle),
+                );
+                let mut own = carried.clone();
+                let mut give = |along: Option<Point>, damping: f64| {
+                    own.push(ways.len());
+                    ways.push(Way {
+                        joint: Some(index),
+                        along,
+                        point,
+                        damping,
+                    });
+                };
+                if joint.linear_compliance > 0.0 {
+                    give(Some(Point::new(1.0, 0.0)), joint.linear_damping);
+                    give(Some(Point::new(0.0, 1.0)), joint.linear_damping);
+                }
+                if joint.compliance > 0.0 {
+                    give(None, joint.damping);
+                }
+                moved.push((joint.child, child.placing.position, own));
+            }
+            next += 1;
+        }
+        if ways.iter().all(|way| way.damping <= 0.0) {
+            return None;
+        }
+        let count = ways.len();
+        let mut matrix = vec![0.0; count * count];
+        for (body, position, carried) in &moved {
+            let body = &bodies[*body];
+            for &first in carried {
+                let (velocity, spin) = ways[first].motion(*position);
+                for &second in carried {
+                    let (other, turn) = ways[second].motion(*position);
+                    matrix[first * count + second] +=
+                        body.mass * dot(velocity, other) + body.inertia * spin * turn;
+                }
+            }
+        }
+        for (index, way) in ways.iter().enumerate() {
+            matrix[index * count + index] += step * way.damping;
+        }
+        let factor = cholesky(matrix, count)?;
+        Some(Self {
+            ways,
+            bodies: moved,
+            factor,
+        })
+    }
+
+    /// Slows the ways the joints of the tree give by their damping over a substep of `step`
+    /// seconds, the whole tree answering.
+    fn damp(&self, bodies: &mut [Body], joints: &[Joint], step: f64) {
+        let mut change: Vec<f64> = self
+            .ways
+            .iter()
+            .map(|way| {
+                let Some(index) = way.joint.filter(|_| way.damping > 0.0) else {
+                    return 0.0;
+                };
+                let joint = &joints[index];
+                let rate = match way.along {
+                    Some(along) => {
+                        let (parent, child) = (&bodies[joint.parent], &bodies[joint.child]);
+                        dot(
+                            sub(
+                                child.velocity_at(turned(joint.child_anchor, child.placing.angle)),
+                                parent
+                                    .velocity_at(turned(joint.parent_anchor, parent.placing.angle)),
+                            ),
+                            along,
+                        )
+                    }
+                    None => joint.speed(bodies) - joint.flow,
+                };
+                -step * way.damping * rate
+            })
+            .collect();
+        let count = self.ways.len();
+        for row in 0..count {
+            let known: f64 = (0..row)
+                .map(|column| self.factor[row * count + column] * change[column])
+                .sum();
+            change[row] = (change[row] - known) / self.factor[row * count + row];
+        }
+        for row in (0..count).rev() {
+            let known: f64 = (row + 1..count)
+                .map(|below| self.factor[below * count + row] * change[below])
+                .sum();
+            change[row] = (change[row] - known) / self.factor[row * count + row];
+        }
+        for (body, position, carried) in &self.bodies {
+            let body = &mut bodies[*body];
+            for &way in carried {
+                let (velocity, spin) = self.ways[way].motion(*position);
+                body.velocity = add(body.velocity, scaled(velocity, change[way]));
+                body.spin += spin * change[way];
+            }
+        }
+    }
+}
+
+/// Lower Cholesky factor, row by row, of the symmetric `count` by `count` matrix `matrix`, none
+/// when it is not positive definite.
+fn cholesky(mut matrix: Vec<f64>, count: usize) -> Option<Vec<f64>> {
+    for row in 0..count {
+        for column in 0..=row {
+            let known: f64 = (0..column)
+                .map(|inner| matrix[row * count + inner] * matrix[column * count + inner])
+                .sum();
+            let value = matrix[row * count + column] - known;
+            matrix[row * count + column] = if row == column {
+                if value <= 0.0 || !value.is_finite() {
+                    return None;
+                }
+                value.sqrt()
+            } else {
+                value / matrix[column * count + column]
+            };
+        }
+        for column in row + 1..count {
+            matrix[row * count + column] = 0.0;
+        }
+    }
+    Some(matrix)
 }
 
 /// Whether the segment from `from` to `to` meets the segment from `start` to `end`.
@@ -963,6 +1416,7 @@ fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Poi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mechanics::rig::inside;
 
     fn square(centre: Point, half: f64) -> Vec<Point> {
         vec![
@@ -990,25 +1444,31 @@ mod tests {
         body
     }
 
+    /// An inside of a bottle open along its top from (4, 0) to (6, 0), a neck widening into a body.
+    fn bottle() -> Vec<Point> {
+        [
+            (4.0, 0.0),
+            (6.0, 0.0),
+            (6.0, 3.0),
+            (9.0, 3.0),
+            (9.0, 9.0),
+            (1.0, 9.0),
+            (1.0, 3.0),
+            (4.0, 3.0),
+        ]
+        .map(|(x, y)| Point::new(x, y))
+        .to_vec()
+    }
+
     #[test]
-    fn the_sides_of_a_container_face_inwards_whichever_way_its_corners_turn() {
-        let bodies = [resting(Point::new(5.0, 5.0), true, Vec::new())];
-        for corners in [
-            square(Point::default(), 10.0),
-            reversed(square(Point::default(), 10.0)),
-        ] {
-            let container = Container {
-                body: 0,
-                corners,
-                opening: 0,
-                mouth: [Point::default(); 2],
-            };
-            for (start, end, normal) in container.sides(&bodies) {
+    fn the_sides_of_an_inside_face_inwards_whichever_way_its_corners_turn_and_bend() {
+        for corners in [bottle(), reversed(bottle())] {
+            for (start, end, normal) in inward_sides(&corners) {
                 let middle = scaled(add(start, end), 0.5);
-                let inward = sub(Point::new(5.0, 5.0), middle);
                 assert!((length(normal) - 1.0).abs() < 1e-9, "{normal:?}");
                 assert!(
-                    (dot(normal, inward) - length(inward)).abs() < 1e-9,
+                    inside([corners.as_slice()], add(middle, scaled(normal, 0.01)))
+                        && !inside([corners.as_slice()], add(middle, scaled(normal, -0.01))),
                     "{normal:?} at {middle:?}"
                 );
             }
@@ -1073,7 +1533,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_pushed_into_a_corner_of_its_container_presses_on_the_side_it_passes_furthest() {
+    fn a_body_pushed_past_a_corner_of_its_container_is_pressed_back_towards_that_corner() {
         let mut world = World::default();
         world
             .bodies
@@ -1093,14 +1553,15 @@ mod tests {
             body: 0,
             corners: square(Point::default(), 10.0),
             opening: 0,
-            mouth: [Point::new(-10.0, -10.0), Point::new(10.0, -10.0)],
         });
         let contacts = world.contacts();
         assert_eq!(contacts.len(), 1, "{contacts:?}");
         let contact = contacts[0];
-        assert!((contact.depth - 0.5).abs() < 1e-9, "{contact:?}");
+        let depth = 0.5_f64.hypot(0.3);
+        assert!((contact.depth - depth).abs() < 1e-9, "{contact:?}");
         assert!(
-            (contact.normal.x + 1.0).abs() < 1e-9 && contact.normal.y.abs() < 1e-9,
+            (contact.normal.x + 0.5 / depth).abs() < 1e-9
+                && (contact.normal.y + 0.3 / depth).abs() < 1e-9,
             "{contact:?}"
         );
     }
@@ -1168,7 +1629,6 @@ mod tests {
             body: 0,
             corners: square(Point::default(), 10.0),
             opening: 0,
-            mouth: [Point::new(-10.0, -10.0), Point::new(10.0, -10.0)],
         });
         for _ in 0..100 {
             world.substep(0.0, 1e-3, 0, 1.0);
@@ -1205,6 +1665,18 @@ mod tests {
     }
 
     #[test]
+    fn a_square_cut_along_its_diagonal_keeps_each_corner_once() {
+        let normal = scaled(Point::new(1.0, -1.0), 1.0 / 2.0_f64.sqrt());
+        let origin = sub(Point::new(-1.0, -1.0), scaled(normal, 1e-12));
+        let kept = clipped(&square(Point::default(), 1.0), origin, normal);
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        for (index, corner) in kept.iter().enumerate() {
+            let next = kept[(index + 1) % kept.len()];
+            assert!(length(sub(next, *corner)) > 1.0, "{kept:?}");
+        }
+    }
+
+    #[test]
     fn apart_squares_do_not_touch() {
         assert!(
             manifold(
@@ -1213,6 +1685,39 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_walls_of_a_hull_around_a_bending_inside_tile_it_apart_from_the_inside_and_the_mouth() {
+        let hull =
+            [(0.0, -1.0), (10.0, -1.0), (10.0, 10.0), (0.0, 10.0)].map(|(x, y)| Point::new(x, y));
+        for (corners, opening) in [(bottle(), 0), (reversed(bottle()), 6)] {
+            let pieces = walls(&hull, &corners, opening);
+            let holding = |point: Point| {
+                pieces
+                    .iter()
+                    .filter(|piece| inside([piece.as_slice()], point))
+                    .count()
+            };
+            let total: f64 = pieces.iter().map(|piece| area(piece)).sum();
+            assert!((total - 54.0).abs() < 1e-9, "the walls cover {total}");
+            for wall in [
+                Point::new(2.0, 1.0),
+                Point::new(8.0, 1.0),
+                Point::new(0.5, 6.0),
+                Point::new(5.0, 9.5),
+            ] {
+                assert_eq!(holding(wall), 1, "{wall:?} lies in one wall");
+            }
+            for open in [
+                Point::new(5.0, -0.5),
+                Point::new(5.0, 1.5),
+                Point::new(2.0, 4.0),
+                Point::new(5.0, 6.0),
+            ] {
+                assert_eq!(holding(open), 0, "{open:?} lies in a wall");
+            }
+        }
     }
 
     /// Whether each pair of touching points has passed each other along `normal` by `depth`.

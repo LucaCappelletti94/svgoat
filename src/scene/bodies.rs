@@ -8,11 +8,11 @@ use super::{
     Compositor, Frame, InstanceSpec, Mount, Slot, StepSpec, free_pose, thinned, thinned_by,
 };
 use crate::animation::parse_easing;
-use crate::asset::{drawn_shapes, shape_hull, shape_outline, transform_scale};
+use crate::asset::{drawn_shapes, shape_outline, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
-use crate::mechanics::world::{Container, Gust, Placing, World, turned};
+use crate::mechanics::world::{Container, Gust, Placing, World, turned, walls};
 use crate::mechanics::{Bodies, JointState, Mechanics};
 use crate::params::ParamValue;
 use crate::time::Easing;
@@ -98,18 +98,13 @@ fn at_level(start: Point, end: Point, level: f64) -> Point {
     Point::new(start.x + (end.x - start.x) * fraction, level)
 }
 
-/// The part of convex `hull`, in asset units where up runs towards smaller `y`, at or below the
-/// level of `mouth`, with the index of its side along that level through which things enter, or
-/// of its side nearest `mouth` when the hull lies wholly below it, and the ends of the stretch of
-/// that side open between the walls of `outline` either side of `mouth`.
-fn below_mouth(
-    hull: &[Point],
-    outline: &[Point],
-    mouth: Point,
-) -> Option<(Vec<Point>, usize, [Point; 2])> {
+/// The part of `outline`, in asset units where up runs towards smaller `y`, at or below the level
+/// of `mouth`, with the index of its side along that level nearest `mouth` through which things
+/// enter, or of its side nearest `mouth` when the outline lies wholly below it.
+fn below_mouth(outline: &[Point], mouth: Point) -> Option<(Vec<Point>, usize)> {
     let level = mouth.y;
-    let mut corners: Vec<Point> = Vec::with_capacity(hull.len() + 2);
-    let mut opening = None;
+    let mut corners: Vec<Point> = Vec::with_capacity(outline.len() + 2);
+    let mut openings = Vec::new();
     let keep = |corners: &mut Vec<Point>, point: Point| {
         if corners
             .last()
@@ -119,56 +114,40 @@ fn below_mouth(
         }
         corners.len() - 1
     };
-    for (index, &start) in hull.iter().enumerate() {
-        let end = hull[(index + 1) % hull.len()];
+    for (index, &start) in outline.iter().enumerate() {
+        let end = outline[(index + 1) % outline.len()];
         let (start_below, end_below) = (start.y >= level, end.y >= level);
         if start_below {
             keep(&mut corners, start);
         }
         if start_below != end_below {
-            let crossing = at_level(start, end, level);
-            let at = keep(&mut corners, crossing);
+            let at = keep(&mut corners, at_level(start, end, level));
             if start_below {
-                opening = Some(at);
+                openings.push(at);
             }
         }
+    }
+    if corners.len() > 1 && corners[0].distance(corners[corners.len() - 1]) <= 1e-9 {
+        corners.pop();
     }
     if corners.len() < 3 {
         return None;
     }
-    let Some(opening) = opening else {
-        let nearest = (0..corners.len())
-            .min_by(|&first, &second| {
-                let side = |index: usize| {
-                    distance_to(mouth, corners[index], corners[(index + 1) % corners.len()])
-                };
-                side(first).total_cmp(&side(second))
-            })
-            .unwrap_or(0);
-        let whole = [corners[nearest], corners[(nearest + 1) % corners.len()]];
-        return Some((corners, nearest, whole));
+    let count = corners.len();
+    let candidates: Vec<usize> = if openings.is_empty() {
+        (0..count).collect()
+    } else {
+        openings.into_iter().map(|at| at % count).collect()
     };
-    let (start, end) = (corners[opening], corners[(opening + 1) % corners.len()]);
-    let walls: Vec<f64> = outline
-        .iter()
-        .enumerate()
-        .filter_map(|(index, &from)| {
-            let to = outline[(index + 1) % outline.len()];
-            ((from.y >= level) != (to.y >= level)).then(|| at_level(from, to, level).x)
+    let opening = candidates
+        .into_iter()
+        .min_by(|&first, &second| {
+            let side =
+                |index: usize| distance_to(mouth, corners[index], corners[(index + 1) % count]);
+            side(first).total_cmp(&side(second))
         })
-        .collect();
-    let left = walls
-        .iter()
-        .copied()
-        .filter(|wall| *wall <= mouth.x)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let right = walls
-        .iter()
-        .copied()
-        .filter(|wall| *wall >= mouth.x)
-        .fold(f64::INFINITY, f64::min);
-    let span = |wall: f64| Point::new(wall.max(start.x).min(end.x), level);
-    Some((corners, opening, [span(left), span(right)]))
+        .unwrap_or(0);
+    Some((corners, opening))
 }
 
 /// Element id of the path drawing shape `order` of instance `key` as it bends.
@@ -200,6 +179,16 @@ pub(super) fn bend(drawing: &mut Element, bends: &[Bend]) {
         );
         *element = path;
     });
+}
+
+/// Groups that went into a container or out of one at the end of a frame.
+struct Crossing {
+    /// Seconds at the end of that frame.
+    time: f64,
+    /// Where every body was then.
+    placings: Vec<Placing>,
+    /// Each group that crossed, with the container it is in from then on, if any.
+    moved: Vec<(usize, Option<usize>)>,
 }
 
 /// How the model draws one instance.
@@ -657,7 +646,6 @@ impl Compositor<'_> {
                 info.anchors.get("mouth"),
                 Mount::on(info, source, "inside", true),
             ) {
-                let hull = shape_hull(inside, info.view_box);
                 let outline = shape_outline(inside, info.view_box);
                 let body = mount
                     .part
@@ -668,15 +656,28 @@ impl Compositor<'_> {
                     let placed = rig.drawing.apply(point);
                     Point::new(placed.x - drawn.x, placed.y - drawn.y)
                 };
-                if let Some((held, opening, open)) = below_mouth(&hull, &outline, *mouth) {
-                    for body in &mut world.bodies[first..] {
-                        body.hollow = true;
+                if let Some((held, opening)) = below_mouth(&outline, *mouth) {
+                    let corners: Vec<Point> = held.into_iter().map(offset).collect();
+                    for carrier in &mut world.bodies[first..] {
+                        let around: Vec<Point> = corners
+                            .iter()
+                            .map(|corner| {
+                                Point::new(
+                                    corner.x + drawn.x - carrier.drawn.x,
+                                    corner.y + drawn.y - carrier.drawn.y,
+                                )
+                            })
+                            .collect();
+                        carrier.hulls = carrier
+                            .hulls
+                            .iter()
+                            .flat_map(|hull| walls(hull, &around, opening))
+                            .collect();
                     }
                     world.containers.push(Container {
                         body,
-                        corners: held.into_iter().map(offset).collect(),
+                        corners,
                         opening,
-                        mouth: open.map(offset),
                     });
                     containers.push((source, mount));
                 }
@@ -739,8 +740,8 @@ impl Compositor<'_> {
             world.bodies.iter().map(|body| body.placing).collect()
         };
         let mut snapshots: Vec<(f64, Vec<Placing>)> = vec![(0.0, placings(&world))];
-        let mut entries: Vec<(usize, usize, f64, Vec<Placing>)> = Vec::new();
-        let mut entered = BTreeSet::new();
+        let mut crossings: Vec<Crossing> = Vec::new();
+        let mut inside_before: BTreeMap<usize, usize> = BTreeMap::new();
         for frame in 0..frames {
             let time = boundary(frame);
             while let Some(next) = cuts.get(cut).filter(|next| next.time <= time + 1e-9) {
@@ -820,15 +821,30 @@ impl Compositor<'_> {
             }
             let end = boundary(frame + 1);
             world.frame(time, end - time, frame);
-            let arrived: Vec<(usize, usize)> = world
+            let inside_now: BTreeMap<usize, usize> = world
                 .bodies
                 .iter()
                 .filter_map(|body| Some((body.group, body.contained?)))
-                .filter(|(group, _)| entered.insert(*group))
                 .collect();
-            for (group, container) in arrived {
-                entries.push((group, container, end, placings(&world)));
+            let moved: Vec<(usize, Option<usize>)> = inside_before
+                .keys()
+                .filter(|group| !inside_now.contains_key(group))
+                .map(|&group| (group, None))
+                .chain(
+                    inside_now
+                        .iter()
+                        .filter(|(group, container)| inside_before.get(group) != Some(container))
+                        .map(|(&group, &container)| (group, Some(container))),
+                )
+                .collect();
+            if !moved.is_empty() {
+                crossings.push(Crossing {
+                    time: end,
+                    placings: placings(&world),
+                    moved,
+                });
             }
+            inside_before = inside_now;
             if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {
                 snapshots.push((end, placings(&world)));
             }
@@ -883,42 +899,56 @@ impl Compositor<'_> {
                 },
             );
         }
-        for (group, container, time, placings) in entries {
+        let crossed = crossings.iter().flat_map(|crossing| {
+            crossing
+                .moved
+                .iter()
+                .map(|&(group, container)| (group, container, crossing.time, &crossing.placings))
+        });
+        for (group, container, time, placings) in crossed {
             let item = showing[&group];
-            let (owner, mount) = &containers[container];
-            let mount = Mount {
-                parent: *owner,
-                part: mount.part.clone(),
-                anchor: mount.anchor,
-                contained: true,
-            };
             let item_shown = shown[&item].clone();
             let rig = &rigs[&item_shown.rig];
-            let holder_body = world.containers[container].body;
-            let holder = carried(
-                world.bodies[holder_body].drawn,
-                placings[holder_body],
-                rigs[owner].drawing,
-            );
             let root = rig.regions[&item_shown.regions[&None]].bodies[0];
             let body = carried(world.bodies[root].drawn, placings[root], rig.drawing);
-            let inverse = holder.inverse().unwrap_or_default();
+            let holder = container.map(|container| {
+                let (owner, mount) = &containers[container];
+                let holder_body = world.containers[container].body;
+                let mount = Mount {
+                    parent: *owner,
+                    part: mount.part.clone(),
+                    anchor: mount.anchor,
+                    contained: true,
+                };
+                let frame = carried(
+                    world.bodies[holder_body].drawn,
+                    placings[holder_body],
+                    rigs[owner].drawing,
+                );
+                (mount, (*owner, holder_body), frame)
+            });
+            let inverse = holder.as_ref().map_or(Affine::default(), |(_, _, frame)| {
+                frame.inverse().unwrap_or_default()
+            });
             let relative = Frame {
                 affine: inverse.then(&body),
                 ..Frame::SCENE
             };
             let (placement, root_pose) = free_pose(&relative, self.instances[item].asset.info());
+            let anchor = holder
+                .as_ref()
+                .map_or(Point::default(), |(mount, _, _)| mount.anchor);
             let spec = InstanceSpec {
-                at: [
-                    placement.at.x - mount.anchor.x,
-                    placement.at.y - mount.anchor.y,
-                ],
+                at: [placement.at.x - anchor.x, placement.at.y - anchor.y],
                 scale: placement.scale,
                 attach: None,
-                inside: Some(self.instances[*owner].spec.id.clone()),
+                inside: holder
+                    .as_ref()
+                    .map(|(mount, _, _)| self.instances[mount.parent].spec.id.clone()),
                 ..self.instances[item].spec.clone()
             };
-            let copy = self.copy(item, spec, placement, Some(mount), &root_pose, time);
+            let (mount, holder) = holder.map(|(mount, holder, _)| (mount, holder)).unzip();
+            let copy = self.copy(item, spec, placement, mount, &root_pose, time);
             self.swap(item, time, false);
             self.swap(copy, time, true);
             self.copy_attachments(item, copy, &|part| Some(part.map(str::to_owned)), time);
@@ -926,7 +956,7 @@ impl Compositor<'_> {
             shown.insert(
                 copy,
                 Shown {
-                    holder: Some((*owner, holder_body)),
+                    holder,
                     keyed: false,
                     ..item_shown
                 },
@@ -1311,4 +1341,21 @@ fn pose_bodies(world: &mut World, rig: &Rig, bodies: &Bodies) -> Result<(), Mech
         next += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inside_drawn_back_to_its_start_below_the_mouth_holds_no_empty_side() {
+        let open =
+            [(0.0, 10.0), (10.0, 10.0), (10.0, -5.0), (0.0, -5.0)].map(|(x, y)| Point::new(x, y));
+        let mut closed = open.to_vec();
+        closed.push(open[0]);
+        let mouth = Point::new(5.0, 0.0);
+        let expected = below_mouth(&open, mouth).expect("The inside reaches below the mouth.");
+        assert_eq!(expected.0.len(), 4, "{expected:?}");
+        assert_eq!(below_mouth(&closed, mouth), Some(expected));
+    }
 }
