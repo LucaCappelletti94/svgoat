@@ -443,6 +443,7 @@ impl World {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
             self.substep(time + step * f64::from(substep), step, frame, progress);
         }
+        self.leave_containers();
         self.enter_containers(&before);
     }
 
@@ -601,7 +602,13 @@ impl World {
                 continue;
             };
             let sides = container.sides(&self.bodies);
-            for point in body.placed_hulls().into_iter().flatten() {
+            let (mouth, _, inward) = sides[container.opening];
+            for point in body
+                .placed_hulls()
+                .into_iter()
+                .flatten()
+                .filter(|&point| dot(sub(point, mouth), inward) > 0.0)
+            {
                 let deepest = sides
                     .iter()
                     .enumerate()
@@ -695,6 +702,34 @@ impl World {
         let impulse = scaled(direction, size / weight);
         self.bodies[second].kick(second_offset, impulse);
         self.bodies[first].kick(first_offset, scaled(impulse, -1.0));
+    }
+
+    /// Lets each group out of its container once its centres of mass and its outline all lie back
+    /// past the container's opening.
+    fn leave_containers(&mut self) {
+        let openings: Vec<(Point, Point)> = self
+            .containers
+            .iter()
+            .map(|container| {
+                let (start, _, inward) = container.sides(&self.bodies)[container.opening];
+                (start, inward)
+            })
+            .collect();
+        let mut staying = BTreeSet::new();
+        for body in &self.bodies {
+            let Some((start, inward)) = body.contained.map(|container| openings[container]) else {
+                continue;
+            };
+            let within = |point: &Point| dot(sub(*point, start), inward) > 0.0;
+            if within(&body.placing.position) || body.placed_hulls().iter().flatten().any(within) {
+                staying.insert(body.group);
+            }
+        }
+        for body in &mut self.bodies {
+            if !staying.contains(&body.group) {
+                body.contained = None;
+            }
+        }
     }
 
     /// Puts each free group inside a container once its outline passes the container's opening
