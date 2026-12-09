@@ -352,7 +352,11 @@ struct Samples {
 }
 
 /// Checks that `value` passes `valid`, naming it `name` otherwise.
-fn checked(value: f64, name: &'static str, valid: fn(f64) -> bool) -> Result<(), MechanicsError> {
+pub(crate) fn checked(
+    value: f64,
+    name: &'static str,
+    valid: fn(f64) -> bool,
+) -> Result<(), MechanicsError> {
     if value.is_finite() && valid(value) {
         Ok(())
     } else {

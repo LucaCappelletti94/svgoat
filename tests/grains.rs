@@ -374,12 +374,13 @@ fn a_bead_dropped_on_a_heap_rests_on_it_without_crushing_its_grains() {
     let bottom =
         |built: &Built<StandardScene>| built.output.exit_state().instances["bead"].bounds.bottom();
     let heap = exit_heap(&built, "sand");
+    let scale = built.output.exit_state().instances["sand"].bounds.width / 40.0;
+    let thickness = (height(&heap) + 2.0 * RADIUS) * scale;
     let (on_floor, on_heap) = (bottom(&empty), bottom(&built));
     let raised = on_floor - on_heap;
     assert!(
-        raised > 0.5 * height(&heap) && raised < 2.0 * height(&heap),
-        "the bead rests {raised} above the floor on a heap {} high",
-        height(&heap)
+        raised > 0.75 * thickness && raised < thickness + RADIUS * scale,
+        "the bead rests {raised} above the floor on a heap {thickness} thick"
     );
     assert!(nearest(&heap) > 0.95);
 }
@@ -1569,4 +1570,114 @@ fn a_mass_stating_a_fracture_is_refused() {
             "{refused:?}"
         );
     }
+}
+
+#[test]
+fn a_resting_loose_grain_a_slow_container_sweeps_in_stays_where_it_lay() {
+    let pile = InstanceSpec::new("pile", "grain", [200.0, 175.0])
+        .grains(Grains::new(1))
+        .heap(Heap {
+            grains: vec![GrainState {
+                at: [20.0, 20.0],
+                resting: true,
+                ..GrainState::default()
+            }],
+        })
+        .mechanics(Mechanics {
+            gravity: 0.0,
+            ..Mechanics::default()
+        });
+    let built = scene(
+        9.0,
+        vec![beaker(), pile],
+        &[(
+            "tween",
+            &["beaker"],
+            0.5,
+            8.5,
+            Params::new().with("translate", [0.0, -4.0]),
+        )],
+    )
+    .expect("The scene builds.");
+    let at = exit_heap(&built, "pile").grains[0].at;
+    assert!(
+        (at[0] - 20.0).abs() < 2.0 && (at[1] - 20.0).abs() < 2.0,
+        "the grain ends at {at:?}"
+    );
+}
+
+#[test]
+fn two_grains_stated_on_one_place_part() {
+    let twin = GrainState {
+        at: [20.0, 20.0],
+        ..GrainState::default()
+    };
+    let built = scene(
+        2.0,
+        vec![
+            beaker(),
+            sand(2).heap(Heap {
+                grains: vec![twin, twin],
+            }),
+        ],
+        &[],
+    )
+    .expect("The scene builds.");
+    assert!(nearest(&exit_heap(&built, "sand")) > 0.95);
+}
+
+#[test]
+fn a_heap_stating_a_place_or_velocity_that_is_no_number_is_refused() {
+    for (grain, name) in [
+        (
+            GrainState {
+                at: [f64::NAN, 20.0],
+                ..GrainState::default()
+            },
+            "at",
+        ),
+        (
+            GrainState {
+                velocity: [0.0, f64::INFINITY],
+                ..GrainState::default()
+            },
+            "velocity",
+        ),
+    ] {
+        assert_eq!(
+            match failure(
+                vec![sand(1).heap(Heap {
+                    grains: vec![grain]
+                })],
+                &[]
+            ) {
+                BuildError::Mechanics { error, .. } => error,
+                other => panic!("{other:?}"),
+            },
+            MechanicsError::OutOfRange(name)
+        );
+    }
+}
+
+#[test]
+fn grains_packed_around_a_body_in_their_container_stay_in_it() {
+    let built = scene(
+        2.5,
+        vec![
+            beaker(),
+            sand(100),
+            InstanceSpec::new("bead", "bead", [200.0, 250.0]).mechanics(Mechanics {
+                density: 8.0,
+                ..Mechanics::default()
+            }),
+        ],
+        &[("release", &["bead"], 0.0, 0.0, Params::new())],
+    )
+    .expect("The scene builds.");
+    let lowest = exit_heap(&built, "sand")
+        .grains
+        .iter()
+        .map(|grain| grain.at[1])
+        .fold(f64::MIN, f64::max);
+    assert!(lowest < 40.0, "a grain ends at {lowest}, out of the beaker");
 }
