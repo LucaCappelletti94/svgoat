@@ -1647,24 +1647,23 @@ fn stream_id(instance: &str) -> String {
     format!("{instance}--stream-{LIQUID_PART}")
 }
 
-/// A `<path>` through the first of `outlines`, painted as the surface of the liquid of instance
-/// `key` in `drawing` and never stroked.
-fn stream(drawing: &Element, key: &str, outlines: &[Outline]) -> Element {
+/// A `<path>` through the outline `first`, painted as the surface of the liquid of instance `key`
+/// in `drawing` and never stroked.
+fn stream(drawing: &Element, key: &str, first: &Outline) -> Element {
     let mut stream = Element::new("path").with("id", stream_id(key));
-    if let Some(surface) = drawing.find(&surface_id(key)) {
-        for (name, value) in &surface.attrs {
-            if !GEOMETRY.contains(&name.as_str()) {
-                stream.set(name.as_str(), value.as_str());
-            }
+    let surface = drawing
+        .find(&surface_id(key))
+        .expect("a liquid whose stream is drawn has its surface drawn");
+    for (name, value) in &surface.attrs {
+        if !GEOMETRY.contains(&name.as_str()) {
+            stream.set(name.as_str(), value.as_str());
         }
     }
     stream.set("stroke", "none");
-    if let Some(first) = outlines.first() {
-        stream.set(
-            "d",
-            crate::timeline::path_data(&[closed(first)], &first.corners),
-        );
-    }
+    stream.set(
+        "d",
+        crate::timeline::path_data(&[closed(first)], &first.corners),
+    );
     stream
 }
 
@@ -3289,7 +3288,7 @@ impl<'a> Compositor<'a> {
             }
             self.finish_drawing(&mut drawing, &id, &slots)?;
             if let Some(outlines) = flowing {
-                streams.push(stream(&drawing, &id, &outlines));
+                streams.push(stream(&drawing, &id, &outlines[0]));
                 tracks.insert(stream_id(&id), outline_track(outlines));
             }
             divide_strokes(&mut drawing, self.total_scale(index));
@@ -3587,7 +3586,7 @@ impl<'a> Compositor<'a> {
                 .unwrap_or_default();
             shape.set("transform", format!("matrix({back}){own}"));
         }
-        let transform = shape.get("transform").map(str::to_owned);
+        let transform = shape.get("transform").unwrap_or_default().to_owned();
         let mut clip = Element::new("clipPath").with("id", id).child(shape);
         if let Some(corners) = past_mouth(self.instances[container].asset.info()) {
             let mut beyond = Element::new("path").with(
@@ -3600,9 +3599,7 @@ impl<'a> Compositor<'a> {
                     &corners,
                 ),
             );
-            if let Some(transform) = transform {
-                beyond.set("transform", transform);
-            }
+            beyond.set("transform", transform);
             clip = clip.child(beyond);
         }
         Some(clip)
@@ -4857,12 +4854,15 @@ impl<'a> Compositor<'a> {
             .collect();
         for container in modelled {
             let index = container.index;
-            if let Some(modelled) = self.model.liquids.remove(&index) {
-                flowed.insert(
-                    index,
-                    self.poured(container, modelled.sloshing, &modelled.times),
-                );
-            }
+            let modelled = self
+                .model
+                .liquids
+                .remove(&index)
+                .expect("a container is modelled when the model of bodies moves its liquid");
+            flowed.insert(
+                index,
+                self.poured(container, modelled.sloshing, &modelled.times),
+            );
         }
         flowed
     }

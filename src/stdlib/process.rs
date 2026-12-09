@@ -554,19 +554,20 @@ fn key_pour(
         } else {
             let forth = Arc::clone(tipping);
             keyed.extend(about_lip(
-                context,
+                &|fraction| context.at(fraction),
                 (readied, tipped),
                 Arc::new(move |progress| value(forth(progress))),
             ));
             keyed.extend(about_lip(
-                context,
+                &|fraction| context.at(fraction),
                 (back, upright),
                 Arc::new(move |progress| value(turn + (ready - turn) * in_out(progress))),
             ));
         }
-        if let Some(key) = keyed.pop() {
-            keyed.push(key.eased(Easing::Custom(Arc::new(in_out))));
-        }
+        let last = keyed
+            .pop()
+            .map(|key| key.eased(Easing::Custom(Arc::new(in_out))));
+        keyed.extend(last);
         keyed.push(Key::new(context.at(1.0), 0.0));
         context.change(TargetPath::Root(0), property, keyed);
     }
@@ -587,11 +588,11 @@ fn in_out(progress: f64) -> f64 {
     }
 }
 
-/// Keys running a value through `curve` of the progress over the step's fractions `span`, its
-/// last value held to the end of `span`. A stretch whose ends match is split so every key's
-/// easing reaches its next key.
+/// Keys running a value through `curve` of the progress over the step's fractions `span`, `at`
+/// giving the time of each fraction, its last value held to the end of `span`. A stretch whose
+/// ends match is split so every key's easing reaches its next key.
 fn about_lip(
-    context: &AnimationContext<'_>,
+    at: &dyn Fn(f64) -> f64,
     span: (f64, f64),
     curve: Arc<dyn Fn(f64) -> f64 + Send + Sync>,
 ) -> Vec<Key> {
@@ -601,26 +602,23 @@ fn about_lip(
             (curve(progress) - first) / (last - first)
         }));
         return vec![
-            Key::new(context.at(span.0), first).eased(easing),
-            Key::new(context.at(span.1), last),
+            Key::new(at(span.0), first).eased(easing),
+            Key::new(at(span.1), last),
         ];
     }
     let middle = f64::midpoint(span.0, span.1);
     if span.1 - span.0 < 1e-3 {
-        return vec![
-            Key::new(context.at(span.0), first),
-            Key::new(context.at(span.1), last),
-        ];
+        return vec![Key::new(at(span.0), first), Key::new(at(span.1), last)];
     }
     let (early, late) = (Arc::clone(&curve), curve);
     let mut keys = about_lip(
-        context,
+        at,
         (span.0, middle),
         Arc::new(move |progress| early(progress / 2.0)),
     );
     keys.pop();
     keys.extend(about_lip(
-        context,
+        at,
         (middle, span.1),
         Arc::new(move |progress| late(0.5 + progress / 2.0)),
     ));
@@ -649,7 +647,7 @@ fn tool(context: &mut AnimationContext<'_>, draws: bool) -> Result<(), AnimError
     {
         let held = context
             .liquid_before(0, context.start())
-            .unwrap_or_else(|| covered(&vessel, part, &before));
+            .unwrap_or_default();
         let from = covering(&vessel, part, &before, held).clamp(0.0, 1.0);
         let to = shifted(from);
         let moved = covered(
@@ -950,4 +948,40 @@ fn snap(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     );
     window(context, TargetPath::Overlay(thumbnail), 0.5, 1.0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::PI;
+
+    use super::*;
+    use crate::timeline::{Basis, Channel};
+
+    /// The value at each of 41 progresses over `span` of a channel keyed by [`about_lip`] running
+    /// through `curve`, the step lasting ten seconds, with the value `curve` gives there.
+    fn keyed_against(curve: fn(f64) -> f64, span: (f64, f64)) -> Vec<(f64, f64)> {
+        let keys = about_lip(&|fraction| fraction * 10.0, span, Arc::new(curve));
+        let channel = Channel::new(Prop::TranslateX, Basis::Absolute, keys);
+        (0..=40_u32)
+            .map(|step| {
+                let progress = f64::from(step) / 40.0;
+                let time = (span.0 + (span.1 - span.0) * progress) * 10.0;
+                (channel.value_at(time), curve(progress))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_stretch_whose_ends_match_follows_its_curve_between_them() {
+        for (keyed, wanted) in keyed_against(|progress| (progress * PI).sin(), (0.2, 0.8)) {
+            assert!((keyed - wanted).abs() < 1e-9, "{keyed} against {wanted}");
+        }
+    }
+
+    #[test]
+    fn a_stretch_that_never_changes_holds_its_value() {
+        for (keyed, wanted) in keyed_against(|_| 3.0, (0.2, 0.8)) {
+            assert!((keyed - wanted).abs() < 1e-12, "{keyed} against {wanted}");
+        }
+    }
 }

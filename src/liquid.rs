@@ -865,10 +865,12 @@ pub(crate) struct Opening {
 
 impl Opening {
     /// The chord across `vessel` at the height of `mouth`, facing the side of it holding less of
-    /// the inside, absent when that height misses the inside.
+    /// the inside, absent when that height misses the inside or only touches it.
     pub(crate) fn new(vessel: &Vessel, mouth: Point) -> Option<Self> {
         let down = Point::new(0.0, 1.0);
-        let (left, right) = vessel.chord(down, mouth.y)?;
+        let (left, right) = vessel
+            .chord(down, mouth.y)
+            .filter(|(left, right)| (right - left).abs() > 1e-9)?;
         let below = vessel.area_beyond(down, mouth.y);
         Some(Self {
             ends: [Point::new(left, mouth.y), Point::new(right, mouth.y)],
@@ -2064,5 +2066,143 @@ mod tests {
         };
         assert!(bent(0.0) > 0.1, "{}", bent(0.0));
         assert!(bent(WIDTH) < bent(0.0) * 1e-6, "{}", bent(WIDTH));
+    }
+
+    /// A part covering the rectangle from `x` across the tank's full height, scaled down about
+    /// its bottom.
+    fn part_from(x: f64) -> Part {
+        Part {
+            name: LIQUID_PART.to_owned(),
+            bounds: crate::geom::Rect::new(x, 0.0, WIDTH, HEIGHT),
+            pivot: Point::new(x + WIDTH / 2.0, HEIGHT),
+            axis: 0.0,
+            anchors: Vec::new(),
+            within: None,
+            spine: None,
+            frame: Affine::default(),
+        }
+    }
+
+    #[test]
+    fn a_part_beside_its_vessel_keeps_its_scale_whatever_it_is_asked() {
+        let pose = Pose {
+            scale_y: 0.3,
+            ..Pose::default()
+        };
+        for amount in [-10.0, 0.0, 100.0, 1e6] {
+            let scale = asking(&tank(), &part_from(2.0 * WIDTH), &pose, amount);
+            assert!((scale - 0.3).abs() < 1e-12, "{scale} asked {amount}");
+        }
+        let scale = asking(&tank(), &part_from(0.0), &pose, HALF);
+        assert!((scale - 0.5).abs() < 1e-6, "{scale}");
+    }
+
+    /// What the tank half full holds after two seconds upright, open at the height `mouth`.
+    fn opened(mouth: f64) -> f64 {
+        let vessel = tank();
+        let opening =
+            Opening::new(&vessel, Point::new(WIDTH / 2.0, mouth)).expect("The mouth is open.");
+        *alone(&resting(&vessel, Some(&opening)), &instants(2.0))
+            .amounts
+            .last()
+            .expect("The flow lasts some instants.")
+    }
+
+    #[test]
+    fn a_tank_open_near_its_bottom_drains_and_one_open_at_its_top_does_not() {
+        let bottom = opened(HEIGHT - 0.5);
+        assert!(bottom < HALF * 0.1, "{bottom}");
+        let top = opened(0.5);
+        assert!((top - HALF).abs() < 1e-6, "{top}");
+    }
+
+    #[test]
+    fn a_mouth_meeting_the_inside_at_a_point_is_no_opening() {
+        let funnel = Vessel::new(vec![
+            Point::new(0.0, 0.0),
+            Point::new(WIDTH, 0.0),
+            Point::new(WIDTH / 2.0, HEIGHT),
+        ])
+        .expect("The funnel holds an area.");
+        assert_eq!(Opening::new(&funnel, Point::new(WIDTH / 2.0, HEIGHT)), None);
+        assert!(Opening::new(&funnel, Point::new(WIDTH / 2.0, HEIGHT - 1.0)).is_some());
+    }
+
+    /// What the tank half full and a cup inside it drawn in `cup_frame` end holding when a dropper
+    /// 300 over the tank asks for `asked` at every instant from 300 at first.
+    fn dropped_into(cup_frame: &dyn Fn(f64) -> Affine, asked: &dyn Fn(f64) -> f64) -> (f64, f64) {
+        let vessel = tank();
+        let opening =
+            Opening::new(&vessel, Point::new(WIDTH / 2.0, 0.5)).expect("The top is open.");
+        let cup_vessel = Vessel::new(vec![
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(10.0, 30.0),
+            Point::new(0.0, 30.0),
+        ])
+        .expect("The cup holds an area.");
+        let cup_opening =
+            Opening::new(&cup_vessel, Point::new(5.0, 0.5)).expect("The cup is open.");
+        let (tool_vessel, tool) = dropper();
+        let sloshings = flow(
+            &[
+                resting(&vessel, Some(&opening)),
+                Sloshed {
+                    frame: cup_frame,
+                    amount: &|_| 0.0,
+                    pivot: Point::new(5.0, 30.0),
+                    ..resting(&cup_vessel, Some(&cup_opening))
+                },
+                Sloshed {
+                    liquid: &STILL,
+                    vessel: &tool_vessel,
+                    whirled: &|_| Point::default(),
+                    full: tool_vessel.capacity(),
+                    sediment: None,
+                    frame: &|_| Affine::translate(17.0, -380.0),
+                    amount: asked,
+                    pivot: tool.tip,
+                    start: None,
+                    opening: None,
+                    closed: &|_| false,
+                    present: f64::NEG_INFINITY..f64::INFINITY,
+                    succeeds: None,
+                    tool: Some(&tool),
+                },
+            ],
+            &instants(2.0),
+            crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9),
+        );
+        let last = |index: usize| {
+            *sloshings[index]
+                .amounts
+                .last()
+                .expect("The flow lasts some instants.")
+        };
+        (last(0), last(1))
+    }
+
+    #[test]
+    fn liquid_falling_through_two_mouths_at_once_lands_in_the_first() {
+        let emptied = |time: f64| 300.0 * (1.0 - ((time - 0.2) / 0.4).clamp(0.0, 1.0));
+        let (tank, cup) = dropped_into(&|_| Affine::translate(15.0, 0.01), &emptied);
+        assert!((tank - HALF - 300.0).abs() < 1.0, "{tank}");
+        assert!(cup.abs() < 1e-9, "{cup}");
+    }
+
+    #[test]
+    fn liquid_falling_onto_a_cup_flattened_to_a_line_passes_it_by() {
+        let emptied = |time: f64| 300.0 * (1.0 - ((time - 0.2) / 0.4).clamp(0.0, 1.0));
+        let flattened = |_: f64| Affine::translate(15.0, 0.01).then(&Affine::scale(1.0, 0.0));
+        let (tank, cup) = dropped_into(&flattened, &emptied);
+        assert!((tank - HALF - 300.0).abs() < 1.0, "{tank}");
+        assert!(cup.abs() < 1e-9, "{cup}");
+    }
+
+    #[test]
+    fn a_tool_asked_for_more_than_it_holds_lets_out_only_what_it_holds() {
+        let overdrawn = |time: f64| 300.0 - 400.0 * ((time - 0.2) / 0.4).clamp(0.0, 1.0);
+        let (tank, cup) = dropped_into(&|_| Affine::translate(15.0, 40.0), &overdrawn);
+        assert!((tank + cup - HALF - 300.0).abs() < 1.0, "{tank} {cup}");
     }
 }

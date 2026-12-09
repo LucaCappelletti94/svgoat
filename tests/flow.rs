@@ -353,6 +353,59 @@ fn released_over_tub(release: Option<f64>) -> f64 {
     ends(&builder.build().expect("The scene builds."), "tub")
 }
 
+/// How full a tub standing on a holder ends after a flask 0.6 full hanging from another turns by
+/// 120° over it, the tub released from its holder at `release` when given.
+fn released_while_filled(release: Option<f64>) -> f64 {
+    let registry = registry();
+    let theme = theme();
+    let builder = SceneBuilder::new(
+        "fill",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("holder", "holder", [70.0, 60.0]))
+    .instance_spec(
+        InstanceSpec::new("flask", "flask", [0.0, 70.0])
+            .attach("holder", "grip")
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(InstanceSpec::new("stand", "holder", [140.0, 240.0]))
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [0.0, 5.0])
+            .attach("stand", "grip")
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.0)),
+    )
+    .step(
+        "tween",
+        &["flask"],
+        0.2,
+        0.8,
+        Params::new().with("rotate", 120.0),
+    );
+    let builder = match release {
+        Some(at) => builder.step("release", &["tub"], at, at, Params::new()),
+        None => builder,
+    };
+    ends(&builder.build().expect("The scene builds."), "tub")
+}
+
+#[test]
+fn a_tub_released_while_liquid_falls_into_it_catches_all_of_it() {
+    let held = released_while_filled(None);
+    assert!(held > 0.7, "{held}");
+    for release in [0.5, 0.75, 0.85, 1.1] {
+        let now = released_while_filled(Some(release));
+        assert!(
+            (now - held).abs() * 2280.0 < 0.1,
+            "{now} against {held} released at {release}"
+        );
+    }
+}
+
 #[test]
 fn a_flask_released_while_it_pours_lets_its_liquid_out_once() {
     let held = released_over_tub(None);
@@ -510,6 +563,39 @@ fn a_dropper_carries_liquid_from_one_tub_into_another() {
             "{now} at {time} against {held}"
         );
     }
+}
+
+#[test]
+fn a_tool_whose_liquid_no_clip_confines_fills_by_the_amount_asked() {
+    let mut registry = registry();
+    registry.register_asset(
+        "dropper",
+        SvgAsset::parse(&DROPPER.replace(r#" clip-path="url(#inner)""#, ""))
+            .expect("The dropper parses."),
+    );
+    let theme = theme();
+    let built = SceneBuilder::new(
+        "unclipped",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("dropper", "dropper", [120.0, 200.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.2)),
+    )
+    .step(
+        "draw",
+        &["dropper"],
+        0.3,
+        0.9,
+        Params::new().with("amount", 0.5),
+    )
+    .build()
+    .expect("The scene builds.");
+    assert!((ends(&built, "dropper") - 0.7).abs() < 1e-9);
 }
 
 #[test]

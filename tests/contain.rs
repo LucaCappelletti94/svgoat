@@ -276,6 +276,25 @@ fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
 }
 
 #[test]
+fn contents_of_a_container_whose_mouth_sits_on_its_inside_anchor_are_clipped_to_the_inside() {
+    let (mut registry, theme) = (registry(), theme());
+    let jar = JAR.replace(
+        r#"<circle id="anchor-mouth" cx="20" cy="10" r="1"/>"#,
+        r#"<circle id="anchor-mouth" cx="20" cy="56" r="1"/>"#,
+    );
+    registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
+    let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance("jar", "jar", [200.0, 200.0])
+        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).inside("jar"))
+        .build()
+        .unwrap()
+        .output;
+    let clip = scene.timeline().root.find("pebble--clip").unwrap();
+    let shapes: Vec<_> = clip.elements().map(|shape| shape.get("d")).collect();
+    assert_eq!(shapes, [Some("M4 -40H36V56H4Z")]);
+}
+
+#[test]
 fn nested_front_keeps_contents_and_clips_outside_its_transform() {
     let (mut registry, theme) = (registry(), theme());
     let jar = JAR

@@ -232,13 +232,18 @@ impl Held {
     }
 
     /// Takes up `packing` of the solid `carried` describes, every instant stored before it lying
-    /// over the bed of a liquid that carries nothing.
-    fn take_up(&mut self, vessel: &Vessel, packing: Packing, carried: Option<Carried>) {
-        self.packing = Some(packing);
+    /// over the bed of a liquid that carries nothing, giving the packing taken up.
+    fn take_up(
+        &mut self,
+        vessel: &Vessel,
+        packing: Packing,
+        carried: Option<Carried>,
+    ) -> &mut Packing {
         self.carried = carried;
         for (surface, bed) in self.instants.iter_mut().flatten() {
             bed.get_or_insert_with(|| Bed::clear(vessel, surface));
         }
+        self.packing.insert(packing)
     }
 
     /// Adds `turbid` of turbid liquid carrying `carried` that came into the liquid of `sloshed`,
@@ -254,7 +259,9 @@ impl Held {
         let Some(carried) = carried.filter(|_| turbid > 0.0) else {
             return;
         };
-        if self.packing.is_none() {
+        let packing = if let Some(packing) = &mut self.packing {
+            packing
+        } else {
             let packing = Packing::new(
                 carried,
                 sloshed.vessel,
@@ -263,11 +270,9 @@ impl Held {
                 0.0,
                 (&(sloshed.frame)(time), &sloshed.pull(time)),
             );
-            self.take_up(sloshed.vessel, packing, Some(carried.clone()));
-        }
-        if let Some(packing) = self.packing.as_mut() {
-            packing.join(turbid, amount);
-        }
+            self.take_up(sloshed.vessel, packing, Some(carried.clone()))
+        };
+        packing.join(turbid, amount);
     }
 }
 
@@ -490,11 +495,7 @@ impl Sloshed<'_> {
         let widest = mouth.across.x.hypot(mouth.across.y);
         let capacity = self.vessel.capacity();
         let excess = (amount - capacity).max(0.0);
-        let head = if widest > 1e-9 {
-            excess * mouth.determinant / widest
-        } else {
-            0.0
-        };
+        let head = excess * mouth.determinant / widest;
         let [near, far] =
             [first, last].map(|end| shape.across * (dot(end, shape.normal) - shape.level) + head);
         let (wet_from, wet_to) = if near > 0.0 && far > 0.0 {
@@ -540,11 +541,7 @@ impl Sloshed<'_> {
                 (shape.normal, shape.level.max(dot(deepest, shape.normal))),
                 (opening.outward, dot(first, opening.outward)),
             );
-            let speed = if widest > 1e-9 {
-                (2.0 * pull.strength * trapped * mouth.determinant / widest).sqrt()
-            } else {
-                0.0
-            };
+            let speed = (2.0 * pull.strength * trapped * mouth.determinant / widest).sqrt();
             (DISCHARGE * speed * widest, deepest, speed, trapped)
         };
         let taken = (rate * step / mouth.determinant).min(available);
@@ -1082,11 +1079,7 @@ fn spine<'p>(chain: impl Iterator<Item = &'p Parcel>) -> Option<Vec<(Point, f64)
                 segment += 1;
             }
             let span = lengths[segment + 1] - lengths[segment];
-            let fraction = if span > 0.0 {
-                ((at - lengths[segment]) / span).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let fraction = ((at - lengths[segment]) / span.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
             (
                 between(
                     chain[segment].position,
