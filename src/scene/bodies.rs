@@ -170,6 +170,16 @@ pub(super) fn bend(drawing: &mut Element, bends: &[Bend]) {
     });
 }
 
+/// Groups that went into a container or out of one at the end of a frame.
+struct Crossing {
+    /// Seconds at the end of that frame.
+    time: f64,
+    /// Where every body was then.
+    placings: Vec<Placing>,
+    /// Each group that crossed, with the container it is in from then on, if any.
+    moved: Vec<(usize, Option<usize>)>,
+}
+
 /// How the model draws one instance.
 #[derive(Debug, Clone)]
 struct Shown {
@@ -570,8 +580,8 @@ impl Compositor<'_> {
             world.bodies.iter().map(|body| body.placing).collect()
         };
         let mut snapshots: Vec<(f64, Vec<Placing>)> = vec![(0.0, placings(&world))];
-        let mut entries: Vec<(usize, usize, f64, Vec<Placing>)> = Vec::new();
-        let mut entered = BTreeSet::new();
+        let mut crossings: Vec<Crossing> = Vec::new();
+        let mut inside_before: BTreeMap<usize, usize> = BTreeMap::new();
         for frame in 0..frames {
             let time = boundary(frame);
             while let Some(next) = cuts.get(cut).filter(|next| next.time <= time + 1e-9) {
@@ -609,15 +619,30 @@ impl Compositor<'_> {
             }
             let end = boundary(frame + 1);
             world.frame(time, end - time, frame);
-            let arrived: Vec<(usize, usize)> = world
+            let inside_now: BTreeMap<usize, usize> = world
                 .bodies
                 .iter()
                 .filter_map(|body| Some((body.group, body.contained?)))
-                .filter(|(group, _)| entered.insert(*group))
                 .collect();
-            for (group, container) in arrived {
-                entries.push((group, container, end, placings(&world)));
+            let moved: Vec<(usize, Option<usize>)> = inside_before
+                .keys()
+                .filter(|group| !inside_now.contains_key(group))
+                .map(|&group| (group, None))
+                .chain(
+                    inside_now
+                        .iter()
+                        .filter(|(group, container)| inside_before.get(group) != Some(container))
+                        .map(|(&group, &container)| (group, Some(container))),
+                )
+                .collect();
+            if !moved.is_empty() {
+                crossings.push(Crossing {
+                    time: end,
+                    placings: placings(&world),
+                    moved,
+                });
             }
+            inside_before = inside_now;
             if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {
                 snapshots.push((end, placings(&world)));
             }
@@ -672,42 +697,56 @@ impl Compositor<'_> {
                 },
             );
         }
-        for (group, container, time, placings) in entries {
+        let crossed = crossings.iter().flat_map(|crossing| {
+            crossing
+                .moved
+                .iter()
+                .map(|&(group, container)| (group, container, crossing.time, &crossing.placings))
+        });
+        for (group, container, time, placings) in crossed {
             let item = showing[&group];
-            let (owner, mount) = &containers[container];
-            let mount = Mount {
-                parent: *owner,
-                part: mount.part.clone(),
-                anchor: mount.anchor,
-                contained: true,
-            };
             let item_shown = shown[&item].clone();
             let rig = &rigs[&item_shown.rig];
-            let holder_body = world.containers[container].body;
-            let holder = carried(
-                world.bodies[holder_body].drawn,
-                placings[holder_body],
-                rigs[owner].drawing,
-            );
             let root = rig.regions[&item_shown.regions[&None]].bodies[0];
             let body = carried(world.bodies[root].drawn, placings[root], rig.drawing);
-            let inverse = holder.inverse().unwrap_or_default();
+            let holder = container.map(|container| {
+                let (owner, mount) = &containers[container];
+                let holder_body = world.containers[container].body;
+                let mount = Mount {
+                    parent: *owner,
+                    part: mount.part.clone(),
+                    anchor: mount.anchor,
+                    contained: true,
+                };
+                let frame = carried(
+                    world.bodies[holder_body].drawn,
+                    placings[holder_body],
+                    rigs[owner].drawing,
+                );
+                (mount, (*owner, holder_body), frame)
+            });
+            let inverse = holder.as_ref().map_or(Affine::default(), |(_, _, frame)| {
+                frame.inverse().unwrap_or_default()
+            });
             let relative = Frame {
                 affine: inverse.then(&body),
                 ..Frame::SCENE
             };
             let (placement, root_pose) = free_pose(&relative, self.instances[item].asset.info());
+            let anchor = holder
+                .as_ref()
+                .map_or(Point::default(), |(mount, _, _)| mount.anchor);
             let spec = InstanceSpec {
-                at: [
-                    placement.at.x - mount.anchor.x,
-                    placement.at.y - mount.anchor.y,
-                ],
+                at: [placement.at.x - anchor.x, placement.at.y - anchor.y],
                 scale: placement.scale,
                 attach: None,
-                inside: Some(self.instances[*owner].spec.id.clone()),
+                inside: holder
+                    .as_ref()
+                    .map(|(mount, _, _)| self.instances[mount.parent].spec.id.clone()),
                 ..self.instances[item].spec.clone()
             };
-            let copy = self.copy(item, spec, placement, Some(mount), &root_pose, time);
+            let (mount, holder) = holder.map(|(mount, holder, _)| (mount, holder)).unzip();
+            let copy = self.copy(item, spec, placement, mount, &root_pose, time);
             self.swap(item, time, false);
             self.swap(copy, time, true);
             self.copy_attachments(item, copy, &|part| Some(part.map(str::to_owned)), time);
@@ -715,7 +754,7 @@ impl Compositor<'_> {
             shown.insert(
                 copy,
                 Shown {
-                    holder: Some((*owner, holder_body)),
+                    holder,
                     keyed: false,
                     ..item_shown
                 },

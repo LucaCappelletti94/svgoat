@@ -353,8 +353,16 @@ fn cup(inside: &str, mouth: f64) -> SvgAsset {
 }
 
 /// A scene of `seconds` in which `load` is released at `x` above `cup`, its mouth at 176 and its
-/// inner walls at 156 and 244, the cup hanging on a soft hold when `held`.
-fn dropped(cup: SvgAsset, load: SvgAsset, x: f64, held: bool, seconds: f64) -> StandardScene {
+/// inner walls at 156 and 244, the cup hanging on a soft hold when `held` and turned by `turn`
+/// degrees about its middle from 1.5 s to 2.5 s.
+fn dropped(
+    cup: SvgAsset,
+    load: SvgAsset,
+    x: f64,
+    held: bool,
+    turn: Option<f64>,
+    seconds: f64,
+) -> StandardScene {
     let theme = theme();
     let mut registry = Registry::standard();
     registry.register_asset("load".to_owned(), load);
@@ -364,7 +372,7 @@ fn dropped(cup: SvgAsset, load: SvgAsset, x: f64, held: bool, seconds: f64) -> S
     } else {
         Mechanics::default()
     };
-    SceneBuilder::new(
+    let mut builder = SceneBuilder::new(
         "cup",
         Rect::new(0.0, 0.0, 400.0, 300.0),
         Duration::from_secs_f64(seconds),
@@ -377,10 +385,17 @@ fn dropped(cup: SvgAsset, load: SvgAsset, x: f64, held: bool, seconds: f64) -> S
             .mechanics(mechanics),
     )
     .instance_spec(InstanceSpec::new("load", "load", [x, 60.0]).mechanics(Mechanics::default()))
-    .step("release", &["load"], 0.0, 0.0, Params::new())
-    .build()
-    .expect("The scene builds.")
-    .output
+    .step("release", &["load"], 0.0, 0.0, Params::new());
+    if let Some(turn) = turn {
+        builder = builder.step(
+            "tween",
+            &["cup"],
+            1.5,
+            2.5,
+            Params::new().with("rotate", turn),
+        );
+    }
+    builder.build().expect("The scene builds.").output
 }
 
 /// A cup whose inside reaches from above its mouth at 6 down to its floor at `floor`, which lies
@@ -401,7 +416,7 @@ fn bar() -> SvgAsset {
 /// Container the disc released above a cup ends in, `inside` marking where the cup holds things
 /// and its mouth at `mouth`.
 fn cupped(inside: &str, mouth: f64) -> Option<String> {
-    dropped(cup(inside, mouth), disc(), 200.0, false, 2.0)
+    dropped(cup(inside, mouth), disc(), 200.0, false, None, 2.0)
         .exit_state()
         .instances["load"]
         .inside
@@ -417,6 +432,7 @@ fn a_disc_is_inside_a_cup_from_when_its_outline_passes_the_mouth() {
             disc(),
             200.0,
             false,
+            None,
             0.2 + 0.01 * f64::from(step),
         );
         let load = &scene.exit_state().instances["load"];
@@ -436,7 +452,7 @@ fn a_disc_is_inside_a_cup_from_when_its_outline_passes_the_mouth() {
 
 #[test]
 fn a_disc_rests_on_the_floor_of_a_cup_shallower_than_it_is_high() {
-    let scene = dropped(pocket(10.0), disc(), 200.0, false, 2.0);
+    let scene = dropped(pocket(10.0), disc(), 200.0, false, None, 2.0);
     let load = &scene.exit_state().instances["load"];
     assert_eq!(load.inside.as_deref(), Some("cup"));
     let (bottom, middle) = (load.bounds.bottom() - 8.0, load.bounds.x + 20.0);
@@ -449,7 +465,7 @@ fn a_disc_rests_on_the_floor_of_a_cup_shallower_than_it_is_high() {
 #[test]
 fn a_bar_longer_than_its_cup_is_deep_stands_on_the_floor_out_of_the_mouth() {
     for held in [false, true] {
-        let scene = dropped(pocket(14.0), bar(), 200.0, held, 2.0);
+        let scene = dropped(pocket(14.0), bar(), 200.0, held, None, 2.0);
         let load = &scene.exit_state().instances["load"];
         assert_eq!(load.inside.as_deref(), Some("cup"));
         let bottom = load.bounds.bottom() - 10.0;
@@ -468,7 +484,7 @@ fn a_bar_longer_than_its_cup_is_deep_stands_on_the_floor_out_of_the_mouth() {
 
 #[test]
 fn a_disc_straddling_the_rim_is_pushed_in_and_rests_against_the_wall() {
-    let scene = dropped(pocket(52.0), disc(), 236.0, false, 2.0);
+    let scene = dropped(pocket(52.0), disc(), 236.0, false, None, 2.0);
     let load = &scene.exit_state().instances["load"];
     assert_eq!(load.inside.as_deref(), Some("cup"));
     let (bottom, right) = (load.bounds.bottom() - 8.0, load.bounds.right() - 8.0);
@@ -476,6 +492,27 @@ fn a_disc_straddling_the_rim_is_pushed_in_and_rests_against_the_wall() {
         (bottom - 268.0).abs() < 1.5 && (right - 244.0).abs() < 1.5,
         "the disc rests with its bottom at {bottom} and its right at {right}"
     );
+}
+
+#[test]
+fn a_disc_tipped_out_of_a_cup_falls_free_of_it() {
+    for turn in [120.0, 180.0] {
+        let [early, late] = [3.5, 4.0].map(|seconds| {
+            let scene = dropped(pocket(52.0), disc(), 200.0, false, Some(turn), seconds);
+            let load = scene.exit_state().instances["load"].clone();
+            let middle = (
+                load.bounds.x + load.bounds.width / 2.0,
+                load.bounds.y + load.bounds.height / 2.0,
+            );
+            (load.inside, middle)
+        });
+        assert_eq!(late.0, None, "turned by {turn}: the disc stays in the cup");
+        let (across, down) = (late.1.0 - early.1.0, late.1.1 - early.1.1);
+        assert!(
+            down > 2.0 * across.abs(),
+            "turned by {turn}: the disc moves by {across} across and {down} down in its last half second"
+        );
+    }
 }
 
 #[test]
