@@ -35,7 +35,7 @@ use crate::xml::{Element, Node, Svg};
 
 mod bodies;
 
-use bodies::{Model, PULL, WIND, bend};
+use bodies::{FRAGMENT, Model, PULL, WIND, bend};
 
 /// A playable, chainable unit.
 pub trait Scene: Send + Sync {
@@ -233,6 +233,10 @@ pub struct InstanceSpec {
     /// drawing when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Bodies>,
+    /// Convex outline in asset units of the piece of its drawing it shows, as a broken body left
+    /// it, the whole drawing when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<Vec<[f64; 2]>>,
 }
 
 /// Where an instance is attached.
@@ -276,6 +280,7 @@ impl InstanceSpec {
             swing: None,
             mechanics: None,
             bodies: None,
+            piece: None,
         }
     }
 
@@ -1198,9 +1203,44 @@ fn place_params(params: &Params) -> Result<(f64, Point), PlaceError> {
     Ok((clearance, at))
 }
 
+/// Bounds in asset units of what `instance` shows of a drawing described by `info`.
+fn shown_bounds(instance: &InstanceSpec, info: &AssetInfo) -> Rect {
+    instance
+        .piece
+        .as_ref()
+        .and_then(|piece| Rect::from_points(piece.iter().map(|&[x, y]| Point::new(x, y))))
+        .unwrap_or(info.view_box)
+}
+
 /// Opacity switching from 1 to 0 at `time`, or from 0 to 1 when `appears`.
 fn swap_channel(time: f64, appears: bool) -> Channel {
     toggle_channel(!appears, &[time])
+}
+
+/// Whether `piece` is a convex outline of at least three finite corners enclosing an area.
+fn valid_piece(piece: &[[f64; 2]]) -> bool {
+    let count = piece.len();
+    if count < 3 || piece.iter().flatten().any(|value| !value.is_finite()) {
+        return false;
+    }
+    let turn = |index: usize| {
+        let [ax, ay] = piece[index];
+        let [bx, by] = piece[(index + 1) % count];
+        let [cx, cy] = piece[(index + 2) % count];
+        (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+    };
+    let turns: Vec<f64> = (0..count).map(turn).collect();
+    let doubled: f64 = (0..count)
+        .map(|index| {
+            let [ax, ay] = piece[index];
+            let [bx, by] = piece[(index + 1) % count];
+            ax * by - bx * ay
+        })
+        .sum();
+    let tolerance = 1e-9 * doubled.abs().max(1e-300);
+    doubled.abs() > 1e-12
+        && (turns.iter().all(|turn| *turn >= -tolerance)
+            || turns.iter().all(|turn| *turn <= tolerance))
 }
 
 /// Divides every `stroke-width` of `drawing` by `scale`, giving the root the divided default, so
@@ -1721,6 +1761,14 @@ impl<'a> Compositor<'a> {
                     scene,
                     instance: instance.id.clone(),
                     state: state.clone(),
+                });
+            }
+            if let Some(piece) = &instance.piece
+                && !valid_piece(piece)
+            {
+                return Err(BuildError::InvalidPiece {
+                    scene,
+                    instance: instance.id.clone(),
                 });
             }
             assets_used.insert(instance.asset.clone());
@@ -2256,6 +2304,9 @@ impl<'a> Compositor<'a> {
         }
         if step.animation == PULL {
             return self.pull(index, step);
+        }
+        if step.animation == FRAGMENT {
+            return self.fragment(index, step);
         }
         if step.animation == RELEASE {
             return self.release(index, step);
@@ -3001,6 +3052,18 @@ impl<'a> Compositor<'a> {
         reveal_stumps(&mut raw, &|name| {
             timed.contains(name) || placed.spec.released.contains(name)
         });
+        if let Some(piece) = &placed.spec.piece {
+            let points: Vec<String> = piece
+                .iter()
+                .map(|[x, y]| format!("{},{}", fmt_num(*x), fmt_num(*y)))
+                .collect();
+            let clip = Element::new("clipPath")
+                .with("id", "-piece")
+                .child(Element::new("polygon").with("points", points.join(" ")));
+            let mut shown = Element::new("g").with("clip-path", "url(#-piece)");
+            shown.children = std::mem::take(&mut raw.children);
+            raw.children = vec![Node::Element(clip), Node::Element(shown)];
+        }
         Self::import(
             raw,
             &format!("{}-", placed.key),
@@ -4548,12 +4611,13 @@ impl<'a> Compositor<'a> {
                     skew_x: own.skew_x,
                     opacity: frame.opacity,
                     layer: self.layers.get(index).copied().unwrap_or(index),
-                    bounds: frame.affine.apply_rect(&info.view_box),
+                    bounds: frame.affine.apply_rect(&shown_bounds(instance, info)),
                     state,
                     slots: instance.slots.clone(),
                     role: self.bound_role(index).map(str::to_owned),
                     part_roles: instance.part_roles.clone(),
                     parts,
+                    piece: instance.piece.clone(),
                     swing: end_state(self.swings.get(&index), time < self.duration),
                     bodies: end_state(self.model.states.get(&index), time < self.duration),
                 },

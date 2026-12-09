@@ -22,7 +22,6 @@ pub fn register(registry: &mut Registry) {
         ("dispense", Motion::Dispense),
         ("fill", Motion::Fill),
         ("drain", Motion::Drain),
-        ("fragment", Motion::Fragment),
         ("wither", Motion::Wither),
         ("pulse", Motion::Pulse),
         ("scan", Motion::Scan),
@@ -42,7 +41,6 @@ enum Motion {
     Dispense,
     Fill,
     Drain,
-    Fragment,
     Wither,
     Pulse,
     Scan,
@@ -73,7 +71,7 @@ impl Animation for Motion {
                 TargetReq::new("container").part(selected_part(params, "liquid"))
             }
             Self::Separate => TargetReq::new("container").part("liquid"),
-            Self::Fragment | Self::Wither => TargetReq::new("subject").part("solid"),
+            Self::Wither => TargetReq::new("subject").part("solid"),
             Self::Scan => {
                 return Requirements::exactly(vec![
                     TargetReq::new("subject"),
@@ -141,7 +139,7 @@ impl Animation for Motion {
                 "bottom-right",
                 "Thumbnail destination corner.",
             )],
-            Self::Fragment | Self::Wither | Self::Pulse | Self::Scan => Vec::new(),
+            Self::Wither | Self::Pulse | Self::Scan => Vec::new(),
         }
     }
 
@@ -185,7 +183,6 @@ impl Animation for Motion {
                 );
                 Ok(())
             }
-            Self::Fragment => fragment(context),
             Self::Wither => wither(context),
             Self::Pulse => pulse(context),
             Self::Scan => scan(context),
@@ -439,80 +436,6 @@ fn transfer(context: &mut AnimationContext<'_>, drops: bool) -> Result<(), AnimE
         );
         let path = context.overlay(Overlay::drawing(drawing));
         window(context, path, 0.2, 0.8);
-    }
-    Ok(())
-}
-
-fn fragment(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-    let bounds = part_bounds(context, "solid")?;
-    context.set(
-        TargetPath::Part(0, "solid".into()),
-        Prop::Opacity,
-        keys(context, &[(0.0, 1.0), (0.25, 0.0), (1.0, 0.0)]),
-    );
-    let powder = context.target(0)?.asset.info().part("powder");
-    if powder.is_some() {
-        context.set(
-            TargetPath::Part(0, "powder".into()),
-            Prop::Opacity,
-            keys(context, &[(0.0, 0.0), (0.4, 0.0), (1.0, 1.0)]),
-        );
-    }
-    for index in 0..12 {
-        let horizontal = bounds.x + bounds.width * (f64::from(index % 4) + 0.5) / 4.0;
-        let vertical = bounds.y + bounds.height * (f64::from(index / 4) + 0.5) / 3.0;
-        let radius = bounds.width.min(bounds.height) / 8.0;
-        let drawing = Element::new("polygon")
-            .with(
-                "points",
-                format!(
-                    "{},{} {},{} {},{}",
-                    horizontal - radius,
-                    vertical + radius,
-                    horizontal,
-                    vertical - radius,
-                    horizontal + radius,
-                    vertical + radius
-                ),
-            )
-            .with("fill", "role:ink/60");
-        let path = context.overlay(
-            Overlay::drawing(drawing)
-                .on(0)
-                .pivot(Point::new(horizontal, vertical)),
-        );
-        let TargetPath::Overlay(overlay) = path else {
-            unreachable!()
-        };
-        for property in [Prop::ScaleX, Prop::ScaleY] {
-            context.change(
-                TargetPath::Overlay(overlay),
-                property,
-                keys(context, &[(0.0, 1.0), (0.2, 1.0), (1.0, 0.15)]),
-            );
-        }
-        context.change(
-            TargetPath::Overlay(overlay),
-            Prop::TranslateY,
-            keys(context, &[(0.0, 0.0), (1.0, bounds.bottom() - vertical)]),
-        );
-        context.change(
-            TargetPath::Overlay(overlay),
-            Prop::TranslateX,
-            keys(
-                context,
-                &[(0.0, 0.0), (1.0, (horizontal - bounds.center().x) * 0.25)],
-            ),
-        );
-        if powder.is_some() {
-            window(context, TargetPath::Overlay(overlay), 0.1, 1.0);
-        } else {
-            context.set(
-                TargetPath::Overlay(overlay),
-                Prop::Opacity,
-                keys(context, &[(0.0, 0.0), (0.2, 1.0), (1.0, 1.0)]),
-            );
-        }
     }
     Ok(())
 }

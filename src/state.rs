@@ -123,6 +123,10 @@ pub struct InstanceState {
     /// How its bodies move, absent when it states no mechanics or rests in its drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Bodies>,
+    /// Convex outline in asset units of the piece of its drawing it shows, absent when it shows
+    /// the whole drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<Vec<[f64; 2]>>,
 }
 
 /// An indicator, placeholder display or other overlay on screen.
@@ -420,12 +424,13 @@ impl SceneState {
                 );
                 continue;
             };
-            if before.asset != after.asset {
-                push(
-                    id,
-                    DifferenceKind::Asset,
-                    format!("{} → {}", before.asset, after.asset),
-                );
+            if before.asset != after.asset || before.piece != after.piece {
+                let change = if before.asset == after.asset {
+                    format!("another piece of {}", before.asset)
+                } else {
+                    format!("{} → {}", before.asset, after.asset)
+                };
+                push(id, DifferenceKind::Asset, change);
                 continue;
             }
             if !close(before.x, after.x, tolerance) || !close(before.y, after.y, tolerance) {
@@ -624,6 +629,7 @@ mod tests {
             parts: BTreeMap::new(),
             swing: None,
             bodies: None,
+            piece: None,
         }
     }
 

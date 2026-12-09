@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 use super::Mechanics;
-use super::world::{Body, Joint, Placing, World};
-use crate::asset::{AssetInfo, DrawnShape, transform_scale};
+use super::world::{Body, Joint, Placing, World, intersection};
+use crate::asset::{AssetInfo, DrawnShape, shape_outline, transform_scale};
 use crate::diagnostic::MechanicsError;
 use crate::geom::{Affine, Point, convex_hull};
 
@@ -334,6 +334,9 @@ pub(crate) struct Drawing<'a> {
     pub(crate) absent: &'a BTreeSet<String>,
     /// Instance the drawing is of, for wind and contacts.
     pub(crate) instance: usize,
+    /// Convex outline in asset units of the piece of the drawing a broken body left, the whole
+    /// drawing when absent.
+    pub(crate) piece: Option<&'a [Point]>,
 }
 
 /// Sums over the painted samples of one body.
@@ -375,6 +378,13 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
         checked(hold.ring, "hold.ring", positive)?;
         checked(hold.damping, "hold.damping", unsigned)?;
     }
+    let fracture = |fracture: Option<super::Fracture>| {
+        fracture.map_or(Ok(()), |fracture| {
+            checked(fracture.toughness, "fracture.toughness", positive)?;
+            checked(fracture.smallest, "fracture.smallest", positive)
+        })
+    };
+    fracture(mechanics.fracture)?;
     for (name, part) in &mechanics.parts {
         if info.part(name).is_none() {
             return Err(MechanicsError::UnknownPart(name.clone()));
@@ -396,6 +406,57 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
             if let Some(angle) = hinge.yield_angle {
                 checked(angle, "hinge.yield_angle", positive)?;
             }
+        }
+        fracture(part.fracture)?;
+    }
+    Ok(())
+}
+
+/// Fails on a fracture of `drawing` whose body no crack can cut alone: the drawing outside parts
+/// breaking while it moves as more than one body or holds an inside, or a part breaking while it
+/// bends, swings on a hinge, holds a part moving on its own, or lies within the drawing's inside.
+fn check_fractures(
+    drawing: &Drawing<'_>,
+    regions: &BTreeMap<Option<String>, Region>,
+) -> Result<(), MechanicsError> {
+    let (info, mechanics) = (drawing.info, drawing.mechanics);
+    if mechanics.fracture.is_some() {
+        if regions.len() > 1 || regions[&None].bodies.len() > 1 {
+            return Err(MechanicsError::FractureJointed);
+        }
+        if info.inside.is_some() {
+            return Err(MechanicsError::FractureContainer);
+        }
+    }
+    let outline = info
+        .inside
+        .as_ref()
+        .map(|inside| shape_outline(inside, info.view_box));
+    for part in &info.parts {
+        if mechanics.fracture_of(Some(&part.name)).is_none()
+            || drawing
+                .absent
+                .iter()
+                .any(|gone| nested(info, &part.name, gone))
+        {
+            continue;
+        }
+        let moving = regions
+            .keys()
+            .flatten()
+            .any(|other| *other != part.name && nested(info, other, &part.name));
+        if part.spine.is_some() || mechanics.hinge_of(&part.name).is_some() || moving {
+            return Err(MechanicsError::PartFractureJointed(part.name.clone()));
+        }
+        if let Some(outline) = &outline
+            && part
+                .bounds
+                .corners()
+                .into_iter()
+                .chain([part.bounds.center()])
+                .any(|corner| inside([outline.as_slice()], corner))
+        {
+            return Err(MechanicsError::PartFractureInside(part.name.clone()));
         }
     }
     Ok(())
@@ -495,6 +556,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         separate,
         absent,
         instance,
+        piece,
     } = *drawing;
     validate(mechanics, info)?;
     let scale = transform_scale(placement);
@@ -516,12 +578,14 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
     for part in &info.parts {
         if (part.spine.is_some()
             || mechanics.hinge_of(&part.name).is_some()
-            || separate.contains(&part.name))
+            || separate.contains(&part.name)
+            || mechanics.fracture_of(Some(&part.name)).is_some())
             && !absent.iter().any(|gone| nested(info, &part.name, gone))
         {
             regions.insert(Some(part.name.clone()), region(part.spine.clone()));
         }
     }
+    check_fractures(drawing, &regions)?;
     let count = next - base;
     let mut rig = Rig {
         drawing: placement,
@@ -555,6 +619,10 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
     let mut masses = vec![Samples::default(); count];
     let mut widths: BTreeMap<Option<String>, Vec<(f64, f64)>> = BTreeMap::new();
     let mut hulls: Vec<Vec<Vec<Point>>> = vec![Vec::new(); count];
+    let placed_piece: Option<Vec<Point>> =
+        piece.map(|piece| piece.iter().map(|point| placement.apply(*point)).collect());
+    let piece_bounds =
+        piece.and_then(|piece| crate::geom::Rect::from_points(piece.iter().copied()));
     for shape in shapes {
         let runs: Vec<(Vec<Point>, bool)> = shape
             .runs
@@ -573,7 +641,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let Some(bounds) = crate::geom::Rect::from_points(corners.iter().flatten().copied()) else {
             continue;
         };
-        let (width, height) = (bounds.width + 2.0 * half, bounds.height + 2.0 * half);
+        let (mut left, mut top) = (bounds.x - half, bounds.y - half);
+        let (mut right, mut bottom) = (bounds.right() + half, bounds.bottom() + half);
+        if let Some(within) = piece_bounds {
+            (left, top) = (left.max(within.x), top.max(within.y));
+            (right, bottom) = (right.min(within.right()), bottom.min(within.bottom()));
+        }
+        let (width, height) = (right - left, bottom - top);
         let mut spacing = (width.min(height) / CELLS_ACROSS).max(width.max(height) / 400.0);
         if spacing <= 0.0 {
             continue;
@@ -582,13 +656,14 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let density = mechanics.density_of(shape.part.as_deref());
         let own_region = rig.regions.contains_key(&shape.part);
         let cell = spacing * spacing;
-        let mut y = bounds.y - half + spacing / 2.0;
-        while y < bounds.bottom() + half {
-            let mut x = bounds.x - half + spacing / 2.0;
-            while x < bounds.right() + half {
+        let mut y = top + spacing / 2.0;
+        while y < bottom {
+            let mut x = left + spacing / 2.0;
+            while x < right {
                 let point = Point::new(x, y);
-                if (shape.filled && inside(corners.iter().map(Vec::as_slice), point))
-                    || (half > 0.0 && near(&runs, point, half))
+                if ((shape.filled && inside(corners.iter().map(Vec::as_slice), point))
+                    || (half > 0.0 && near(&runs, point, half)))
+                    && piece.is_none_or(|piece| inside([piece], point))
                 {
                     let body = rig.owner(&shape.part, point) - base;
                     let area = cell * scale * scale;
@@ -637,6 +712,9 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             }
             for (body, mut points) in grouped {
                 convex_hull(&mut points);
+                if let Some(within) = &placed_piece {
+                    points = intersection(&points, within);
+                }
                 if points.len() >= 3 {
                     hulls[body].push(points);
                 }
@@ -691,6 +769,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         body.restitution = mechanics.restitution;
         body.area = mass.area;
         world.bodies.push(body);
+    }
+    for (key, region) in &rig.regions {
+        if mechanics.fracture_of(key.as_deref()).is_some() {
+            for &body in &region.bodies {
+                world.bodies[body].breakable = true;
+            }
+        }
     }
 
     // Mean width in scene units of what region `key` paints around `arc` along its spine of
@@ -1120,6 +1205,7 @@ mod tests {
                 separate: &BTreeSet::new(),
                 absent: &BTreeSet::new(),
                 instance: 0,
+                piece: None,
             },
         )
         .expect("The drawing rigs.");
