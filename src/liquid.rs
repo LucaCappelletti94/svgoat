@@ -5,6 +5,9 @@
 //! liquid's depth, and higher odd modes bend it. Bodies moving through the liquid push it, which
 //! leans the swing, bends the odd modes and rings the even ones. The amount of liquid is kept, as
 //! the level of the surface is solved for it beside the bodies under it at every instant.
+//!
+//! A solid the liquid carries sinks along the pull at a speed in proportion to it, clearing the
+//! liquid from the surface down and packing into a pellet against the wall the pull points to.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -16,7 +19,7 @@ use crate::geom::{Affine, Point, clip_convex};
 pub const LIQUID_PART: &str = "liquid";
 
 /// How a liquid answers the motion of its container and of the bodies in it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Liquid {
     /// Downward pull in scene units per second squared. A weaker pull swings the liquid further
@@ -32,6 +35,9 @@ pub struct Liquid {
     /// Push against a body moving through the liquid, per square scene unit of it under the
     /// surface and per scene unit per second it moves.
     pub drag: f64,
+    /// Solid it carries afloat, none for a clear liquid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carries: Option<Carried>,
 }
 
 impl Default for Liquid {
@@ -42,11 +48,108 @@ impl Default for Liquid {
             waves: 3,
             density: 1.0,
             drag: 10.0,
+            carries: None,
         }
     }
 }
 
+impl Liquid {
+    /// Checks that what it carries can sink through it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LiquidError`] when the share of the solid lies outside 0 up to but not including
+    /// 1, or its sedimentation coefficient is negative or not finite.
+    pub fn check(&self) -> Result<(), LiquidError> {
+        let Some(carried) = &self.carries else {
+            return Ok(());
+        };
+        if !(0.0..1.0).contains(&carried.share) {
+            return Err(LiquidError::Share(carried.share));
+        }
+        if !carried.sedimentation.is_finite() || carried.sedimentation < 0.0 {
+            return Err(LiquidError::Sedimentation(carried.sedimentation));
+        }
+        Ok(())
+    }
+}
+
+/// A solid a liquid carries afloat, sinking through it under the pull into a pellet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Carried {
+    /// Share of the liquid's amount the solid takes, from 0 up to but not including 1.
+    pub share: f64,
+    /// Speed it sinks at in scene units per second under a pull of one scene unit per second
+    /// squared, in seconds as a sedimentation coefficient is.
+    pub sedimentation: f64,
+    /// Paint of the solid, such as `slot:powder`. It packs in this paint and veils the liquid
+    /// it is afloat in.
+    pub paint: String,
+}
+
+impl Carried {
+    /// Opacity of the veil of its paint over the liquid it is afloat in, rising steeply from 0
+    /// for no solid to 1 for nothing but solid.
+    #[must_use]
+    pub(crate) fn veil(&self) -> f64 {
+        self.share.sqrt()
+    }
+}
+
+/// Why a liquid cannot carry its solid.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+pub enum LiquidError {
+    /// The solid takes a share outside 0 up to but not including 1.
+    #[error("its liquid carries a share {0} outside 0 up to but not including 1")]
+    Share(f64),
+    /// The solid sinks at a negative or unbounded speed.
+    #[error("its liquid carries a solid of sedimentation coefficient {0}, negative or not finite")]
+    Sedimentation(f64),
+}
+
+/// Where the solid a liquid carries lies at one instant, by default none of it packed or afloat
+/// and packing towards the floor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sediment {
+    /// Area packed into the pellet, as a share of the liquid its container holds when full.
+    pub pellet: f64,
+    /// Area of the liquid the solid is still afloat in, as the same share.
+    pub afloat: f64,
+    /// Angle in radians, in the container's units, of the direction from the liquid into the
+    /// pellet.
+    pub towards: f64,
+}
+
+impl Default for Sediment {
+    fn default() -> Self {
+        Self {
+            pellet: 0.0,
+            afloat: 0.0,
+            towards: FRAC_PI_2,
+        }
+    }
+}
+
+impl Sediment {
+    /// Whether `other` holds as much pellet and as much turbid liquid within a hundredth of the
+    /// full liquid, its pellet packed the same way within half a degree.
+    #[must_use]
+    pub fn close(&self, other: &Self) -> bool {
+        let near = |first: f64, second: f64, within: f64| (first - second).abs() <= within;
+        near(self.pellet, other.pellet, 0.01)
+            && near(self.afloat, other.afloat, 0.01)
+            && (self.pellet.max(other.pellet) < 0.01
+                || wrapped(self.towards - other.towards).abs() <= 0.5_f64.to_radians())
+    }
+}
+
 const STEP: f64 = 1.0 / 600.0;
+
+/// Largest turn in radians of the fastest swing or wave within one slice of a step, small enough
+/// for a strong pull to keep the stepping stable.
+const STABLE_TURN: f64 = 0.5;
 
 const WAVE_COLUMNS: u32 = 24;
 
@@ -184,6 +287,16 @@ impl Vessel {
     pub(crate) fn area_within(&self, region: &[Point]) -> f64 {
         area(&self.within(region))
     }
+
+    /// The inside short of what lies where `point · towards` exceeds `level`, absent when that
+    /// leaves no area.
+    fn short_of(&self, towards: Point, level: f64) -> Option<Self> {
+        Self::new(clip(
+            &self.outline,
+            Point::new(-towards.x, -towards.y),
+            -level,
+        ))
+    }
 }
 
 /// The surface of a liquid at one instant, in the units of its vessel.
@@ -203,8 +316,8 @@ pub(crate) struct Surface {
 
 impl Surface {
     /// Point of the surface at `across`, from 0 where it first meets the inside to 1 where it
-    /// last does.
-    fn at(&self, across: f64) -> Point {
+    /// last does, moved `sunk` further into the liquid.
+    fn at(&self, across: f64, sunk: f64) -> Point {
         let (start, width) = self.chord;
         let bend = |heights: &[f64], half_waves: fn(u32) -> f64| -> f64 {
             (0..)
@@ -213,23 +326,43 @@ impl Surface {
                 .sum()
         };
         let height = bend(&self.waves, mode) + bend(&self.ripples, ripple);
-        placed(self.normal, start + width * across, self.level - height)
+        placed(
+            self.normal,
+            start + width * across,
+            self.level - height + sunk,
+        )
     }
 
     /// Corners of a polygon whose overlap with `vessel` is the liquid, the surface drawn through
     /// as many of them as `waves` asks for, the same count at every instant.
     pub(crate) fn outline(&self, vessel: &Vessel) -> Vec<Point> {
+        self.sunk(vessel, 0.0)
+    }
+
+    /// Corners of a polygon whose overlap with `vessel` is the turbid part of the liquid `bed`
+    /// lies under, below a straight front, as many as [`Self::outline`] gives.
+    pub(crate) fn turbid(&self, vessel: &Vessel, bed: &Bed) -> Vec<Point> {
+        Self {
+            waves: vec![0.0; self.waves.len()],
+            ripples: vec![0.0; self.ripples.len()],
+            ..self.clone()
+        }
+        .sunk(vessel, bed.front)
+    }
+
+    /// [`Self::outline`] with the surface moved `sunk` further into the liquid.
+    fn sunk(&self, vessel: &Vessel, sunk: f64) -> Vec<Point> {
         let normal = self.normal;
         let along = Point::new(normal.y, -normal.x);
         let (first, last) = extent(&vessel.outline, along);
         let (_, deepest) = extent(&vessel.outline, normal);
         let pad = 1.0 + (last - first) * 0.05;
-        let (left, right) = (self.at(0.0), self.at(1.0));
+        let (left, right) = (self.at(0.0, sunk), self.at(1.0, sunk));
         let mut corners = vec![placed(normal, first - pad, dot(left, normal))];
         if !self.waves.is_empty() {
             corners.extend(
                 (0..=WAVE_COLUMNS)
-                    .map(|column| self.at(f64::from(column) / f64::from(WAVE_COLUMNS))),
+                    .map(|column| self.at(f64::from(column) / f64::from(WAVE_COLUMNS), sunk)),
             );
         }
         corners.extend([
@@ -244,12 +377,40 @@ impl Surface {
     pub(crate) fn shown(&self, covers: &[Vec<Point>]) -> f64 {
         let shown = (0..=WAVE_COLUMNS)
             .filter(|&column| {
-                let point = self.at(f64::from(column) / f64::from(WAVE_COLUMNS));
+                let point = self.at(f64::from(column) / f64::from(WAVE_COLUMNS), 0.0);
                 !covers.iter().any(|cover| encloses(cover, point))
             })
             .count();
         let shown = u32::try_from(shown).expect("at most WAVE_COLUMNS + 1 points are counted");
         f64::from(shown) / f64::from(WAVE_COLUMNS + 1)
+    }
+}
+
+/// Where the solid a liquid carries lies at one instant, in the units of its vessel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Bed {
+    /// Unit vector from the liquid into the pellet.
+    towards: Point,
+    /// `point · towards` of the top of the pellet.
+    level: f64,
+    /// Distance below the surface of the line between the clear liquid and the turbid one.
+    front: f64,
+}
+
+impl Bed {
+    /// Corners of a polygon whose overlap with `vessel` is the pellet, four at every instant.
+    pub(crate) fn pellet(&self, vessel: &Vessel) -> Vec<Point> {
+        let towards = self.towards;
+        let along = Point::new(towards.y, -towards.x);
+        let (first, last) = extent(&vessel.outline, along);
+        let (_, deepest) = extent(&vessel.outline, towards);
+        let pad = 1.0 + (last - first) * 0.05;
+        vec![
+            placed(towards, first - pad, self.level),
+            placed(towards, last + pad, self.level),
+            placed(towards, last + pad, deepest + pad),
+            placed(towards, first - pad, deepest + pad),
+        ]
     }
 }
 
@@ -325,33 +486,60 @@ impl Swing {
     }
 }
 
+/// The surface of a liquid at one instant, and where the solid it carries lies under it, absent
+/// when it carries none.
+pub(crate) type Instant = (Surface, Option<Bed>);
+
 /// The surfaces of a liquid at the instants asked for, and how it moves after the last.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sloshing {
     /// One surface per instant, an instant whose frame leaves the vessel no area taking the
     /// surface of the one before, or of the first with an area, none when no instant has one.
     pub(crate) surfaces: Vec<Surface>,
+    /// Where the solid the liquid carries lies at the instant of each of `surfaces`, none when it
+    /// carries none.
+    pub(crate) beds: Vec<Bed>,
     /// How the liquid moves after the last instant, absent when it lies still.
     pub(crate) end: Option<Swing>,
+    /// Where the solid the liquid carries lies at the first instant, absent when it carries none.
+    pub(crate) initial: Option<Sediment>,
+    /// Where the solid the liquid carries lies after the last instant, absent when it carries
+    /// none.
+    pub(crate) sediment: Option<Sediment>,
 }
 
 impl Sloshing {
-    /// The surfaces of `surfaces`, each instant without one taking the one before, or the first
-    /// present, and how the liquid moves after the last, `end`.
-    pub(crate) fn new(surfaces: Vec<Option<Surface>>, end: Option<Swing>) -> Self {
-        let mut held = surfaces.iter().flatten().next().cloned();
-        let surfaces = surfaces
+    /// The surface and where the solid lies at each instant of `instants`, each instant without
+    /// them taking the one before, or the first present, with how the liquid moves after the
+    /// last, `end`, and where the solid lies at the first instant and after the last, absent
+    /// when it carries none.
+    pub(crate) fn new(
+        instants: Vec<Option<Instant>>,
+        end: Option<Swing>,
+        sediments: Option<(Sediment, Sediment)>,
+    ) -> Self {
+        let mut held = instants.iter().flatten().next().cloned();
+        let (surfaces, beds): (Vec<Surface>, Vec<Option<Bed>>) = instants
             .into_iter()
-            .map(|surface| match surface {
-                Some(surface) => {
-                    held = Some(surface.clone());
-                    Some(surface)
+            .map(|instant| match instant {
+                Some(instant) => {
+                    held = Some(instant.clone());
+                    Some(instant)
                 }
                 None => held.clone(),
             })
             .collect::<Option<Vec<_>>>()
-            .unwrap_or_default();
-        Self { surfaces, end }
+            .unwrap_or_default()
+            .into_iter()
+            .unzip();
+        let (initial, sediment) = sediments.unzip();
+        Self {
+            surfaces,
+            beds: beds.into_iter().flatten().collect(),
+            end,
+            initial,
+            sediment,
+        }
     }
 }
 
@@ -403,16 +591,38 @@ fn heading(frame: &Affine) -> Option<f64> {
     (!flattens(frame)).then(|| b.atan2(a))
 }
 
+/// Unit vector in the units `frame` maps to the scene across the lines the scene's direction at
+/// `angle` crosses at right angles, and the scene units per such unit along it, `None` while
+/// `frame` flattens the plane.
+fn inward(frame: &Affine, angle: f64) -> Option<(Point, f64)> {
+    if flattens(frame) {
+        return None;
+    }
+    let [a, b, c, d, ..] = frame.matrix();
+    let pulled = Point::new(
+        a * angle.cos() + b * angle.sin(),
+        c * angle.cos() + d * angle.sin(),
+    );
+    Some((unit(pulled), pulled.x.hypot(pulled.y)))
+}
+
 /// A liquid in a vessel whose units `frame` maps to the scene at every instant, holding the area
 /// `amount` gives in those units at every instant, pushed by the motion of the vessel's `pivot`
-/// and its turning, and moving as `start` says at the first instant, else at rest.
+/// and its turning, and moving as `start` says at the first instant, else at rest. What it
+/// carries lies as `sediment` says at the first instant, else afloat in all of it.
 pub(crate) struct Sloshed<'a> {
-    pub(crate) liquid: Liquid,
+    pub(crate) liquid: &'a Liquid,
     pub(crate) vessel: &'a Vessel,
     pub(crate) frame: &'a dyn Fn(f64) -> Affine,
     pub(crate) amount: &'a dyn Fn(f64) -> f64,
+    /// Pull in the scene that the turning out of the drawing of what carries the vessel adds at
+    /// every instant.
+    pub(crate) whirled: &'a dyn Fn(f64) -> Point,
+    /// Area the vessel holds when full, the unit of every [`Sediment`].
+    pub(crate) full: f64,
     pub(crate) pivot: Point,
     pub(crate) start: Option<&'a Swing>,
+    pub(crate) sediment: Option<&'a Sediment>,
 }
 
 /// Geometry of the liquid under a surface across one direction.
@@ -429,6 +639,10 @@ pub(crate) struct Shape {
     area: f64,
     /// Scene units per vessel unit across the surface.
     across: f64,
+    /// Scene units per vessel unit along the surface.
+    lengthwise: f64,
+    /// Scene area per vessel area.
+    scale: f64,
     /// Whether the vessel's units run along the surface the other way than the scene's.
     mirrored: bool,
     /// Middle of the straight surface in the scene.
@@ -460,9 +674,10 @@ impl Shape {
         let along = Point::new(normal.y, -normal.x);
         let (low, high) = vessel.chord(normal, level).unwrap_or_default();
         let mapped = Point::new(a * along.x + c * along.y, b * along.x + d * along.y);
-        let scale = mapped.x.hypot(mapped.y);
-        let width = (high - low) * scale;
-        let area = amount * (a * d - b * c).abs();
+        let lengthwise = mapped.x.hypot(mapped.y);
+        let width = (high - low) * lengthwise;
+        let scale = (a * d - b * c).abs();
+        let area = amount * scale;
         Some(Self {
             normal,
             level,
@@ -471,6 +686,8 @@ impl Shape {
             depth: if width > 1e-9 { area / width } else { 0.0 },
             area,
             across: stretch,
+            lengthwise,
+            scale,
             mirrored: dot(mapped, Point::new(inward.y, -inward.x)) < 0.0,
             middle: frame.apply(placed(normal, f64::midpoint(low, high), level)),
             inward,
@@ -679,12 +896,174 @@ impl Motion {
     }
 }
 
+/// The solid a liquid carries as it sinks, its areas in the units of the vessel.
+#[derive(Debug, Clone)]
+pub(crate) struct Packing {
+    /// Share of the liquid's amount the solid takes.
+    share: f64,
+    /// Sedimentation coefficient of the solid.
+    sedimentation: f64,
+    /// Area the vessel holds when full, the unit of every [`Sediment`].
+    full: f64,
+    /// Area packed into the pellet.
+    pellet: f64,
+    /// Area of the liquid the solid is still afloat in.
+    afloat: f64,
+    /// Sum of each area packed times the unit vector it packed towards.
+    packed: Point,
+    /// Direction from the liquid into the pellet while nothing has packed.
+    unpacked: Point,
+    /// `point · towards` of the top of the pellet.
+    level: f64,
+    /// The inside short of the pellet, absent while the pellet leaves all of it.
+    rest: Option<Vessel>,
+}
+
+impl Packing {
+    /// `carried` lying in `vessel` as `start` says in shares of `full`, else afloat in all of
+    /// `amount` and set to pack along `pull` in the units `frame` maps to the scene.
+    pub(crate) fn new(
+        carried: &Carried,
+        vessel: &Vessel,
+        full: f64,
+        start: Option<&Sediment>,
+        amount: f64,
+        (frame, pull): (&Affine, &Pull),
+    ) -> Self {
+        let (pellet, afloat, unpacked) = start.map_or_else(
+            || {
+                let towards =
+                    inward(frame, pull.angle).map_or(Point::new(0.0, 1.0), |(towards, _)| towards);
+                (0.0, amount, towards)
+            },
+            |sediment| {
+                (
+                    sediment.pellet * full,
+                    sediment.afloat * full,
+                    Point::new(sediment.towards.cos(), sediment.towards.sin()),
+                )
+            },
+        );
+        let mut packing = Self {
+            share: carried.share,
+            sedimentation: carried.sedimentation,
+            full,
+            pellet,
+            afloat,
+            packed: Point::new(unpacked.x * pellet, unpacked.y * pellet),
+            unpacked,
+            level: 0.0,
+            rest: None,
+        };
+        packing.repack(vessel);
+        packing
+    }
+
+    /// Direction from the liquid into the pellet.
+    fn towards(&self) -> Point {
+        if self.packed.x.hypot(self.packed.y) > 1e-12 {
+            unit(self.packed)
+        } else {
+            self.unpacked
+        }
+    }
+
+    /// The inside over the pellet, `vessel` while the pellet leaves all of it, and the area of
+    /// the liquid over the pellet when the container holds `amount`.
+    pub(crate) fn over<'v>(&'v self, vessel: &'v Vessel, amount: f64) -> (&'v Vessel, f64) {
+        (
+            self.rest.as_ref().unwrap_or(vessel),
+            (amount - self.pellet).max(0.0),
+        )
+    }
+
+    /// Takes what `amount` falls short of the pellet and the turbid liquid from the turbid liquid,
+    /// then from the pellet, the clear liquid having gone first.
+    pub(crate) fn hold(&mut self, vessel: &Vessel, amount: f64) {
+        let lacking = self.pellet + self.afloat - amount;
+        if lacking <= 0.0 {
+            return;
+        }
+        let turbid = lacking.min(self.afloat);
+        self.afloat -= turbid;
+        if lacking > turbid {
+            self.pellet = (self.pellet - (lacking - turbid)).max(0.0);
+            self.repack(vessel);
+        }
+    }
+
+    /// Sinks the solid for `step` seconds under `pull` through the liquid under `shape` in the
+    /// units `frame` maps to the scene, its front clearing at the width of the inside there, or
+    /// of the surface where the inside gives none, and packing into the pellet.
+    pub(crate) fn sink(
+        &mut self,
+        vessel: &Vessel,
+        (frame, pull): (&Affine, &Pull),
+        shape: &Shape,
+        step: f64,
+    ) {
+        let (towards, _) = inward(frame, pull.angle)
+            .expect("a frame that gives the liquid a shape keeps the plane");
+        let rest = self.rest.as_ref().unwrap_or(vessel);
+        let front = rest
+            .chord(shape.normal, rest.level(shape.normal, self.afloat, &[]))
+            .map_or(shape.width, |(low, high)| (high - low) * shape.lengthwise);
+        let clearing = self.sedimentation * pull.strength * front / shape.scale;
+        let cleared = (clearing * step / (1.0 - self.share)).min(self.afloat);
+        if cleared <= 0.0 {
+            return;
+        }
+        self.afloat -= cleared;
+        let packed = self.share * cleared;
+        self.pellet += packed;
+        self.packed = Point::new(
+            self.packed.x + towards.x * packed,
+            self.packed.y + towards.y * packed,
+        );
+        self.repack(vessel);
+    }
+
+    /// Solves the top of the pellet and the inside it leaves.
+    fn repack(&mut self, vessel: &Vessel) {
+        let towards = self.towards();
+        if self.pellet > 0.0 {
+            self.level = vessel.level(towards, self.pellet, &[]);
+            self.rest = vessel.short_of(towards, self.level);
+        } else {
+            self.level = extent(&vessel.outline, towards).1;
+            self.rest = None;
+        }
+    }
+
+    /// Where the solid lies under `surface` in `vessel`, beside the polygons `displaced`.
+    pub(crate) fn bed(&self, vessel: &Vessel, surface: &Surface, displaced: &[Vec<Point>]) -> Bed {
+        let rest = self.rest.as_ref().unwrap_or(vessel);
+        Bed {
+            towards: self.towards(),
+            level: self.level,
+            front: (rest.level(surface.normal, self.afloat, displaced) - surface.level).max(0.0),
+        }
+    }
+
+    /// Where the solid lies, in shares of the liquid the vessel holds when full.
+    pub(crate) fn sediment(&self) -> Sediment {
+        let towards = self.towards();
+        let full = self.full.max(f64::MIN_POSITIVE);
+        Sediment {
+            pellet: self.pellet / full,
+            afloat: self.afloat / full,
+            towards: towards.y.atan2(towards.x),
+        }
+    }
+}
+
 impl Sloshed<'_> {
     fn pull(&self, time: f64) -> Pull {
         let at = |time: f64| (self.frame)(time).apply(self.pivot);
         let (before, now, after) = (at(time - STEP), at(time), at(time + STEP));
         let acceleration =
             |before: f64, now: f64, after: f64| (after - 2.0 * now + before) / (STEP * STEP);
+        let whirled = (self.whirled)(time);
         let turn = heading(&(self.frame)(time - STEP))
             .zip(heading(&(self.frame)(time + STEP)))
             .map_or(0.0, |(earlier, later)| {
@@ -694,44 +1073,122 @@ impl Sloshed<'_> {
         Pull::new(
             self.liquid.gravity,
             Point::new(
-                acceleration(before.x, now.x, after.x),
-                acceleration(before.y, now.y, after.y),
+                acceleration(before.x, now.x, after.x) - whirled.x,
+                acceleration(before.y, now.y, after.y) - whirled.y,
             ),
             turn,
         )
     }
 
-    /// The liquid under a straight surface whose normal points at `angle` in the scene, `None`
-    /// while the frame flattens the plane.
-    fn shape(&self, angle: f64, time: f64) -> Option<Shape> {
-        Shape::new(
-            self.vessel,
-            &(self.frame)(time),
-            angle,
-            (self.amount)(time),
-            &[],
-        )
+    /// The liquid over the pellet `packing` holds, or the whole liquid when it holds none, under
+    /// a straight surface whose normal points at `angle` in the scene while the container holds
+    /// `amount`, `None` while the frame flattens the plane.
+    fn shape(
+        &self,
+        packing: Option<&Packing>,
+        amount: f64,
+        angle: f64,
+        time: f64,
+    ) -> Option<Shape> {
+        let (vessel, amount) = packing.map_or((self.vessel, amount), |packing| {
+            packing.over(self.vessel, amount)
+        });
+        Shape::new(vessel, &(self.frame)(time), angle, amount, &[])
+    }
+
+    /// Number of slices of `step` short enough for the fastest swing or wave of the liquid under
+    /// `shape` to turn by [`STABLE_TURN`] at most in each under `pull`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole number clamped to 1..=1e6"
+    )]
+    fn slices(&self, shape: &Shape, pull: &Pull, step: f64) -> u32 {
+        let half_waves = self
+            .liquid
+            .waves
+            .checked_sub(1)
+            .map_or(1.0, |last| mode(u32::from(last)));
+        let turn = shape.frequency(pull.strength, half_waves) * step / STABLE_TURN;
+        turn.ceil().clamp(1.0, 1e6) as u32
+    }
+
+    /// The surface at `time` of `amount` liquid that `motion` gives, with where the solid
+    /// `packing` holds lies under it.
+    fn instant(
+        &self,
+        packing: Option<&Packing>,
+        motion: &Motion,
+        amount: f64,
+        time: f64,
+    ) -> Option<Instant> {
+        let shape = self.shape(packing, amount, motion.angle(), time)?;
+        let surface = motion.surface(&shape);
+        let bed = packing.map(|packing| packing.bed(self.vessel, &surface, &[]));
+        Some((surface, bed))
     }
 
     /// Surfaces at every instant of `times`, ascending and at least one.
     pub(crate) fn run(&self, times: &[f64]) -> Sloshing {
-        let mut motion = Motion::new(&self.liquid, self.start);
-        let mut surfaces = Vec::with_capacity(times.len());
-        let mut time = times[0];
+        let first = times[0];
+        let mut motion = Motion::new(self.liquid, self.start);
+        let mut packing = self.liquid.carries.as_ref().map(|carried| {
+            Packing::new(
+                carried,
+                self.vessel,
+                self.full,
+                self.sediment,
+                (self.amount)(first),
+                (&(self.frame)(first), &self.pull(first)),
+            )
+        });
+        let initial = packing
+            .as_ref()
+            .map(|packing| self.sediment.cloned().unwrap_or_else(|| packing.sediment()));
+        let mut instants = Vec::with_capacity(times.len());
+        let mut time = first;
         for &until in times {
             while time < until - 1e-9 {
                 let step = STEP.min(until - time);
-                let shape = self.shape(motion.angle, time);
-                motion.advance(&self.liquid, &self.pull(time), shape.as_ref(), &[], step);
+                let pull = self.pull(time);
+                let amount = (self.amount)(time);
+                if let Some(packing) = packing.as_mut() {
+                    packing.hold(self.vessel, amount);
+                }
+                let shape = self.shape(packing.as_ref(), amount, motion.angle(), time);
+                let slices = shape
+                    .as_ref()
+                    .map_or(1, |shape| self.slices(shape, &pull, step));
+                for _ in 0..slices {
+                    motion.advance(
+                        self.liquid,
+                        &pull,
+                        shape.as_ref(),
+                        &[],
+                        step / f64::from(slices),
+                    );
+                }
+                if let (Some(packing), Some(shape)) = (packing.as_mut(), shape.as_ref()) {
+                    packing.sink(self.vessel, (&(self.frame)(time), &pull), shape, step);
+                }
                 time += step;
             }
-            surfaces.push(
-                self.shape(motion.angle, until)
-                    .map(|shape| motion.surface(&shape)),
-            );
+            let amount = (self.amount)(until);
+            if let Some(packing) = packing.as_mut() {
+                packing.hold(self.vessel, amount);
+            }
+            instants.push(self.instant(packing.as_ref(), &motion, amount, until));
         }
-        let end = motion.swing(&self.pull(time), self.shape(motion.angle, time).as_ref());
-        Sloshing::new(surfaces, end)
+        let end = motion.swing(
+            &self.pull(time),
+            self.shape(packing.as_ref(), (self.amount)(time), motion.angle(), time)
+                .as_ref(),
+        );
+        Sloshing::new(
+            instants,
+            end,
+            initial.zip(packing.map(|packing| packing.sediment())),
+        )
     }
 }
 
@@ -759,14 +1216,17 @@ mod tests {
             .collect()
     }
 
-    fn run(liquid: Liquid, frame: &dyn Fn(f64) -> Affine, until: f64) -> Sloshing {
+    fn run(liquid: &Liquid, frame: &dyn Fn(f64) -> Affine, until: f64) -> Sloshing {
         Sloshed {
             liquid,
             vessel: &tank(),
             frame,
             amount: &|_| HALF,
+            whirled: &|_| Point::default(),
             pivot: Point::new(WIDTH / 2.0, HEIGHT),
+            full: HALF * 2.0,
             start: None,
+            sediment: None,
         }
         .run(&instants(until))
     }
@@ -798,7 +1258,7 @@ mod tests {
     #[test]
     fn the_amount_of_liquid_is_kept() {
         let vessel = tank();
-        for surface in run(Liquid::default(), &jolt, 2.0).surfaces {
+        for surface in run(&Liquid::default(), &jolt, 2.0).surfaces {
             let liquid = area(&clip_convex(&surface.outline(&vessel), &vessel.outline));
             assert!((liquid - HALF).abs() < HALF * 0.01, "{liquid}");
         }
@@ -808,7 +1268,7 @@ mod tests {
     fn a_container_speeding_up_piles_its_liquid_against_the_wall_behind() {
         let acceleration = 1000.0;
         let pushed = |time: f64| Affine::translate(acceleration * time * time / 2.0, 0.0);
-        let sloshing = run(straight(), &pushed, 2.0);
+        let sloshing = run(&straight(), &pushed, 2.0);
         let mean = sloshing.surfaces.iter().map(tilt).sum::<f64>()
             / f64::from(u32::try_from(sloshing.surfaces.len()).expect("601 surfaces"));
         let steady = -(acceleration / Liquid::default().gravity).atan();
@@ -824,7 +1284,7 @@ mod tests {
             let progress = (time / 0.5).min(1.0);
             Affine::rotate(90.0 * progress * progress * (3.0 - 2.0 * progress))
         };
-        let sloshing = run(Liquid::default(), &turned, 10.0);
+        let sloshing = run(&Liquid::default(), &turned, 10.0);
         assert!(sloshing.end.is_none());
         let last = sloshing
             .surfaces
@@ -843,7 +1303,7 @@ mod tests {
             ..straight()
         };
         let until = 2.0;
-        let sloshing = run(liquid, &jolted(0.2), until);
+        let sloshing = run(&liquid, &jolted(0.2), until);
         let crossings: Vec<f64> = instants(until)
             .windows(2)
             .zip(sloshing.surfaces.windows(2))
@@ -868,15 +1328,15 @@ mod tests {
 
     #[test]
     fn a_jolted_liquid_settles_given_time() {
-        assert!(run(Liquid::default(), &jolt, 0.5).end.is_some());
-        assert!(run(Liquid::default(), &jolt, 6.0).end.is_none());
+        assert!(run(&Liquid::default(), &jolt, 0.5).end.is_some());
+        assert!(run(&Liquid::default(), &jolt, 6.0).end.is_none());
     }
 
     #[test]
     fn every_instant_has_as_many_corners() {
         let vessel = tank();
         for (liquid, corners) in [(straight(), 4), (Liquid::default(), 29)] {
-            for surface in run(liquid, &jolt, 1.0).surfaces {
+            for surface in run(&liquid, &jolt, 1.0).surfaces {
                 assert_eq!(surface.outline(&vessel).len(), corners);
             }
         }
@@ -887,12 +1347,15 @@ mod tests {
         let vessel = tank();
         let sloshed = |start: Option<&Swing>, times: &[f64]| {
             Sloshed {
-                liquid: Liquid::default(),
+                liquid: &Liquid::default(),
                 vessel: &vessel,
                 frame: &jolt,
                 amount: &|_| HALF,
+                whirled: &|_| Point::default(),
                 pivot: Point::new(WIDTH / 2.0, HEIGHT),
+                full: HALF * 2.0,
                 start,
+                sediment: None,
             }
             .run(times)
         };
@@ -916,7 +1379,7 @@ mod tests {
 
     #[test]
     fn the_shown_share_leaves_out_the_covered_surface() {
-        let surface = &run(straight(), &jolt, 0.0).surfaces[0];
+        let surface = &run(&straight(), &jolt, 0.0).surfaces[0];
         let cover = vec![
             Point::new(-10.0, -10.0),
             Point::new(20.5, -10.0),

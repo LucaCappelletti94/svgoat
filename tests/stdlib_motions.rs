@@ -123,27 +123,6 @@ fn spin_finishes_requested_turns() {
 }
 
 #[test]
-fn separate_replaces_mixture_with_visible_layers() {
-    let scene = scenario("separate", Params::new());
-    near(
-        scene.timeline().tracks["subject--part-liquid"]
-            .pose_at(4.0)
-            .opacity,
-        0.0,
-    );
-    assert_eq!(
-        scene
-            .timeline()
-            .tracks
-            .iter()
-            .filter(|(name, track)| name.starts_with("subject--ov")
-                && track.pose_at(4.0).opacity > 0.99)
-            .count(),
-        2
-    );
-}
-
-#[test]
 fn pour_transfers_level_and_restores_source() {
     let scene = scenario("pour", Params::new().with("from", 0.2).with("to", 0.8));
     near(
@@ -297,22 +276,20 @@ fn required_parts_fail_before_applying() {
 fn fixed_part_requirements_reject_empty_assets() {
     let (mut registry, theme) = setup();
     registry.register_asset("empty", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="role:ink"/></svg>"#).unwrap());
-    for motion in ["separate", "wither"] {
-        let result = SceneBuilder::new(
-            "missing",
-            Rect::new(0.0, 0.0, 400.0, 300.0),
-            Duration::from_secs(1),
-            &registry,
-            &theme,
-        )
-        .instance("subject", "empty", [120.0, 130.0])
-        .step(motion, &["subject"], 0.0, 1.0, Params::new())
-        .build();
-        assert!(
-            matches!(result, Err(BuildError::MissingPart { kind: "part", .. })),
-            "{motion}"
-        );
-    }
+    let result = SceneBuilder::new(
+        "missing",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .instance("subject", "empty", [120.0, 130.0])
+    .step("wither", &["subject"], 0.0, 1.0, Params::new())
+    .build();
+    assert!(
+        matches!(result, Err(BuildError::MissingPart { kind: "part", .. })),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -349,36 +326,6 @@ fn wither_without_dried_state_crossfades_solid_copy() {
     let overlay = built.output.timeline().root.find("subject--ov0").unwrap();
     assert!(overlay.find("subject--ov0-part-solid").is_some());
     assert!(overlay.find("subject--ov0-part-liquid").is_none());
-}
-
-#[test]
-fn separate_resolves_target_slots_for_layers() {
-    let (registry, theme) = setup();
-    let built = SceneBuilder::new(
-        "slots",
-        Rect::new(0.0, 0.0, 400.0, 300.0),
-        Duration::from_secs(1),
-        &registry,
-        &theme,
-    )
-    .instance_spec(
-        svgoat::InstanceSpec::new("subject", "tube", [120.0, 130.0]).slot("bottom", "ink"),
-    )
-    .step(
-        "separate",
-        &["subject"],
-        0.0,
-        1.0,
-        Params::new().with("pellet", "slot:bottom"),
-    )
-    .build()
-    .unwrap();
-    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
-    let overlay = built.output.timeline().root.find("subject--ov0").unwrap();
-    assert_eq!(
-        overlay.elements().next().unwrap().get("fill"),
-        Some("#202020")
-    );
 }
 
 /// Builds a motion against an asset variant.

@@ -1,0 +1,774 @@
+//! A liquid carrying a solid settles it into a pellet under a clear layer.
+
+use core::f64::consts::FRAC_PI_2;
+use core::time::Duration;
+use std::collections::BTreeMap;
+
+use svgoat::liquid::{Carried, Liquid, LiquidError, Sediment};
+use svgoat::state::{DifferenceKind, PartState};
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::timeline::{Key, Prop};
+use svgoat::{
+    AnimError, Animation, AnimationContext, BuildError, Built, InstanceSpec, ParamKind, ParamSpec,
+    ParamValue, Params, Point, Rect, Registry, RenderCtx, Requirements, Scene, SceneBuilder,
+    StandardScene, SvgAsset, TargetPath, TargetReq, Theme,
+};
+
+/// A jar whose inside, 32 by 52, is its `liquid` part when full.
+const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" fill="role:paper" stroke="role:ink">
+<defs><clipPath id="inner"><rect x="4" y="4" width="32" height="52"/></clipPath></defs>
+<rect x="2" y="2" width="36" height="56"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="4" width="32" height="52" fill="slot:liquid" stroke="none"/></g></g>
+<path d="M2 30H38V40H2Z"/>
+<circle id="anchor-pivot-liquid" cx="20" cy="56" r="1"/>
+</svg>"#;
+
+/// Area of the inside of [`JAR`].
+const FULL: f64 = 32.0 * 52.0;
+
+/// A rotor drawn in section, turning about its upright axis through its pivot.
+const ROTOR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 140" fill="role:paper" stroke="role:ink">
+<path d="M20 130H180V95H20Z"/>
+<g id="part-rotor"><path d="M40 70L60 20H140L160 70Z"/>
+<circle id="anchor-right" cx="150" cy="66" r="1"/>
+</g>
+<circle id="anchor-origin" cx="100" cy="130" r="1"/>
+<circle id="anchor-pivot-rotor" cx="100" cy="45" r="1"/>
+</svg>"#;
+
+/// A cone narrowing to its tip, its inside 32 wide and 52 deep, its `liquid` part filling the lowest
+/// 39 of it.
+const CONE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" fill="role:paper" stroke="role:ink">
+<defs><clipPath id="inner"><path d="M4 4H36L20 56Z"/></clipPath></defs>
+<path d="M2 2H38L20 58Z"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="17" width="32" height="39" fill="slot:liquid" stroke="none"/></g></g>
+</svg>"#;
+
+fn theme() -> Theme {
+    let roles = [
+        ("ink", "#0F172B"),
+        ("paper", "#FFFFFF"),
+        ("liquid", "#7039D0"),
+        ("debris", "#8A6A2A"),
+    ]
+    .into_iter()
+    .map(|(name, color)| {
+        (
+            name.to_owned(),
+            Role {
+                color: color.parse().expect("A color parses."),
+                pattern: None,
+            },
+        )
+    })
+    .collect::<BTreeMap<_, _>>();
+    Theme::new(ThemeSpec {
+        min_delta_e: 8.0,
+        roles,
+    })
+    .expect("The theme holds.")
+}
+
+fn registry() -> Registry {
+    let mut registry = Registry::standard();
+    registry.register_asset("jar", SvgAsset::parse(JAR).expect("The jar parses."));
+    registry.register_asset("rotor", SvgAsset::parse(ROTOR).expect("The rotor parses."));
+    registry.register_asset("cone", SvgAsset::parse(CONE).expect("The cone parses."));
+    registry.register_animation("whirl", Whirl);
+    registry
+}
+
+/// Whirls its target 80 turns about its upright axis, or the target after it when `beyond` is
+/// 1, and when `squash` is 1 grows it from flat to its drawn height meanwhile.
+struct Whirl;
+
+impl Animation for Whirl {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("rotor")])
+    }
+
+    fn params(&self) -> Vec<ParamSpec> {
+        ["beyond", "squash"]
+            .into_iter()
+            .map(|name| {
+                ParamSpec::new(
+                    name,
+                    ParamKind::Number,
+                    Some(ParamValue::Number(0.0)),
+                    "Whether to.",
+                )
+            })
+            .collect()
+    }
+
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        let (start, end) = (context.start(), context.end());
+        let target = usize::from(context.number("beyond", 0.0) > 0.5);
+        context.whirl(
+            TargetPath::Root(target),
+            vec![Key::new(start, 0.0), Key::new(end, 80.0 * 360.0)],
+        );
+        if context.number("squash", 0.0) > 0.5 {
+            context.change(
+                TargetPath::Root(0),
+                Prop::ScaleY,
+                vec![Key::new(start, 0.0), Key::new(end, 1.0)],
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A liquid carrying a fifth of its amount, sinking too slowly to show under gravity alone.
+fn suspension() -> Liquid {
+    Liquid {
+        carries: Some(Carried {
+            share: 0.2,
+            sedimentation: 1e-5,
+            paint: "slot:debris".to_owned(),
+        }),
+        ..Liquid::default()
+    }
+}
+
+/// The jar 0.4 full of [`suspension`].
+fn jar() -> InstanceSpec {
+    InstanceSpec::new("jar", "jar", [120.0, 120.0])
+        .slot("liquid", "liquid")
+        .slot("debris", "debris")
+        .part(
+            "liquid",
+            PartState {
+                scale_y: 0.4,
+                ..PartState::default()
+            },
+        )
+        .liquid(suspension())
+}
+
+/// The jar riding the rim of the rotor.
+fn mounted() -> [InstanceSpec; 2] {
+    [
+        InstanceSpec::new("rotor", "rotor", [120.0, 230.0]),
+        jar().attach("rotor", "right"),
+    ]
+}
+
+/// A scene of `seconds` holding `instances` and playing `steps`, each an animation, its targets,
+/// its start and end and its parameters.
+fn scene(
+    seconds: u64,
+    instances: impl IntoIterator<Item = InstanceSpec>,
+    steps: &[(&str, &[&str], f64, f64, Params)],
+) -> Built<StandardScene> {
+    let registry = registry();
+    let theme = theme();
+    let mut builder = SceneBuilder::new(
+        "settling",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(seconds),
+        &registry,
+        &theme,
+    );
+    for instance in instances {
+        builder = builder.instance_spec(instance);
+    }
+    for (animation, targets, start, end, params) in steps {
+        builder = builder.step(*animation, targets, *start, *end, params.clone());
+    }
+    builder.build().expect("The scene builds.")
+}
+
+/// The spin that settles what the jar's liquid carries.
+fn spin() -> (&'static str, &'static [&'static str], f64, f64, Params) {
+    (
+        "spin",
+        &["rotor"],
+        0.5,
+        2.5,
+        Params::new().with("turns", 80.0).with("axis", "upright"),
+    )
+}
+
+/// Where what the jar's liquid carries lies when the scene ends.
+fn sediment(built: &Built<StandardScene>) -> Sediment {
+    built.output.exit_state().instances["jar"]
+        .sediment
+        .clone()
+        .expect("The jar's liquid carries a solid.")
+}
+
+/// Area of the outline the track `name` holds at `time` within the inside of [`JAR`], in the
+/// jar's units.
+fn area(built: &Built<StandardScene>, name: &str, time: f64) -> f64 {
+    area_within(built, name, time, [4.0, 4.0, 36.0, 56.0])
+}
+
+/// Area of the outline the track `name` holds at `time` within the box from `left`, `top` to
+/// `right`, `bottom`, in the jar's units.
+fn area_within(
+    built: &Built<StandardScene>,
+    name: &str,
+    time: f64,
+    [left, top, right, bottom]: [f64; 4],
+) -> f64 {
+    let mut outline = built.output.timeline().tracks[name]
+        .outline_at(time)
+        .expect("The track holds an outline.");
+    for (normal, level) in [
+        (Point::new(1.0, 0.0), left),
+        (Point::new(-1.0, 0.0), -right),
+        (Point::new(0.0, 1.0), top),
+        (Point::new(0.0, -1.0), -bottom),
+    ] {
+        let side = |point: Point| point.x * normal.x + point.y * normal.y - level;
+        let mut kept = Vec::new();
+        for (index, &point) in outline.iter().enumerate() {
+            let previous = outline[(index + outline.len() - 1) % outline.len()];
+            if (side(previous) >= 0.0) != (side(point) >= 0.0) {
+                let fraction = side(previous) / (side(previous) - side(point));
+                kept.push(Point::new(
+                    previous.x + (point.x - previous.x) * fraction,
+                    previous.y + (point.y - previous.y) * fraction,
+                ));
+            }
+            if side(point) >= 0.0 {
+                kept.push(point);
+            }
+        }
+        outline = kept;
+    }
+    let twice: f64 = outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(from, to)| from.x * to.y - to.x * from.y)
+        .sum();
+    twice.abs() / 2.0
+}
+
+fn near(actual: f64, expected: f64, tolerance: f64) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{actual} is not within {tolerance} of {expected}"
+    );
+}
+
+#[test]
+fn a_jar_standing_still_keeps_what_its_liquid_carries_afloat() {
+    let built = scene(3, [jar()], &[]);
+    let sediment = sediment(&built);
+    assert!(sediment.pellet < 0.01 * 0.08, "{sediment:?}");
+    near(sediment.afloat, 0.4, 0.004);
+}
+
+#[test]
+fn a_spun_jar_packs_a_fifth_of_its_liquid_under_a_clear_layer_of_the_rest() {
+    let built = scene(3, mounted(), &[spin()]);
+    let sediment = sediment(&built);
+    near(sediment.pellet, 0.08, 0.0008);
+    near(sediment.afloat, 0.0, 1e-9);
+    assert!(sediment.towards.cos() > 0.5, "{sediment:?}");
+    near(area(&built, "jar--pellet-liquid", 3.0) / FULL, 0.08, 0.0008);
+    let surface = &built.output.timeline().tracks["jar--surface-liquid"];
+    for tenth in 0..=30 {
+        let outline = surface
+            .outline_at(f64::from(tenth) / 10.0)
+            .expect("The liquid has an outline.");
+        assert!(
+            outline
+                .iter()
+                .all(|corner| corner.x.is_finite() && corner.y.is_finite()),
+            "{tenth}"
+        );
+    }
+}
+
+#[test]
+fn a_jar_taken_off_the_rotor_keeps_its_pellet() {
+    let spun = scene(3, mounted(), &[spin()]);
+    let released = scene(
+        5,
+        mounted(),
+        &[
+            spin(),
+            ("release", &["jar"], 3.0, 3.0, Params::new()),
+            (
+                "move",
+                &["jar"],
+                3.0,
+                4.0,
+                Params::new().with("by", [-60.0, -40.0]),
+            ),
+        ],
+    );
+    assert!(
+        sediment(&released).close(&sediment(&spun)),
+        "{:?} {:?}",
+        sediment(&released),
+        sediment(&spun)
+    );
+}
+
+/// The jar 0.4 full, its pellet packed at its floor and its liquid clear.
+fn settled() -> InstanceSpec {
+    InstanceSpec {
+        sediment: Some(Sediment {
+            pellet: 0.08,
+            afloat: 0.0,
+            towards: FRAC_PI_2,
+        }),
+        ..jar()
+    }
+}
+
+#[test]
+fn a_settled_jar_turned_keeps_its_pellet_where_it_packed() {
+    let built = scene(
+        3,
+        [settled()],
+        &[(
+            "tween",
+            &["jar"],
+            0.5,
+            1.5,
+            Params::new().with("rotate", 40.0),
+        )],
+    );
+    let sediment = sediment(&built);
+    near(sediment.pellet, 0.08, 1e-9);
+    near(sediment.towards, FRAC_PI_2, 1e-9);
+    let pellet = |time: f64| {
+        built.output.timeline().tracks["jar--pellet-liquid"]
+            .outline_at(time)
+            .expect("The pellet has an outline.")
+    };
+    assert_eq!(pellet(0.0), pellet(3.0));
+}
+
+#[test]
+fn a_drained_jar_gives_up_its_clear_layer_and_keeps_its_pellet() {
+    let built = scene(
+        3,
+        [settled()],
+        &[(
+            "drain",
+            &["jar"],
+            0.5,
+            1.5,
+            Params::new().with("from", 0.4).with("to", 0.1),
+        )],
+    );
+    near(sediment(&built).pellet, 0.08, 1e-9);
+    for (time, liquid) in [(0.0, 0.4), (3.0, 0.1)] {
+        near(
+            area(&built, "jar--surface-liquid", time) / FULL,
+            liquid,
+            0.01 * liquid,
+        );
+        near(
+            area(&built, "jar--pellet-liquid", time) / FULL,
+            0.08,
+            0.0008,
+        );
+    }
+}
+
+/// [`settled`] with `afloat` of the jar still turbid over its pellet of `pellet`, the solid
+/// sinking at no speed.
+fn turbid(pellet: f64, afloat: f64) -> InstanceSpec {
+    InstanceSpec {
+        sediment: Some(Sediment {
+            pellet,
+            afloat,
+            towards: FRAC_PI_2,
+        }),
+        ..jar().liquid(Liquid {
+            carries: Some(Carried {
+                sedimentation: 0.0,
+                ..suspension().carries.expect("It carries.")
+            }),
+            ..Liquid::default()
+        })
+    }
+}
+
+#[test]
+fn a_jar_drained_past_its_clear_layer_gives_up_turbid_liquid_then_pellet() {
+    let drained = |to: f64| {
+        sediment(&scene(
+            2,
+            [turbid(0.04, 0.2)],
+            &[(
+                "drain",
+                &["jar"],
+                0.5,
+                1.5,
+                Params::new().with("from", 0.4).with("to", to),
+            )],
+        ))
+    };
+    let turbid_taken = drained(0.1);
+    near(turbid_taken.pellet, 0.04, 1e-6);
+    near(turbid_taken.afloat, 0.06, 1e-6);
+    let pellet_taken = drained(0.02);
+    near(pellet_taken.pellet, 0.02, 1e-6);
+    near(pellet_taken.afloat, 0.0, 1e-6);
+}
+
+#[test]
+fn a_clear_liquid_on_a_spun_rotor_leans_outward() {
+    let [rotor, jar] = mounted();
+    let clear = InstanceSpec {
+        liquid: None,
+        ..jar
+    };
+    let built = scene(3, [rotor, clear], &[spin()]);
+    let inner = area_within(&built, "jar--surface-liquid", 1.5, [4.0, 4.0, 20.0, 56.0]);
+    let outer = area_within(&built, "jar--surface-liquid", 1.5, [20.0, 4.0, 36.0, 56.0]);
+    assert!(outer > 3.0 * inner, "{inner} {outer}");
+}
+
+#[test]
+fn pellets_apart_at_a_join_are_a_difference() {
+    let exit = scene(1, [settled()], &[]).output.exit_state().clone();
+    let mut entry = exit.clone();
+    let jar = entry
+        .instances
+        .get_mut("jar")
+        .expect("The jar is on screen.");
+    jar.sediment
+        .as_mut()
+        .expect("The jar carries a solid.")
+        .pellet += 0.02;
+    let differences = exit.diff(&entry, 0.5);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DifferenceKind::Liquid);
+    entry
+        .instances
+        .get_mut("jar")
+        .expect("The jar is on screen.")
+        .sediment = None;
+    let differences = exit.diff(&entry, 0.5);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DifferenceKind::Liquid);
+}
+
+#[test]
+fn a_sediment_stating_only_its_pellet_packs_it_towards_the_floor() {
+    let sediment: Sediment =
+        serde_json::from_str(r#"{"pellet": 0.1}"#).expect("The sediment parses.");
+    assert_eq!(
+        sediment,
+        Sediment {
+            pellet: 0.1,
+            afloat: 0.0,
+            towards: FRAC_PI_2,
+        }
+    );
+}
+
+#[test]
+fn a_jar_on_a_rotor_whirled_whole_packs_its_pellet_outward() {
+    let built = scene(
+        3,
+        mounted(),
+        &[("whirl", &["rotor"], 0.5, 2.5, Params::new())],
+    );
+    let sediment = sediment(&built);
+    near(sediment.pellet, 0.08, 0.0008);
+    assert!(sediment.towards.cos() > 0.5, "{sediment:?}");
+}
+
+#[test]
+fn a_whirled_rotor_grown_from_flat_keeps_its_jar_liquid_finite() {
+    let built = scene(
+        3,
+        mounted(),
+        &[(
+            "whirl",
+            &["rotor"],
+            0.5,
+            2.5,
+            Params::new().with("squash", 1.0),
+        )],
+    );
+    let surface = &built.output.timeline().tracks["jar--surface-liquid"];
+    for tenth in 0..=30 {
+        let outline = surface
+            .outline_at(f64::from(tenth) / 10.0)
+            .expect("The liquid has an outline.");
+        assert!(
+            outline
+                .iter()
+                .all(|corner| corner.x.is_finite() && corner.y.is_finite()),
+            "{tenth}"
+        );
+    }
+}
+
+#[test]
+fn a_whirl_of_what_is_not_a_target_does_not_build() {
+    let registry = registry();
+    let theme = theme();
+    let [rotor, jar] = mounted();
+    let built = SceneBuilder::new(
+        "astray",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(rotor)
+    .instance_spec(jar)
+    .step(
+        "whirl",
+        &["rotor"],
+        0.5,
+        2.5,
+        Params::new().with("beyond", 1.0),
+    )
+    .build();
+    assert!(
+        matches!(&built, Err(BuildError::Animation { animation, .. }) if animation == "whirl"),
+        "{:?}",
+        built.err()
+    );
+}
+
+#[test]
+fn a_scene_whose_jar_carries_a_solid_starts_with_it_afloat() {
+    let built = scene(1, [jar()], &[]);
+    let entry = built.output.entry_state().instances["jar"]
+        .sediment
+        .clone()
+        .expect("The jar's liquid carries a solid.");
+    near(entry.pellet, 0.0, 1e-12);
+    near(entry.afloat, 0.4, 1e-6);
+}
+
+#[test]
+fn a_jar_drawn_wider_clears_its_liquid_as_fast() {
+    let cleared = |scale_x: f64| {
+        let built = scene(
+            1,
+            [InstanceSpec {
+                pose: PartState {
+                    scale_x,
+                    ..PartState::default()
+                },
+                ..jar().liquid(Liquid {
+                    carries: Some(Carried {
+                        sedimentation: 1e-3,
+                        ..suspension().carries.expect("It carries.")
+                    }),
+                    ..Liquid::default()
+                })
+            }],
+            &[],
+        );
+        sediment(&built).afloat
+    };
+    let drawn = cleared(1.0);
+    assert!(drawn < 0.35, "{drawn}");
+    for scale_x in [0.5, 2.0] {
+        near(cleared(scale_x), drawn, 0.002);
+    }
+}
+
+#[test]
+fn a_spin_about_an_unknown_axis_does_not_build() {
+    let registry = registry();
+    let theme = theme();
+    let mut builder = SceneBuilder::new(
+        "askew",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    );
+    for instance in mounted() {
+        builder = builder.instance_spec(instance);
+    }
+    let built = builder
+        .step(
+            "spin",
+            &["rotor"],
+            0.0,
+            1.0,
+            Params::new().with("axis", "sideways"),
+        )
+        .build();
+    assert!(
+        matches!(&built, Err(BuildError::Animation { .. })),
+        "{:?}",
+        built.err()
+    );
+}
+
+#[test]
+fn the_front_descends_at_the_settling_speed_where_the_inside_narrows() {
+    let half_the_depth_in_two_seconds = 39.0 / 2.0 / 2.0;
+    let cone = InstanceSpec::new("jar", "cone", [120.0, 120.0])
+        .slot("liquid", "liquid")
+        .slot("debris", "debris")
+        .liquid(Liquid {
+            carries: Some(Carried {
+                share: 0.01,
+                sedimentation: half_the_depth_in_two_seconds / Liquid::default().gravity,
+                paint: "slot:debris".to_owned(),
+            }),
+            ..Liquid::default()
+        });
+    let built = scene(2, [cone], &[]);
+    let turbid_below_half_way = 0.5 * 0.5;
+    near(sediment(&built).afloat, turbid_below_half_way, 0.02);
+}
+
+#[test]
+fn a_settled_jar_jolted_keeps_its_clear_liquid_clear() {
+    let built = scene(
+        2,
+        [settled()],
+        &[(
+            "move",
+            &["jar"],
+            0.2,
+            0.5,
+            Params::new().with("by", [80.0, 0.0]),
+        )],
+    );
+    for tenth in 0..=20 {
+        let time = f64::from(tenth) / 10.0;
+        let pellet_top = 56.0 - 0.08 * 52.0;
+        let turbid = area_within(
+            &built,
+            "jar--turbid-liquid",
+            time,
+            [4.0, 4.0, 36.0, pellet_top],
+        ) / FULL;
+        assert!(turbid < 0.001, "{time} {turbid}");
+    }
+}
+
+#[test]
+fn a_jar_let_go_of_by_a_rotor_that_stopped_keeps_its_liquid_swinging() {
+    let [rotor, jar] = mounted();
+    let clear = InstanceSpec {
+        liquid: None,
+        ..jar
+    };
+    let built = scene(
+        1,
+        [rotor, clear],
+        &[
+            (
+                "move",
+                &["rotor"],
+                0.0,
+                0.5,
+                Params::new().with("by", [-40.0, 0.0]),
+            ),
+            ("release", &["jar"], 0.6, 0.6, Params::new()),
+        ],
+    );
+    assert!(
+        built.output.exit_state().instances["jar"].swing.is_some(),
+        "{:?}",
+        built.output.exit_state().instances["jar"]
+    );
+}
+
+#[test]
+fn a_continued_scene_starts_with_the_pellet_where_the_last_left_it() {
+    let first = scene(3, mounted(), &[spin()]).output;
+    let registry = registry();
+    let theme = theme();
+    let next = SceneBuilder::new(
+        "next",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .continues(&first)
+    .build()
+    .expect("The continued scene builds.")
+    .output;
+    assert_eq!(
+        next.entry_state().instances["jar"].sediment,
+        first.exit_state().instances["jar"].sediment
+    );
+    assert_eq!(first.exit_state().diff(next.entry_state(), 1e-9), []);
+    let pellet = |scene: &StandardScene, time: f64| {
+        scene.timeline().tracks["jar--pellet-liquid"]
+            .outline_at(time)
+            .expect("The pellet has an outline.")
+    };
+    for (end, start) in pellet(&first, 3.0).iter().zip(pellet(&next, 0.0)) {
+        assert!(end.distance(start) < 1e-6, "{end:?} {start:?}");
+    }
+}
+
+#[test]
+fn the_layers_lie_in_the_liquid_under_what_the_jar_draws_in_front() {
+    let built = scene(3, mounted(), &[spin()]);
+    let root = &built.output.timeline().root;
+    let liquid = root
+        .find("jar--part-liquid")
+        .expect("The jar draws its liquid.");
+    for layer in ["jar--turbid-liquid", "jar--pellet-liquid"] {
+        assert!(liquid.find(layer).is_some(), "{layer}");
+    }
+    let svg = built.output.render(&RenderCtx::default()).into_string();
+    let at = |id: &str| {
+        svg.find(&format!("--{id}\""))
+            .unwrap_or_else(|| panic!("The drawing holds {id}."))
+    };
+    let label = svg
+        .find("M2 30H38V40H2Z")
+        .expect("The drawing holds the label.");
+    assert!(at("jar--pellet-liquid") < label);
+    let pellet = &svg[at("jar--pellet-liquid")..];
+    let pellet = &pellet[..pellet.find('>').expect("The pellet's tag closes.")];
+    assert!(pellet.to_uppercase().contains("#8A6A2A"), "{pellet}");
+}
+
+#[test]
+fn a_liquid_carrying_all_of_itself_or_sinking_upwards_does_not_build() {
+    let registry = registry();
+    let theme = theme();
+    for (carried, expected) in [
+        (
+            Carried {
+                share: 1.0,
+                ..suspension().carries.expect("It carries.")
+            },
+            LiquidError::Share(1.0),
+        ),
+        (
+            Carried {
+                sedimentation: -1.0,
+                ..suspension().carries.expect("It carries.")
+            },
+            LiquidError::Sedimentation(-1.0),
+        ),
+    ] {
+        let built = SceneBuilder::new(
+            "wrong",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(1),
+            &registry,
+            &theme,
+        )
+        .instance_spec(jar().liquid(Liquid {
+            carries: Some(carried),
+            ..Liquid::default()
+        }))
+        .build();
+        assert!(
+            matches!(&built, Err(BuildError::Liquid { error, .. }) if *error == expected),
+            "{:?}",
+            built.err()
+        );
+    }
+}

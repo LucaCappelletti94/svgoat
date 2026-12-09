@@ -12,7 +12,7 @@ use crate::animation::{Placement, parse_easing};
 use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
-use crate::liquid::{LIQUID_PART, Sloshing, Surface};
+use crate::liquid::{Instant, LIQUID_PART, Sediment, Sloshing, Swing};
 use crate::mechanics::fracture::{self, Break};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
 use crate::mechanics::world::{
@@ -175,9 +175,19 @@ pub(super) struct Model {
     pub(super) bends: BTreeMap<usize, Vec<Bend>>,
     /// How the bodies of each modelled instance move at the start and at the end.
     pub(super) states: BTreeMap<usize, (Option<Bodies>, Option<Bodies>)>,
-    /// Times of the keys of the model, and the surfaces of the liquid of each modelled container
-    /// at them with how it moves at the end, by instance.
-    pub(super) liquids: BTreeMap<usize, (Vec<f64>, Sloshing)>,
+    /// The liquid of each modelled container, by instance.
+    pub(super) liquids: BTreeMap<usize, Modelled>,
+}
+
+/// The liquid of a modelled container at the keys of the model.
+#[derive(Clone)]
+pub(super) struct Modelled {
+    /// Times of the keys.
+    pub(super) times: Vec<f64>,
+    /// Its surfaces and where what it carries lies at them, with how it moves at the end.
+    pub(super) sloshing: Sloshing,
+    /// How it moves and where what it carries lies at each key.
+    pub(super) states: Vec<(Option<Swing>, Option<Sediment>)>,
 }
 
 /// The mechanics of `mechanics` that bear on part `part` drawn alone as `info`, the part's own
@@ -731,7 +741,7 @@ impl Compositor<'_> {
                     .as_deref()
                     .is_some_and(|part| absent.iter().any(|gone| nested(info, part, gone)))
             });
-            let liquid = placed.spec.liquid.unwrap_or_default();
+            let liquid = placed.spec.liquid.clone().unwrap_or_default();
             let vessel = self.vessel(source);
             if let Some((vessel, part)) = &vessel {
                 rig::validate_liquid(&liquid)
@@ -861,16 +871,20 @@ impl Compositor<'_> {
                     containers.push((source, mount));
                     if let Some((vessel, part)) = vessel {
                         let slot = Slot::Part(source, LIQUID_PART.to_owned());
-                        let amounts = (0..=frames)
+                        let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
+                        let boundaries = (0..=frames)
                             .map(|frame| {
-                                vessel.area_within(&Self::liquid_bounds(
-                                    &tracks,
-                                    &slot,
-                                    part,
-                                    boundary(frame),
-                                ))
+                                let time = boundary(frame);
+                                let at = self.holder_frame(source, time, &pose).apply(info.pivot);
+                                (
+                                    vessel.area_within(&Self::liquid_bounds(
+                                        &tracks, &slot, part, time,
+                                    )),
+                                    self.whirled(source, time, at, &pose),
+                                )
                             })
                             .collect();
+                        let full = vessel.area_within(&part.bounds.corners());
                         world.pools.push(Pool::new(
                             liquid,
                             vessel,
@@ -880,8 +894,9 @@ impl Compositor<'_> {
                                 drawing: rig.drawing,
                                 pivot: info.pivot,
                             },
-                            amounts,
-                            placed.spec.swing.as_ref(),
+                            boundaries,
+                            full,
+                            (placed.spec.swing.as_ref(), placed.spec.sediment.as_ref()),
                         ));
                         pools.push(source);
                     }
@@ -964,11 +979,13 @@ impl Compositor<'_> {
         };
         let mut snapshots: Vec<(f64, Vec<Placing>)> = vec![(0.0, placings(&world))];
         world.ready_pools(0);
-        let mut poured: Vec<Vec<Option<Surface>>> = world
+        let mut poured: Vec<Vec<Option<Instant>>> = world
             .pools
             .iter()
-            .map(|pool| vec![pool.surface()])
+            .map(|pool| vec![pool.instant()])
             .collect();
+        let mut liquid_states: Vec<Vec<(Option<Swing>, Option<Sediment>)>> =
+            world.pools.iter().map(|pool| vec![pool.state()]).collect();
         let mut crossings: Vec<Crossing> = Vec::new();
         let mut inside_before: BTreeMap<usize, usize> = BTreeMap::new();
         for frame in 0..frames {
@@ -1181,16 +1198,28 @@ impl Compositor<'_> {
             inside_before = inside_now;
             if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {
                 snapshots.push((end, placings(&world)));
-                for (surfaces, pool) in poured.iter_mut().zip(&world.pools) {
-                    surfaces.push(pool.surface());
+                for ((instants, states), pool) in
+                    poured.iter_mut().zip(&mut liquid_states).zip(&world.pools)
+                {
+                    instants.push(pool.instant());
+                    states.push(pool.state());
                 }
             }
         }
         let times: Vec<f64> = snapshots.iter().map(|(time, _)| *time).collect();
-        for ((&source, surfaces), pool) in pools.iter().zip(poured).zip(&world.pools) {
+        for (((&source, instants), states), pool) in pools
+            .iter()
+            .zip(poured)
+            .zip(liquid_states)
+            .zip(&world.pools)
+        {
             self.model.liquids.insert(
                 source,
-                (times.clone(), Sloshing::new(surfaces, pool.swing())),
+                Modelled {
+                    times: times.clone(),
+                    sloshing: pool.sloshing(instants),
+                    states,
+                },
             );
         }
 
@@ -1268,6 +1297,7 @@ impl Compositor<'_> {
                 asset: made.asset,
                 placement: made.placement,
                 mount: None,
+                from: None,
             });
             self.swap(index, made.time, true);
         }

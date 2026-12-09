@@ -17,7 +17,6 @@ pub fn register(registry: &mut Registry) {
         ("settle", Motion::Settle),
         ("shake", Motion::Shake),
         ("spin", Motion::Spin),
-        ("separate", Motion::Separate),
         ("pour", Motion::Pour),
         ("dispense", Motion::Dispense),
         ("fill", Motion::Fill),
@@ -36,7 +35,6 @@ enum Motion {
     Settle,
     Shake,
     Spin,
-    Separate,
     Pour,
     Dispense,
     Fill,
@@ -70,7 +68,6 @@ impl Animation for Motion {
             Self::Fill | Self::Drain => {
                 TargetReq::new("container").part(selected_part(params, "liquid"))
             }
-            Self::Separate => TargetReq::new("container").part("liquid"),
             Self::Wither => TargetReq::new("subject").part("solid"),
             Self::Scan => {
                 return Requirements::exactly(vec![
@@ -107,10 +104,11 @@ impl Animation for Motion {
             Self::Spin => vec![
                 text_parameter("part", "rotor", "Rotating part."),
                 number_parameter("turns", 6.0, "Total revolutions."),
-            ],
-            Self::Separate => vec![
-                text_parameter("pellet", "role:ink/60", "Bottom layer paint token."),
-                text_parameter("supernatant", "role:ink/15", "Upper layer paint token."),
+                text_parameter(
+                    "axis",
+                    "out",
+                    "`out` of the drawing, or `upright` in it as a rotor drawn in section.",
+                ),
             ],
             Self::Pour | Self::Dispense | Self::Fill | Self::Drain => {
                 let draining = matches!(self, Self::Drain);
@@ -169,7 +167,6 @@ impl Animation for Motion {
             }
             Self::Shake => shake(context),
             Self::Spin => spin(context),
-            Self::Separate => separate(context),
             Self::Pour | Self::Dispense => transfer(context, matches!(self, Self::Dispense)),
             Self::Fill | Self::Drain => {
                 let draining = matches!(self, Self::Drain);
@@ -280,59 +277,25 @@ fn shake(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
 fn spin(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let part = context.text("part", "rotor");
     let angle = finite(context, "turns", 6.0)? * 360.0;
-    context.change(
-        TargetPath::Part(0, part.into()),
-        Prop::Rotate,
-        vec![
-            Key::new(context.start(), 0.0).eased(Easing::Quadratic(Ease::In)),
-            Key::new(context.at(0.2), angle * 0.125),
-            Key::new(context.at(0.8), angle * 0.875).eased(Easing::Quadratic(Ease::Out)),
-            Key::new(context.end(), angle),
-        ],
-    );
+    let turns = vec![
+        Key::new(context.start(), 0.0).eased(Easing::Quadratic(Ease::In)),
+        Key::new(context.at(0.2), angle * 0.125),
+        Key::new(context.at(0.8), angle * 0.875).eased(Easing::Quadratic(Ease::Out)),
+        Key::new(context.end(), angle),
+    ];
+    match context.text("axis", "out") {
+        "out" => context.change(TargetPath::Part(0, part.into()), Prop::Rotate, turns),
+        "upright" => context.whirl(TargetPath::Part(0, part.into()), turns),
+        axis => {
+            return Err(AnimError(format!(
+                "`axis` is `{axis}`, neither `out` nor `upright`"
+            )));
+        }
+    }
     context.change(
         TargetPath::Part(0, part.into()),
         Prop::Opacity,
         keys(context, &[(0.0, 1.0), (0.2, 0.45), (0.8, 0.45), (1.0, 1.0)]),
-    );
-    Ok(())
-}
-
-fn part_bounds(context: &AnimationContext<'_>, part: &str) -> Result<Rect, AnimError> {
-    context
-        .target(0)?
-        .asset
-        .info()
-        .part(part)
-        .map(|part| part.bounds)
-        .ok_or_else(|| AnimError(format!("missing part `{part}`")))
-}
-
-fn separate(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-    let bounds = part_bounds(context, "liquid")?;
-    for (name, default, top, height) in [
-        ("pellet", "role:ink/60", 0.8, 0.2),
-        ("supernatant", "role:ink/15", 0.0, 0.8),
-    ] {
-        let layer = Rect::new(
-            bounds.x,
-            bounds.y + bounds.height * top,
-            bounds.width,
-            bounds.height * height,
-        );
-        let mut overlay = Overlay::drawing(rectangle(layer, context.text(name, default))).on(0);
-        overlay.slots.clone_from(context.target(0)?.slots);
-        let path = context.overlay(overlay);
-        context.set(
-            path,
-            Prop::Opacity,
-            keys(context, &[(0.0, 0.0), (1.0, 1.0)]),
-        );
-    }
-    context.set(
-        TargetPath::Part(0, "liquid".into()),
-        Prop::Opacity,
-        keys(context, &[(0.0, 1.0), (1.0, 0.0)]),
     );
     Ok(())
 }
