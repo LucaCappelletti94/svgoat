@@ -207,7 +207,7 @@ pub(crate) struct Joint {
     /// Inverse of the stiffness pulling the anchors together, zero for a pin.
     pub(crate) linear_compliance: f64,
     pub(crate) linear_damping: f64,
-    /// Inverse of the rotational stiffness.
+    /// Inverse of the rotational stiffness, infinite for a joint free to turn.
     pub(crate) compliance: f64,
     /// Damps how fast the child turns from its set, not how fast the set itself moves.
     pub(crate) damping: f64,
@@ -575,11 +575,56 @@ pub(crate) struct World {
     candidates: Vec<(usize, usize)>,
     /// Damping of each tree of bodies the active joints hold together, over this frame.
     dampers: Vec<Damper>,
+    /// Joints by which a keyed body pulls a point of a tree, left out of the trees the dampers
+    /// damp and damped on their own.
+    pulls: Vec<usize>,
 }
 
 impl World {
     /// Seconds of one frame, at whose boundaries keyed placings are given.
     pub(crate) const FRAME: f64 = 1.0 / 600.0;
+
+    /// Adds a keyed body on the point `offset` from the centre of mass of `body` as drawn, keyed
+    /// there at `frames` + 1 frame boundaries, and an inactive joint free to turn by which it pulls
+    /// that point on a spring of `stiffness` damped by `damping`, rigid at infinite stiffness. Gives
+    /// the joint.
+    pub(crate) fn add_pull(
+        &mut self,
+        body: usize,
+        offset: Point,
+        (stiffness, damping): (f64, f64),
+        frames: usize,
+    ) -> usize {
+        let pulled = &self.bodies[body];
+        let placing = Placing {
+            position: pulled.placing.apply(offset),
+            angle: 0.0,
+        };
+        let mut anchor = Body::new(1.0, 1.0, placing.position, placing, Vec::new());
+        anchor.group = pulled.group;
+        anchor.instance = pulled.instance;
+        anchor.keyed = Some(vec![placing; frames + 1]);
+        self.bodies.push(anchor);
+        self.joints.push(Joint {
+            parent: self.bodies.len() - 1,
+            child: body,
+            parent_anchor: Point::default(),
+            child_anchor: offset,
+            offset: Point::default(),
+            linear_compliance: 1.0 / stiffness,
+            linear_damping: damping,
+            compliance: f64::INFINITY,
+            damping: 0.0,
+            set: 0.0,
+            rest: 0.0,
+            yield_angle: f64::INFINITY,
+            flow: 0.0,
+            hardening: 0.0,
+            active: false,
+        });
+        self.pulls.push(self.joints.len() - 1);
+        self.joints.len() - 1
+    }
 
     /// Leaves every pair of bodies of different groups that overlap now out of contact until
     /// they come apart, among pairs holding a body of `groups`, or every pair when empty.
@@ -667,7 +712,7 @@ impl World {
         let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.bodies.len()];
         let mut held = vec![false; self.bodies.len()];
         for (index, joint) in self.joints.iter().enumerate() {
-            if joint.active {
+            if joint.active && !self.pulls.contains(&index) {
                 children[joint.parent].push(index);
                 held[joint.child] = true;
             }
@@ -722,6 +767,11 @@ impl World {
         for damper in &self.dampers {
             damper.damp(&mut self.bodies, &self.joints, step);
         }
+        let pulls = std::mem::take(&mut self.pulls);
+        for &pull in &pulls {
+            self.damp_pull(pull, step);
+        }
+        self.pulls = pulls;
         for contact in &contacts {
             self.rub(contact, step);
         }
@@ -738,6 +788,34 @@ impl World {
                 joint.set += moved;
                 joint.flow = moved / step;
             }
+        }
+    }
+
+    /// Slows how fast the point a pull holds moves from its place by the pull's damping over a
+    /// substep of `step` seconds.
+    fn damp_pull(&mut self, index: usize, step: f64) {
+        let joint = &self.joints[index];
+        if !joint.active || joint.linear_damping <= 0.0 {
+            return;
+        }
+        let (parent, child) = (joint.parent, joint.child);
+        let (parent_offset, child_offset) = (
+            turned(joint.parent_anchor, self.bodies[parent].placing.angle),
+            turned(joint.child_anchor, self.bodies[child].placing.angle),
+        );
+        let relative = sub(
+            self.bodies[child].velocity_at(child_offset),
+            self.bodies[parent].velocity_at(parent_offset),
+        );
+        let speed = length(relative);
+        if speed > 1e-12 {
+            let normal = scaled(relative, 1.0 / speed);
+            let weight = self.bodies[parent].weight(parent_offset, normal)
+                + self.bodies[child].weight(child_offset, normal);
+            let rate = joint.linear_damping * step;
+            let impulse = scaled(normal, -rate * speed / (1.0 + rate * weight));
+            self.bodies[child].kick(child_offset, impulse);
+            self.bodies[parent].kick(parent_offset, scaled(impulse, -1.0));
         }
     }
 
@@ -764,9 +842,11 @@ impl World {
             let weight = self.bodies[parent].weight(parent_offset, normal)
                 + self.bodies[child].weight(child_offset, normal);
             let softness = joint.linear_compliance / (step * step);
-            let impulse = scaled(normal, -distance / (weight + softness));
-            self.bodies[child].push(child_offset, impulse);
-            self.bodies[parent].push(parent_offset, scaled(impulse, -1.0));
+            if weight + softness > 0.0 {
+                let impulse = scaled(normal, -distance / (weight + softness));
+                self.bodies[child].push(child_offset, impulse);
+                self.bodies[parent].push(parent_offset, scaled(impulse, -1.0));
+            }
         }
         let joint = &self.joints[index];
         let weight = self.bodies[parent].inverse_inertia() + self.bodies[child].inverse_inertia();

@@ -37,7 +37,7 @@ pub use compile::{RenderCtx, Repeat};
 pub use composite::{Composite, CompositeStep};
 pub use diagnostic::{
     BuildError, Built, CameraError, CompositeError, Diagnostic, DiagnosticCode, MechanicsError,
-    PlaceError, ReleaseError, Severity,
+    PlaceError, PullError, ReleaseError, Severity,
 };
 pub use geom::{Point, Rect, ViewBox};
 pub use mechanics::{Bodies, Hinge, Hold, JointState, Mechanics, PartMechanics};

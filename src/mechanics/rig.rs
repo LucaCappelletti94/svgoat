@@ -281,6 +281,19 @@ impl Rig {
     pub(crate) fn root(&self) -> usize {
         self.regions[&None].bodies[0]
     }
+
+    /// Body drawing the point `point` in asset units, which `part` draws outside its own parts,
+    /// or the drawing outside parts when `None`.
+    #[expect(
+        clippy::ref_option,
+        reason = "regions are keyed by owned part names, looked up here without a copy"
+    )]
+    pub(crate) fn owner(&self, part: &Option<String>, point: Point) -> usize {
+        match part {
+            Some(name) if !self.regions.contains_key(part) => self.carriers[name],
+            _ => self.regions[part].body_at(point),
+        }
+    }
 }
 
 /// Map from asset units to the scene of what a body drawn with its centre of mass at `drawn`
@@ -535,10 +548,6 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         carriers.insert(part.name.clone(), carrier);
     }
     rig.carriers = carriers;
-    let owner = |rig: &Rig, part: &Option<String>, point: Point| match part {
-        Some(name) if !rig.regions.contains_key(part) => rig.carriers[name],
-        _ => rig.regions[part].body_at(point),
-    };
 
     let mut masses = vec![Samples::default(); count];
     let mut widths: BTreeMap<Option<String>, Vec<(f64, f64)>> = BTreeMap::new();
@@ -578,7 +587,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                 if (shape.filled && inside(corners.iter().map(Vec::as_slice), point))
                     || (half > 0.0 && near(&runs, point, half))
                 {
-                    let body = owner(&rig, &shape.part, point) - base;
+                    let body = rig.owner(&shape.part, point) - base;
                     let area = cell * scale * scale;
                     let mass = density * area;
                     let placed = placement.apply(point);
@@ -609,7 +618,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             let mut grouped: BTreeMap<usize, Vec<Point>> = BTreeMap::new();
             for point in densified(run, *closed, longest) {
                 let points = grouped
-                    .entry(owner(&rig, &shape.part, point) - base)
+                    .entry(rig.owner(&shape.part, point) - base)
                     .or_default();
                 if half > 0.0 {
                     points.extend((0..8).map(|step| {

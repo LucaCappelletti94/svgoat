@@ -2,22 +2,28 @@
 //! applied and written as the channels and outlines that draw it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 
 use super::{
     Compositor, Frame, InstanceSpec, Mount, Slot, StepSpec, free_pose, thinned, thinned_by,
 };
+use crate::animation::parse_easing;
 use crate::asset::{drawn_shapes, shape_outline, transform_scale};
-use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, Severity};
+use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
 use crate::mechanics::world::{Container, Gust, Placing, World, turned, walls};
 use crate::mechanics::{Bodies, JointState, Mechanics};
-use crate::params::ParamValue;
+use crate::params::{ParamValue, Params};
+use crate::time::Easing;
 use crate::timeline::{Basis, Channel, Contour, Key, Outline, Prop, Track};
 use crate::xml::Element;
 
 /// Step that blows wind on the bodies of its targets.
 pub(super) const WIND: &str = "wind";
+
+/// Step that pulls a point of its target to a place and lets go.
+pub(super) const PULL: &str = "pull";
 
 /// World frames between two keys written.
 const FRAMES_PER_KEY: usize = 10;
@@ -39,6 +45,63 @@ struct Cut {
     time: f64,
 }
 
+/// Where a `pull` step draws its point.
+#[derive(Clone, Copy)]
+enum Place {
+    /// A place in the scene.
+    To(Point),
+    /// An offset from where the point lies as the pull starts.
+    By(Point),
+}
+
+/// A point of a modelled instance a `pull` step draws to a place over its span.
+struct Pull {
+    instance: usize,
+    /// Name of the anchor marking the point.
+    point: String,
+    start: f64,
+    end: f64,
+    place: Place,
+    easing: Easing,
+    /// Swings per second of the whole instance on the spring of the pull, rigid when absent.
+    ring: Option<f64>,
+    /// Fraction of the damping that would stop that swing without overshoot.
+    damping: f64,
+}
+
+/// Where the pull of `params` draws its point, how it eases there, the swings per second of its
+/// spring, none when rigid, and the fraction of critical damping of that spring.
+fn pull_motion(params: &Params) -> Result<(Place, Easing, Option<f64>, f64), PullError> {
+    let pair = |key: &'static str| match params.get(key) {
+        None => Ok(None),
+        Some(ParamValue::Pair([x, y])) if x.is_finite() && y.is_finite() => {
+            Ok(Some(Point::new(*x, *y)))
+        }
+        Some(_) => Err(PullError::Param(key)),
+    };
+    let place = match (pair("to")?, pair("by")?) {
+        (Some(to), _) => Place::To(to),
+        (None, Some(by)) => Place::By(by),
+        (None, None) => return Err(PullError::NoPlace),
+    };
+    let easing = match params.get("easing") {
+        None => Easing::SMOOTH,
+        Some(ParamValue::Text(text)) => parse_easing(text).ok_or(PullError::Param("easing"))?,
+        Some(_) => return Err(PullError::Param("easing")),
+    };
+    let number = |key: &'static str, valid: fn(f64) -> bool| match params.get(key) {
+        None => Ok(None),
+        Some(ParamValue::Number(value)) if value.is_finite() && valid(*value) => Ok(Some(*value)),
+        Some(_) => Err(PullError::Param(key)),
+    };
+    let ring = number("ring", |ring| ring > 0.0)?;
+    let damping = match (ring, number("damping", |damping| damping >= 0.0)?) {
+        (None, Some(_)) => return Err(PullError::RigidDamping),
+        (_, damping) => damping.unwrap_or(1.0),
+    };
+    Ok((place, easing, ring, damping))
+}
+
 /// What the steps of a scene ask of the model, and what it gives back for drawing.
 #[derive(Default)]
 pub(super) struct Model {
@@ -46,6 +109,8 @@ pub(super) struct Model {
     /// Instances freed of their keys, each with when.
     drops: Vec<(usize, f64)>,
     winds: Vec<Gust>,
+    /// Pulls in the order they start.
+    pulls: Vec<Pull>,
     /// Outlines each bent shape of an instance takes, by instance.
     pub(super) bends: BTreeMap<usize, Vec<Bend>>,
     /// How the bodies of each modelled instance move at the start and at the end.
@@ -358,6 +423,83 @@ impl Compositor<'_> {
         Ok(())
     }
 
+    /// Records the pull of a `pull` step.
+    pub(super) fn pull(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+        let [name] = step.targets.as_slice() else {
+            return Err(BuildError::TargetCount {
+                scene: self.scene.clone(),
+                animation: PULL.to_owned(),
+                got: step.targets.len(),
+                expected: "1".to_owned(),
+            });
+        };
+        let target = self.find_instance(index, name)?;
+        let fail = |error| BuildError::Pull {
+            scene: self.scene.clone(),
+            step: index,
+            instance: name.clone(),
+            error,
+        };
+        if !self.modelled(target) {
+            return Err(fail(PullError::Unmodelled));
+        }
+        if self.model.cuts.iter().any(|cut| cut.piece == target) {
+            return Err(fail(PullError::Piece));
+        }
+        if step.end - step.start <= 1e-9 {
+            return Err(fail(PullError::Instant));
+        }
+        let Some(ParamValue::Text(point)) = step.params.get("point") else {
+            return Err(fail(PullError::Param("point")));
+        };
+        let placed = &self.instances[target];
+        let info = placed.asset.info();
+        if !info.anchors.contains_key(point) {
+            return Err(BuildError::MissingPart {
+                scene: self.scene.clone(),
+                animation: PULL.to_owned(),
+                instance: name.clone(),
+                kind: "anchor",
+                name: point.clone(),
+            });
+        }
+        if let Some(part) = info.parts.iter().find(|part| part.anchors.contains(point))
+            && placed
+                .spec
+                .released
+                .iter()
+                .any(|gone| nested(info, &part.name, gone))
+        {
+            return Err(fail(PullError::CutOff {
+                point: point.clone(),
+                part: part.name.clone(),
+            }));
+        }
+        let (place, easing, ring, damping) = pull_motion(&step.params).map_err(fail)?;
+        if let Some(other) = self.model.pulls.iter().find(|other| {
+            other.instance == target
+                && other.point == *point
+                && other.start < step.end - 1e-9
+                && step.start < other.end - 1e-9
+        }) {
+            return Err(fail(PullError::Overlapping {
+                start: other.start,
+                end: other.end,
+            }));
+        }
+        self.model.pulls.push(Pull {
+            instance: target,
+            point: point.clone(),
+            start: step.start,
+            end: step.end,
+            place,
+            easing,
+            ring,
+            damping,
+        });
+        Ok(())
+    }
+
     /// Fails when a modelled instance of `sources` rides another, is scaled by its pose or a step,
     /// or has a part keyed.
     fn check_model(&self, sources: &[usize]) -> Result<(), BuildError> {
@@ -559,6 +701,39 @@ impl Compositor<'_> {
             );
         }
         world.gusts.clone_from(&self.model.winds);
+        // Body each pull holds, the point as an offset from its centre of mass as drawn, and the
+        // joint pulling it.
+        let pulled: Vec<(usize, Point, usize)> = self
+            .model
+            .pulls
+            .iter()
+            .map(|pull| {
+                let rig = &rigs[&pull.instance];
+                let info = self.instances[pull.instance].asset.info();
+                let drawn = info.anchors[&pull.point];
+                let part = info
+                    .parts
+                    .iter()
+                    .find(|part| part.anchors.contains(&pull.point))
+                    .map(|part| part.name.clone());
+                let body = rig.owner(&part, drawn);
+                let (at, centre) = (rig.drawing.apply(drawn), world.bodies[body].drawn);
+                let offset = Point::new(at.x - centre.x, at.y - centre.y);
+                let spring = pull.ring.map_or((f64::INFINITY, 0.0), |ring| {
+                    let mass: f64 = rig
+                        .regions
+                        .values()
+                        .flat_map(|region| &region.bodies)
+                        .map(|&body| world.bodies[body].mass)
+                        .sum();
+                    let stiffness = mass * (TAU * ring).powi(2);
+                    (stiffness, 2.0 * pull.damping * (stiffness * mass).sqrt())
+                });
+                (body, offset, world.add_pull(body, offset, spring, frames))
+            })
+            .collect();
+        // Place each pull draws its point to, once it has started.
+        let mut destinations: Vec<Option<Point>> = vec![None; pulled.len()];
 
         let mut cuts: Vec<&Cut> = self.model.cuts.iter().collect();
         cuts.sort_by(|first, second| first.time.total_cmp(&second.time));
@@ -607,6 +782,44 @@ impl Compositor<'_> {
                     None => world.bodies[rig.root()].keyed = None,
                 }
                 dropped += 1;
+            }
+            for (index, pull) in self.model.pulls.iter().enumerate() {
+                let (body, offset, joint) = pulled[index];
+                if destinations[index].is_none() && pull.start <= time + 1e-9 {
+                    let carried = self.model.pulls[..index]
+                        .iter()
+                        .zip(&destinations)
+                        .find(|(other, _)| {
+                            other.instance == pull.instance
+                                && other.point == pull.point
+                                && (other.end - pull.start).abs() <= 1e-9
+                        })
+                        .and_then(|(_, place)| *place);
+                    let from = carried.unwrap_or_else(|| world.bodies[body].placing.apply(offset));
+                    let to = match pull.place {
+                        Place::To(to) => to,
+                        Place::By(by) => Point::new(from.x + by.x, from.y + by.y),
+                    };
+                    destinations[index] = Some(to);
+                    let lapse = pull.end - pull.start;
+                    let keyed = (0..=frames)
+                        .map(|frame| {
+                            let progress = ((boundary(frame) - pull.start) / lapse).clamp(0.0, 1.0);
+                            let eased = pull.easing.apply(progress);
+                            Placing {
+                                position: Point::new(
+                                    from.x + (to.x - from.x) * eased,
+                                    from.y + (to.y - from.y) * eased,
+                                ),
+                                angle: 0.0,
+                            }
+                        })
+                        .collect();
+                    let anchor = world.joints[joint].parent;
+                    world.bodies[anchor].keyed = Some(keyed);
+                }
+                world.joints[joint].active =
+                    destinations[index].is_some() && time + 1e-9 < pull.end;
             }
             let end = boundary(frame + 1);
             world.frame(time, end - time, frame);

@@ -35,7 +35,7 @@ use crate::xml::{Element, Node, Svg};
 
 mod bodies;
 
-use bodies::{Model, WIND, bend};
+use bodies::{Model, PULL, WIND, bend};
 
 /// A playable, chainable unit.
 pub trait Scene: Send + Sync {
@@ -2253,6 +2253,9 @@ impl<'a> Compositor<'a> {
         let scene = self.scene.clone();
         if step.animation == WIND {
             return self.wind(index, step);
+        }
+        if step.animation == PULL {
+            return self.pull(index, step);
         }
         if step.animation == RELEASE {
             return self.release(index, step);

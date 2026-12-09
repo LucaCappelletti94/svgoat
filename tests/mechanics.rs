@@ -9,23 +9,26 @@ use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Timeline;
 use svgoat::{
     BuildError, Built, DiagnosticCode, Hinge, Hold, InstanceSpec, Mechanics, MechanicsError,
-    Params, Point, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    Params, Point, PullError, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
 /// A stem on its foot that bears a branch, and the branch a round load of the given radius
-/// hanging from its tip. Stem and branch draw the spines they bend along.
+/// hanging from its tip. Stem and branch draw the spines they bend along, the stem marks its top
+/// `top` and the load its middle `grip`.
 fn plant(radius: f64) -> SvgAsset {
+    let centre = 110.0 + radius;
     let drawing = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
 <circle id="anchor-origin" cx="120" cy="220" r="1"/>
 <circle id="anchor-pivot-load" cx="190" cy="110" r="1"/>
 <g id="part-stem"><path d="M117 220L117 80L123 80L123 220Z" fill="role:ink"/>
 <path id="spine-stem" d="M120 220L120 80" fill="none"/>
+<circle id="anchor-top" cx="120" cy="80" r="1"/>
 <g id="part-branch"><path d="M120 117L190 107L190 113L120 123Z" fill="role:ink"/>
 <path id="spine-branch" d="M120 120L190 110" fill="none"/>
-<g id="part-load"><circle cx="190" cy="{}" r="{radius}" fill="role:ink"/></g></g></g>
-</svg>"#,
-        110.0 + radius
+<g id="part-load"><circle cx="190" cy="{centre}" r="{radius}" fill="role:ink"/>
+<circle id="anchor-grip" cx="190" cy="{centre}" r="1"/></g></g></g>
+</svg>"#
     );
     SvgAsset::parse(&drawing).expect("The plant parses.")
 }
@@ -868,4 +871,263 @@ fn a_part_whirled_past_half_a_turn_turns_on_across_the_seam() {
     .expect("The continued scene builds.")
     .output;
     assert_eq!(first.exit_state().diff(next.entry_state(), 0.5), []);
+}
+
+/// A `pull` of anchor `point` of the plant from `start` to `end` with `params`.
+fn pull(point: &str, start: f64, end: f64, params: Params) -> (&'static str, f64, f64, Params) {
+    ("pull", start, end, params.with("point", point))
+}
+
+#[test]
+fn a_pulled_top_follows_its_place_holds_still_and_springs_back_unless_the_stem_yields() {
+    let bent = |mechanics: Mechanics| {
+        let built = planted(
+            24.0,
+            mechanics.damping(0.6),
+            6,
+            &[
+                pull("top", 0.5, 1.0, Params::new().with("by", [30.0, 6.0])),
+                pull("top", 1.0, 1.5, Params::new().with("by", [0.0, 0.0])),
+            ],
+        )
+        .expect("The scene builds.");
+        let timeline = built.output.timeline();
+        let start = top(timeline, 0.0);
+        let reached = top(timeline, 1.0);
+        let drift = instants(1.0, 1.5)
+            .map(|instant| top(timeline, instant).distance(reached))
+            .fold(0.0, f64::max);
+        let moved = Point::new(reached.x - start.x, reached.y - start.y);
+        (moved, drift, top(timeline, 6.0).distance(start))
+    };
+    let elastic = bent(hinged());
+    let yielding = bent(hinged().yield_strain(0.01));
+    assert!(
+        elastic.0.distance(Point::new(30.0, 6.0)) < 2.0,
+        "the top is pulled by {:?}",
+        elastic.0
+    );
+    assert!(elastic.1 < 0.5, "the held top drifts by {}", elastic.1);
+    assert!(
+        elastic.2 < 1.0,
+        "the elastic stem comes back to {}",
+        elastic.2
+    );
+    assert!(yielding.2 > 10.0, "the yielding stem keeps {}", yielding.2);
+}
+
+#[test]
+fn a_soft_pull_lags_its_place_where_a_stiff_one_follows_it() {
+    let lag = |ring: f64| {
+        let built = planted(
+            24.0,
+            hinged().damping(0.6),
+            2,
+            &[pull(
+                "top",
+                0.5,
+                1.0,
+                Params::new().with("by", [30.0, 6.0]).with("ring", ring),
+            )],
+        )
+        .expect("The scene builds.");
+        let timeline = built.output.timeline();
+        let (start, reached) = (top(timeline, 0.0), top(timeline, 1.0));
+        Point::new(reached.x - start.x, reached.y - start.y).distance(Point::new(30.0, 6.0))
+    };
+    let (stiff, soft) = (lag(20.0), lag(2.0));
+    assert!(stiff < 2.0, "the stiff pull lags by {stiff}");
+    assert!(soft > 5.0, "the soft pull lags by {soft}");
+}
+
+#[test]
+fn a_pull_starting_as_one_of_its_point_ends_carries_on_from_its_place() {
+    let soft = || Params::new().with("ring", 2.0);
+    let travel = pull("top", 0.5, 1.0, soft().with("by", [30.0, 6.0]));
+    let chained = |key: &str, place: [f64; 2]| {
+        planted(
+            24.0,
+            hinged().damping(0.6),
+            3,
+            &[
+                travel.clone(),
+                pull("top", 1.0, 3.0, soft().with(key, place)),
+            ],
+        )
+        .expect("The scene builds.")
+        .output
+    };
+    let still = chained("by", [0.0, 0.0]);
+    let corners = [0.01, -0.01].map(|side| {
+        corner(
+            still.timeline(),
+            &STEM,
+            "plant--bend-0",
+            Point::new(side, -1.0),
+            0.5,
+        )
+    });
+    // The top anchor lies midway between the two top corners of the stem.
+    let start = Point::new(
+        corners[0].x.midpoint(corners[1].x),
+        corners[0].y.midpoint(corners[1].y),
+    );
+    let placed = chained("to", [start.x + 30.0, start.y + 6.0]);
+    for instant in instants(1.0, 3.0) {
+        let apart = top(still.timeline(), instant).distance(top(placed.timeline(), instant));
+        assert!(apart < 0.1, "the tops lie {apart} apart at {instant} s");
+    }
+}
+
+#[test]
+fn a_part_cut_off_while_pulled_hangs_on_the_pull_until_it_lets_go() {
+    let built = planted(
+        24.0,
+        hinged().damping(0.6),
+        3,
+        &[
+            pull("grip", 0.5, 2.0, Params::new().with("by", [-20.0, 0.0])),
+            cut_at_one(),
+        ],
+    )
+    .expect("The scene builds.");
+    let timeline = built.output.timeline();
+    let track = &timeline.tracks["berry"];
+    let middle = Point::new(track.pivot.x, track.pivot.y + 24.0);
+    let height = |instant: f64| posed(timeline, &["berry"], instant).apply(middle).y;
+    let sunk = instants(1.0, 2.0)
+        .map(|instant| (height(instant) - height(1.0)).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        sunk < 0.5,
+        "the middle of the berry sinks by {sunk} while pulled"
+    );
+    let fallen = height(2.4) - height(2.0);
+    assert!(fallen > 50.0, "the berry falls by {fallen} once let go");
+}
+
+#[test]
+fn a_pull_naming_no_anchor_no_place_or_a_point_already_pulled_fails_the_build() {
+    let by = || Params::new().with("by", [10.0, 0.0]);
+    assert!(matches!(
+        planted(4.0, hinged(), 2, &[pull("nowhere", 0.5, 1.0, by())]),
+        Err(BuildError::MissingPart { kind: "anchor", name, .. }) if name == "nowhere"
+    ));
+    for (steps, expected) in [
+        (
+            vec![pull("top", 0.5, 1.0, Params::new())],
+            PullError::NoPlace,
+        ),
+        (
+            vec![pull("top", 0.5, 1.0, by().with("damping", 1.0))],
+            PullError::RigidDamping,
+        ),
+        (
+            vec![pull("top", 0.5, 1.0, by().with("ring", 0.0))],
+            PullError::Param("ring"),
+        ),
+        (
+            vec![pull("top", 0.5, 1.0, Params::new().with("by", 10.0))],
+            PullError::Param("by"),
+        ),
+        (
+            vec![pull("top", 0.5, 1.0, by().with("easing", "wobbly"))],
+            PullError::Param("easing"),
+        ),
+        (
+            vec![pull("top", 0.5, 1.0, by()), pull("top", 0.8, 1.2, by())],
+            PullError::Overlapping {
+                start: 0.5,
+                end: 1.0,
+            },
+        ),
+        (vec![("pull", 0.5, 1.0, by())], PullError::Param("point")),
+        (
+            vec![("pull", 0.5, 1.0, by().with("point", 3.0))],
+            PullError::Param("point"),
+        ),
+        (
+            vec![pull("top", 0.5, 1.0, by().with("easing", 2.0))],
+            PullError::Param("easing"),
+        ),
+        (vec![pull("top", 1.0, 1.0, by())], PullError::Instant),
+    ] {
+        match planted(4.0, hinged(), 2, &steps) {
+            Err(BuildError::Pull { error, .. }) => assert_eq!(error, expected),
+            other => panic!("{expected:?} builds as {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+#[test]
+fn a_pull_on_a_plant_without_mechanics_a_piece_or_a_part_cut_off_before_fails_the_build() {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("plant".to_owned(), plant(24.0));
+    let grip = || Params::new().with("point", "grip").with("by", [10.0, 0.0]);
+    let scene = |seconds: u64| {
+        SceneBuilder::new(
+            "pulled",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(seconds),
+            &registry,
+            &theme,
+        )
+    };
+    let refused = |built: Result<Built<StandardScene>, BuildError>| match built {
+        Err(BuildError::Pull { error, .. }) => error,
+        other => panic!("the pull builds as {:?}", other.map(|_| ())),
+    };
+    let unmodelled = scene(2)
+        .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]))
+        .step("pull", &["plant"], 0.5, 1.0, grip())
+        .build();
+    assert_eq!(refused(unmodelled), PullError::Unmodelled);
+    assert!(matches!(
+        scene(2)
+            .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
+            .step("pull", &[], 0.5, 1.0, grip())
+            .build(),
+        Err(BuildError::TargetCount { got: 0, .. })
+    ));
+    let (_, start, end, params) = cut_at_one();
+    let piece = scene(2)
+        .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
+        .step("release", &["plant"], start, end, params)
+        .step("pull", &["berry"], 1.2, 1.5, grip())
+        .build();
+    assert_eq!(refused(piece), PullError::Piece);
+    let first = planted(24.0, hinged(), 2, &[cut_at_one()])
+        .expect("The scene builds.")
+        .output;
+    let after = scene(1)
+        .continues(&first)
+        .step("pull", &["plant"], 0.0, 0.5, grip())
+        .build();
+    assert_eq!(
+        refused(after),
+        PullError::CutOff {
+            point: "grip".to_owned(),
+            part: "load".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_pull_on_the_planted_root_leaves_the_plant_as_it_stands() {
+    let standing = planted(24.0, hinged(), 2, &[])
+        .expect("The scene builds.")
+        .output;
+    for params in [
+        Params::new().with("by", [10.0, 0.0]),
+        Params::new().with("by", [0.0, 0.0]).with("ring", 2.0),
+    ] {
+        let pulled = planted(24.0, hinged(), 2, &[pull("origin", 0.5, 1.5, params)])
+            .expect("The scene builds.")
+            .output;
+        for instant in instants(0.0, 2.0) {
+            let apart = top(pulled.timeline(), instant).distance(top(standing.timeline(), instant));
+            assert!(apart < 1e-9, "the tops lie {apart} apart at {instant} s");
+        }
+    }
 }
