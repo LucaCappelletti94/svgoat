@@ -171,8 +171,9 @@ fn grain_shape(drawing: &Element) -> Option<(Point, f64)> {
 
 /// Centres of `count` discs of `radius` packed in rows, as tightly as a disc meets six others or,
 /// where the polygon is too narrow for a shifted row, stacked straight, filling the polygon
-/// `corners` from its lowest point up, clear of the discs `taken` and staying below the side
-/// `opening`, whose normal pointing inside is `inward`, each row filled from its middle out.
+/// `corners` from its lowest point up, clear of the discs `taken` and of the convex polygons
+/// `hulls` and staying below the side `opening`, whose normal pointing inside is `inward`, each
+/// row filled from its middle out.
 fn packed_in(
     corners: &[Point],
     opening: usize,
@@ -180,6 +181,7 @@ fn packed_in(
     radius: f64,
     count: u32,
     taken: &[(Point, f64)],
+    hulls: &[Vec<Point>],
 ) -> Option<Vec<Point>> {
     if count == 0 {
         return Some(Vec::new());
@@ -200,6 +202,7 @@ fn packed_in(
             && taken
                 .iter()
                 .all(|&(centre, other)| point.distance(centre) >= radius + other)
+            && hulls.iter().all(|hull| clear_of(hull, point, radius))
     };
     let (mut left, mut right, mut top, mut bottom) = (
         f64::INFINITY,
@@ -299,12 +302,19 @@ fn stated_places(
     if heap.grains.len() != count as usize {
         return Err(MechanicsError::HeapCount(heap.grains.len(), count));
     }
-    if heap
-        .grains
-        .iter()
-        .any(|grain| !(grain.size.is_finite() && grain.size > 0.0))
-    {
-        return Err(MechanicsError::OutOfRange("size"));
+    for grain in &heap.grains {
+        for (name, holds) in [
+            ("size", grain.size.is_finite() && grain.size > 0.0),
+            ("at", grain.at.iter().all(|value| value.is_finite())),
+            (
+                "velocity",
+                grain.velocity.iter().all(|value| value.is_finite()),
+            ),
+        ] {
+            if !holds {
+                return Err(MechanicsError::OutOfRange(name));
+            }
+        }
     }
     Ok(heap
         .grains
@@ -568,25 +578,12 @@ fn holder_of(
 
 /// Fails on the first setting of `mechanics` a mass of grains cannot take.
 fn checked(mechanics: &Mechanics) -> Result<(), MechanicsError> {
-    let Mechanics {
-        gravity,
-        density,
-        friction,
-        ..
-    } = *mechanics;
     if mechanics.fracture_of(None).is_some() {
         return Err(MechanicsError::FracturedGrains);
     }
-    for (name, holds) in [
-        ("gravity", gravity.is_finite()),
-        ("density", density.is_finite() && density > 0.0),
-        ("friction", friction.is_finite() && friction >= 0.0),
-    ] {
-        if !holds {
-            return Err(MechanicsError::OutOfRange(name));
-        }
-    }
-    Ok(())
+    crate::mechanics::rig::checked(mechanics.gravity, "gravity", |_| true)?;
+    crate::mechanics::rig::checked(mechanics.density, "density", |value| value > 0.0)?;
+    crate::mechanics::rig::checked(mechanics.friction, "friction", |value| value >= 0.0)
 }
 
 /// Puts into `world` grains of mass `mass` moving as `mechanics` says, each `radius` in the scene
@@ -752,8 +749,18 @@ impl Seeded {
     }
 }
 
+/// Whether a disc of `radius` about `point` lies clear of the convex polygon `hull`.
+fn clear_of(hull: &[Point], point: Point, radius: f64) -> bool {
+    !inside([hull], point)
+        && (0..hull.len()).all(|side| {
+            crate::mechanics::rig::distance_to(point, hull[side], hull[(side + 1) % hull.len()])
+                >= radius
+        })
+}
+
 /// Middles of `count` grains spaced `spaced` apart, packed at the bottom of the inside of
-/// `container` of `world`, or about `around` when there is none.
+/// `container` of `world` clear of the grains and of the bodies of other instances there, or
+/// about `around` when there is none.
 fn packed_sites(
     world: &World,
     container: Option<usize>,
@@ -771,6 +778,19 @@ fn packed_sites(
         .iter()
         .map(|grain| (grain.position, grain.radius))
         .collect();
+    let group = world.bodies[world.containers[container].body].group;
+    let hulls: Vec<Vec<Point>> = world
+        .bodies
+        .iter()
+        .filter(|body| body.group != group)
+        .flat_map(|body| {
+            body.hulls.iter().map(|hull| {
+                hull.iter()
+                    .map(|corner| body.placing.apply(*corner))
+                    .collect()
+            })
+        })
+        .collect();
     packed_in(
         &corners,
         world.containers[container].opening,
@@ -778,6 +798,7 @@ fn packed_sites(
         spaced,
         count,
         &taken,
+        &hulls,
     )
     .ok_or(MechanicsError::Overfull(count))
 }
@@ -1138,6 +1159,7 @@ impl Compositor<'_> {
             }
             let first = &powder.outlines[0];
             surface.set("d", path_data(&[closed(first)], &first.corners));
+            surface.set("stroke", "none");
             let clip = clip_id(&id);
             let clip_path = self
                 .inside_clip(powder.container, &clip, powder.placement)
@@ -1200,7 +1222,7 @@ mod tests {
             Point::new(2.5, 20.0),
             Point::new(0.0, 20.0),
         ];
-        let sites = packed_in(&corners, 0, Point::new(0.0, 1.0), 1.0, 9, &[])
+        let sites = packed_in(&corners, 0, Point::new(0.0, 1.0), 1.0, 9, &[], &[])
             .expect("Nine grains fit a column 20 high.");
         for (lower, upper) in sites.iter().zip(&sites[1..]) {
             assert!(

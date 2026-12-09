@@ -552,10 +552,11 @@ impl World {
                 continue;
             };
             let touching = sub(grain.position, scaled(normal, grain.radius));
+            let borne = borne(grain, &self.containers, &self.bodies, &granular.marks);
             meet(
                 &mut granular.grains[grain_index],
                 &mut self.bodies[wall.body],
-                granular.marks[wall.body],
+                (granular.marks[wall.body], borne),
                 touching,
                 normal,
                 depth,
@@ -580,10 +581,11 @@ impl World {
             };
             let touching = sub(grain.position, scaled(normal, grain.radius));
             let body = container.body;
+            let borne = borne(grain, &self.containers, &self.bodies, &granular.marks);
             meet(
                 &mut granular.grains[grain_index],
                 &mut self.bodies[body],
-                granular.marks[body],
+                (granular.marks[body], borne),
                 touching,
                 normal,
                 depth,
@@ -728,7 +730,7 @@ impl World {
                         && inside([corners.as_slice()], grain.position)
                 });
                 if grain.contained.is_some() {
-                    grain.still = 0.0;
+                    grain.wake();
                 }
             }
         }
@@ -746,14 +748,26 @@ impl World {
     }
 }
 
+/// How far the container of `grain` carried the place where it lies since the bodies lay at
+/// `marks`, nothing when it lies loose.
+fn borne(grain: &Grain, containers: &[Container], bodies: &[Body], marks: &[Placing]) -> Point {
+    grain.contained.map_or(Point::default(), |container| {
+        let body = containers[container].body;
+        let placing = bodies[body].placing;
+        let local = turned(sub(grain.position, placing.position), -placing.angle);
+        sub(placing.apply(local), marks[body].apply(local))
+    })
+}
+
 /// Pushes `grain` out along `normal` by its share of `depth` against `body`, which it touches at
 /// `touching`, and pushes and kicks the body back by the rest, holding the grain to the body by
 /// friction against how far it slid over the body since `mark`. A sleeping grain the body does
-/// not wake holds still as the body is pushed off it.
+/// not wake, moving relative to the grain's container `borne` carried it, holds still as the
+/// body is pushed off it.
 fn meet(
     grain: &mut Grain,
     body: &mut Body,
-    mark: Placing,
+    (mark, borne): (Placing, Point),
     touching: Point,
     normal: Point,
     depth: f64,
@@ -765,7 +779,7 @@ fn meet(
     let moved = sub(sub(grain.position, grain.previous), carried);
     let pressing = depth.min((-dot(moved, normal)).max(0.0));
     if grain.sleeping()
-        && (length(scaled(carried, 1.0 / step)) > WAKING_SPEED
+        && (length(sub(carried, borne)) / step > WAKING_SPEED
             || depth > WAKING_DEPTH_SHARE * grain.radius)
     {
         grain.wake();
@@ -822,10 +836,12 @@ fn roll(grain: &mut Grain, friction: f64, pressing: f64) {
 fn touch(one: &mut Grain, other: &mut Grain, step: f64) {
     let gap = sub(other.position, one.position);
     let distance = length(gap);
-    if distance <= 1e-12 {
-        return;
-    }
-    let normal = scaled(gap, 1.0 / distance);
+    // Grains lying on one place are parted upwards.
+    let normal = if distance > 1e-12 {
+        scaled(gap, 1.0 / distance)
+    } else {
+        Point::new(0.0, -1.0)
+    };
     if distance < (one.radius + other.radius) * (1.0 + PAIR_MARGIN) {
         wake_unheld(one, other, normal);
         wake_unheld(other, one, scaled(normal, -1.0));
