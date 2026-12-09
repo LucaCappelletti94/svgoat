@@ -1,7 +1,7 @@
 //! Motions whose beats lie a fixed number of seconds from the two ends of their step, one stretch
 //! between them taking whatever the step leaves. A step shorter than the beats fails the build.
 
-use super::motions::{part_or_root, subject_with_part};
+use super::motions::part_or_root;
 use crate::animation::{
     AnimError, Animation, AnimationContext, ParamKind, ParamSpec, Requirements, TargetPath,
     TargetReq,
@@ -14,8 +14,7 @@ use crate::time::Easing;
 use crate::timeline::{Key, Prop};
 
 /// Registers `pop`, `drop-in`, `seat`, `read-code`, `cap-on`, `cap-off`, `frame`, `focus`,
-/// `shutter`, `print`, `nod`, `wet`, `fold`, `wipe`, `toss`, `twinkle`, `slice`, `recoil` and
-/// `catch`.
+/// `shutter`, `print`, `nod`, `wet`, `fold`, `wipe`, `toss`, `twinkle` and `slice`.
 pub fn register(registry: &mut Registry) {
     registry
         .register_animation("pop", Pop)
@@ -34,14 +33,12 @@ pub fn register(registry: &mut Registry) {
         .register_animation("wipe", Wipe)
         .register_animation("toss", Toss)
         .register_animation("twinkle", Twinkle)
-        .register_animation("slice", Slice)
-        .register_animation("recoil", Recoil)
-        .register_animation("catch", Catch);
+        .register_animation("slice", Slice);
 }
 
 const GLIDE: Easing = Easing::CubicBezier(0.65, 0.0, 0.35, 1.0);
 const ARRIVE: Easing = Easing::CubicBezier(0.22, 1.0, 0.36, 1.0);
-pub(super) const SWAY: Easing = Easing::CubicBezier(0.37, 0.0, 0.63, 1.0);
+const SWAY: Easing = Easing::CubicBezier(0.37, 0.0, 0.63, 1.0);
 const GRAVITY: Easing = Easing::CubicBezier(0.333, 0.0, 0.667, 0.333);
 const TURNING: Easing = Easing::CubicBezier(0.45, 0.0, 0.25, 1.0);
 
@@ -88,8 +85,6 @@ const APPROACH: f64 = 0.65;
 const BITE: f64 = 0.2;
 const DRAW_THROUGH: f64 = 0.29;
 const WITHDRAW: f64 = 0.16;
-const KICK: f64 = 0.12;
-const CUSHION: f64 = 0.1;
 const SAME_INSTANT: f64 = 1e-9;
 
 /// Seconds from the start of a `slice` step to the end of its cut.
@@ -117,8 +112,6 @@ const SOFT_GIVE: f64 = 2.0;
 const STROKES: f64 = 2.0;
 const HOP_LIFT: f64 = 30.0;
 const DIM: f64 = 0.5;
-const SWINGS: [f64; 4] = [-0.64, 0.36, -0.16, 0.0];
-const ROCK: f64 = 5.0;
 
 /// Size keys of a thing that is nothing until `start`, swells past its size and settles at it.
 fn popped(start: f64) -> [Key; 3] {
@@ -1371,129 +1364,6 @@ impl Animation for Slice {
                 ],
             );
         }
-        Ok(())
-    }
-}
-
-/// Lets a subject spring back from what held it. The part `part` of the subject, or the whole of
-/// it when the name is empty, turns by `kick` degrees in 0.12 s and swings back four times, to
-/// 0.64 of the kick the other way, to 0.36 of it, to 0.16 of it the other way and to rest at the
-/// end of the step. The swings share what the step leaves after the kick.
-pub struct Recoil;
-
-impl Animation for Recoil {
-    fn requirements(&self, params: &Params) -> Requirements {
-        subject_with_part(params)
-    }
-
-    fn params(&self) -> Vec<ParamSpec> {
-        vec![
-            ParamSpec::new(
-                "kick",
-                ParamKind::Number,
-                None,
-                "Degrees the subject turns by as it is let go.",
-            ),
-            ParamSpec::new(
-                "part",
-                ParamKind::Text,
-                Some("".into()),
-                "Part that springs back about its `anchor-pivot-NAME`, the whole instance when empty.",
-            ),
-        ]
-    }
-
-    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-        longer_than(context, KICK)?;
-        let kick = required_number(context, "kick")?;
-        let kicked = context.start() + KICK;
-        let swing = (context.end() - kicked) / 4.0;
-        let keys = [
-            Key::new(context.start(), 0.0).eased(ARRIVE),
-            Key::new(kicked, kick).eased(SWAY),
-        ]
-        .into_iter()
-        .chain((1_u32..).zip(SWINGS).map(|(count, share)| {
-            Key::new(kicked + f64::from(count) * swing, share * kick).eased(SWAY)
-        }))
-        .collect();
-        context.change(part_or_root(context), Prop::Rotate, keys);
-        Ok(())
-    }
-}
-
-/// Catches a falling load. The load falls the way a thing falls by the offset `by`, turning by
-/// `turn` degrees, and lands 0.4 s before the end of the step. It rocks `rock` degrees past `turn`
-/// in 0.1 s and back in 0.3 s, while the catcher gives by `give` and comes back. The load stays
-/// where it landed, turned by `turn`. The fall stretches with the step.
-pub struct Catch;
-
-impl Animation for Catch {
-    fn requirements(&self, _: &Params) -> Requirements {
-        Requirements::exactly(vec![TargetReq::new("load"), TargetReq::new("catcher")])
-    }
-
-    fn params(&self) -> Vec<ParamSpec> {
-        vec![
-            ParamSpec::new("by", ParamKind::Point, None, "Offset the load falls by."),
-            ParamSpec::new(
-                "turn",
-                ParamKind::Number,
-                Some(0.0.into()),
-                "Degrees the load turns by as it falls.",
-            ),
-            ParamSpec::new(
-                "rock",
-                ParamKind::Number,
-                Some(ROCK.into()),
-                "Degrees the load rocks by past its turn as it lands.",
-            ),
-            ParamSpec::new(
-                "give",
-                ParamKind::Number,
-                Some(GIVE_DEPTH.into()),
-                "Units the catcher gives by under the load.",
-            ),
-        ]
-    }
-
-    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-        longer_than(context, CUSHION + SETTLE)?;
-        let by = required_point(context, "by")?;
-        let turn = context.number("turn", 0.0);
-        let rock = context.number("rock", ROCK);
-        let give = context.number("give", GIVE_DEPTH);
-        let (start, end) = (context.start(), context.end());
-        let (landed, sunk) = (end - CUSHION - SETTLE, end - SETTLE);
-        for (prop, fallen) in [(Prop::TranslateX, by.x), (Prop::TranslateY, by.y)] {
-            context.change(
-                TargetPath::Root(0),
-                prop,
-                vec![
-                    Key::new(start, 0.0).eased(GRAVITY),
-                    Key::new(landed, fallen),
-                ],
-            );
-        }
-        context.change(
-            TargetPath::Root(0),
-            Prop::Rotate,
-            vec![
-                Key::new(start, 0.0).eased(GRAVITY),
-                Key::new(landed, turn).eased(ARRIVE),
-                Key::new(sunk, turn + rock).eased(SWAY),
-                Key::new(end, turn),
-            ],
-        );
-        context.change(
-            TargetPath::Root(1),
-            Prop::TranslateY,
-            vec![
-                Key::new(landed, 0.0).eased(ARRIVE),
-                Key::new(sunk, give).eased(SWAY),
-                Key::new(end, 0.0),
-            ],
-        );
         Ok(())
     }
 }

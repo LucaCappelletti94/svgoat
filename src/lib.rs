@@ -11,6 +11,7 @@ pub mod gallery;
 pub mod geom;
 pub mod liquid;
 pub mod manifest;
+pub mod mechanics;
 pub mod params;
 pub mod playlist;
 pub mod registry;
@@ -35,10 +36,11 @@ pub use asset::{Asset, AssetInfo, SvgAsset};
 pub use compile::{RenderCtx, Repeat};
 pub use composite::{Composite, CompositeStep};
 pub use diagnostic::{
-    BuildError, Built, CameraError, CompositeError, Diagnostic, DiagnosticCode, PlaceError,
-    ReleaseError, Severity,
+    BuildError, Built, CameraError, CompositeError, Diagnostic, DiagnosticCode, MechanicsError,
+    PlaceError, ReleaseError, Severity,
 };
 pub use geom::{Point, Rect, ViewBox};
+pub use mechanics::{Bodies, Hinge, Hold, JointState, Mechanics, PartMechanics};
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;
 pub use scene::{

@@ -284,6 +284,7 @@ fn scene(name: &str) -> ReportScene {
             },
         )]),
         swing: None,
+        bodies: None,
     };
     let entry = SceneState {
         instances: BTreeMap::from([("subject<&\"'>".into(), instance.clone())]),
@@ -354,6 +355,7 @@ fn animated_scene(name: &str) -> ReportScene {
             )],
             poster: Vec::new(),
             outlines: Vec::new(),
+            contours: Vec::new(),
         },
     );
     scene
@@ -520,6 +522,7 @@ fn animated_previews_on_one_page_keep_their_own_keyframes() {
             )],
             poster: Vec::new(),
             outlines: Vec::new(),
+            contours: Vec::new(),
         },
     );
     let mut gallery = Gallery::new(config());

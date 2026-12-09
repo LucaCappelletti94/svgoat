@@ -1,6 +1,5 @@
 //! Motions that move, show, hide and switch whole instances.
 
-use super::timed::{SWAY, required_number};
 use crate::animation::{
     AnimError, Animation, AnimationContext, ParamKind, ParamSpec, Requirements, TargetPath,
     TargetReq,
@@ -19,7 +18,6 @@ pub fn register(registry: &mut Registry) {
         .register_animation("cross-fade", CrossFade)
         .register_animation("set-state", SetState)
         .register_animation("tween", Tween)
-        .register_animation("sway", Sway)
         .register_animation("copy-pose", CopyPose)
         .register_animation("draw-on", DrawOn);
 }
@@ -302,49 +300,6 @@ impl Animation for Tween {
                 );
             }
         }
-        Ok(())
-    }
-}
-
-/// Leans an instance or one of its parts by `lean` degrees at the middle of the step and back
-/// upright at its end.
-pub struct Sway;
-
-impl Animation for Sway {
-    fn requirements(&self, params: &Params) -> Requirements {
-        subject_with_part(params)
-    }
-
-    fn params(&self) -> Vec<ParamSpec> {
-        vec![
-            ParamSpec::new(
-                "lean",
-                ParamKind::Number,
-                None,
-                "Degrees the subject leans by at the middle of the step.",
-            ),
-            ParamSpec::new(
-                "part",
-                ParamKind::Text,
-                Some("".into()),
-                "Part that leans about its `anchor-pivot-NAME`, the whole instance when empty.",
-            ),
-        ]
-    }
-
-    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-        let lean = required_number(context, "lean")?;
-        let path = part_or_root(context);
-        let (start, end) = (context.start(), context.end());
-        context.change(
-            path,
-            Prop::Rotate,
-            vec![
-                Key::new(start, 0.0).eased(SWAY),
-                Key::new(f64::midpoint(start, end), lean).eased(SWAY),
-                Key::new(end, 0.0),
-            ],
-        );
         Ok(())
     }
 }

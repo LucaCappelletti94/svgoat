@@ -17,7 +17,8 @@ pub struct Part {
     pub name: String,
     /// Bounds in asset units.
     pub bounds: Rect,
-    /// Centre for rotation and scale, from an `anchor-pivot-NAME` marker or the bounds centre.
+    /// Centre for rotation and scale, from an `anchor-pivot-NAME` marker, else the start of its
+    /// spine, else the bounds centre.
     pub pivot: Point,
     /// Angle in degrees of the axis scale stretches along, from the pivot to an
     /// `anchor-axis-NAME` marker, or 0.
@@ -26,6 +27,10 @@ pub struct Part {
     pub anchors: Vec<String>,
     /// Innermost part this part is drawn inside, absent at the asset's top level.
     pub within: Option<String>,
+    /// Centre line of a part that bends, from its pivot to its tip in asset units, from a
+    /// `spine-NAME` path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spine: Option<Vec<Point>>,
     /// Map from the units of the group holding the part to asset units, invertible.
     #[serde(skip)]
     pub(crate) frame: Affine,
@@ -79,6 +84,10 @@ pub struct AssetInfo {
     /// into its own and its id dropped.
     #[serde(skip)]
     pub inside: Option<Element>,
+    /// Centre line in asset units along which the drawing outside its parts bends, from a
+    /// `spine` path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spine: Option<Vec<Point>>,
 }
 
 impl AssetInfo {
@@ -163,6 +172,15 @@ pub enum AssetError {
     /// A part inside groups whose transforms flatten it, so no pose of it can be drawn.
     #[error("part `{0}` sits in groups whose transforms flatten it")]
     FlattenedPart(String),
+    /// A `spine` or `spine-NAME` marker that draws no line of two points or more.
+    #[error("spine `{0}` draws no line")]
+    BadSpine(String),
+    /// A `spine-NAME` marker without a `part-NAME` group.
+    #[error("spine `{0}` has no part `{0}`")]
+    SpineWithoutPart(String),
+    /// A spine that does not start at the pivot its part's anchor sets.
+    #[error("spine `{0}` does not start at the pivot of part `{0}`")]
+    SpineOffPivot(String),
     /// Active content, references leaving the asset, or arcs too large to flatten.
     #[error("asset content is not allowed:{}", Offence::list(.0))]
     Unsafe(Vec<Offence>),
@@ -221,7 +239,9 @@ pub enum OffenceKind {
 /// An asset parsed from SVG text.
 ///
 /// Conventions: `id="part-NAME"` groups are parts, `id="state-NAME"` groups are states,
-/// elements with `id="anchor-NAME"` mark points and are removed, `data-default-state` on the root
+/// elements with `id="anchor-NAME"` mark points and are removed, a `spine-NAME` path marks the
+/// centre line along which part `NAME` bends and `spine` the one of the drawing outside parts,
+/// both removed, `data-default-state` on the root
 /// picks the default state, `data-closure="plug"` on the root marks a closure seated without a turn,
 /// `data-act` on the root names the animation the drawing plays, `data-tags` on the root lists
 /// whitespace-separated words the drawing is filed under, and colours use `role:NAME`,
@@ -302,6 +322,8 @@ impl SvgAsset {
             points: anchors,
             carried,
         } = anchors_of(&mut root)?;
+        let mut spines = BTreeMap::new();
+        extract_spines(&mut root, Affine::default(), &mut spines)?;
 
         let mut parts = Vec::new();
         let mut states = Vec::new();
@@ -320,6 +342,7 @@ impl SvgAsset {
                 part.anchors.push(anchor);
             }
         }
+        let spine = attach_spines(spines, &mut parts, &anchors)?;
         let painted_hulls = painted_hulls(&root, view_box);
         hide_stumps(&mut root, &parts)?;
 
@@ -354,6 +377,7 @@ impl SvgAsset {
                 act,
                 tags,
                 inside,
+                spine,
             },
             root,
         })
@@ -702,6 +726,7 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
     svg.push(piece);
     svg.push(marker("anchor-origin".to_owned(), part.pivot));
     svg.push(marker("anchor-pivot".to_owned(), part.pivot));
+    push_spines(&mut svg, part, &nested);
     for carried in std::iter::once(part).chain(nested.iter().copied()) {
         for anchor in &carried.anchors {
             if matches!(anchor.as_str(), "origin" | "pivot")
@@ -854,6 +879,300 @@ fn extract_anchors(
     Ok(())
 }
 
+/// Pushes onto `svg`, a drawing cut out of another as `part` with the parts `nested` in it, a
+/// `polyline` marking each spine they draw.
+fn push_spines(svg: &mut Element, part: &Part, nested: &[&Part]) {
+    let marked =
+        part.spine
+            .as_ref()
+            .map(|points| ("spine".to_owned(), points))
+            .into_iter()
+            .chain(nested.iter().filter_map(|inner| {
+                Some((format!("spine-{}", inner.name), inner.spine.as_ref()?))
+            }));
+    for (id, points) in marked {
+        let corners: Vec<String> = points
+            .iter()
+            .map(|point| format!("{} {}", fmt_num(point.x), fmt_num(point.y)))
+            .collect();
+        svg.push(
+            Element::new("polyline")
+                .with("id", id)
+                .with("points", corners.join(" ")),
+        );
+    }
+}
+
+/// Gives each part of `parts` its spine of `spines`, its pivot the spine's start unless an anchor
+/// places it, and returns the spine of the drawing outside parts.
+fn attach_spines(
+    mut spines: BTreeMap<String, Vec<Point>>,
+    parts: &mut [Part],
+    anchors: &BTreeMap<String, Point>,
+) -> Result<Option<Vec<Point>>, AssetError> {
+    let spine = spines.remove("");
+    for (name, points) in spines {
+        let part = parts
+            .iter_mut()
+            .find(|part| part.name == name)
+            .ok_or_else(|| AssetError::SpineWithoutPart(name.clone()))?;
+        match anchors.get(&format!("pivot-{name}")) {
+            Some(pivot) if pivot.distance(points[0]) > SPINE_REACH => {
+                return Err(AssetError::SpineOffPivot(name));
+            }
+            Some(_) => {}
+            None => part.pivot = points[0],
+        }
+        part.spine = Some(points);
+    }
+    Ok(spine)
+}
+
+/// Distance in asset units within which a spine starts at its part's pivot.
+const SPINE_REACH: f64 = 0.5;
+
+/// Removes `spine` and `spine-NAME` markers, recording each as its points in asset units by
+/// `NAME`, the empty name for `spine`.
+fn extract_spines(
+    element: &mut Element,
+    transform: Affine,
+    spines: &mut BTreeMap<String, Vec<Point>>,
+) -> Result<(), AssetError> {
+    let transform = transform.then(&local_transform(element));
+    let mut index = 0;
+    while index < element.children.len() {
+        let Node::Element(child) = &mut element.children[index] else {
+            index += 1;
+            continue;
+        };
+        let name = match child.id() {
+            Some("spine") => Some(String::new()),
+            Some(id) => id.strip_prefix("spine-").map(str::to_owned),
+            None => None,
+        };
+        let Some(name) = name else {
+            extract_spines(child, transform, spines)?;
+            index += 1;
+            continue;
+        };
+        let mapping = transform.then(&local_transform(child));
+        let points: Vec<Point> = shape_runs(child, FLATTENING)
+            .into_iter()
+            .next()
+            .map(|(points, _)| {
+                points
+                    .into_iter()
+                    .map(|point| mapping.apply(point))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let label = || {
+            if name.is_empty() {
+                "spine".to_owned()
+            } else {
+                name.clone()
+            }
+        };
+        if points.len() < 2 || points.windows(2).all(|pair| pair[0] == pair[1]) {
+            return Err(AssetError::BadSpine(label()));
+        }
+        if spines.insert(name.clone(), points).is_some() {
+            return Err(AssetError::Duplicate {
+                kind: "spine",
+                name: label(),
+            });
+        }
+        element.children.remove(index);
+    }
+    Ok(())
+}
+
+/// Flattening tolerance of a spine or of a drawn shape, in asset units.
+const FLATTENING: f64 = 0.05;
+
+const SHAPES: [&str; 7] = [
+    "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+];
+
+/// A painted shape of a drawing, its outline flattened in its own units.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DrawnShape {
+    /// Place among the shapes of the drawing in document order, as [`each_shape_mut`] counts.
+    pub(crate) order: usize,
+    /// Innermost part drawing it, absent outside parts.
+    pub(crate) part: Option<String>,
+    /// Map from its own units, inside its own `transform`, to asset units.
+    pub(crate) transform: Affine,
+    /// Whether its inside is painted.
+    pub(crate) filled: bool,
+    /// Stroke width in its own units, zero when its outline is not painted.
+    pub(crate) stroke: f64,
+    /// Runs of corners of its outline in its own units, each with whether it closes.
+    pub(crate) runs: Vec<(Vec<Point>, bool)>,
+}
+
+/// Painted shapes of `root`, a drawing as [`Asset::render`] gives it, in document order,
+/// skipping definitions and what is not displayed.
+pub(crate) fn drawn_shapes(root: &Element) -> Vec<DrawnShape> {
+    struct Around<'a> {
+        transform: Affine,
+        paint: Paint,
+        part: Option<&'a str>,
+    }
+    fn walk<'e>(
+        element: &'e Element,
+        around: &Around<'e>,
+        count: &mut usize,
+        shapes: &mut Vec<DrawnShape>,
+    ) {
+        if skips_geometry(element) || property(element, "display") == Some("none") {
+            return;
+        }
+        let inner = Around {
+            transform: around.transform.then(&local_transform(element)),
+            paint: around.paint.inherited(element),
+            part: element
+                .id()
+                .and_then(|id| id.strip_prefix("part-"))
+                .or(around.part),
+        };
+        if SHAPES.contains(&element.name.as_str()) {
+            let filled = inner.paint.fill && element.name != "line";
+            if inner.paint.visible && (filled || inner.paint.stroke) {
+                let tolerance = FLATTENING / transform_scale(inner.transform).max(1e-9);
+                shapes.push(DrawnShape {
+                    order: *count,
+                    part: inner.part.map(str::to_owned),
+                    transform: inner.transform,
+                    filled,
+                    stroke: if inner.paint.stroke {
+                        inner.paint.width.max(0.0)
+                    } else {
+                        0.0
+                    },
+                    runs: shape_runs(element, tolerance),
+                });
+            }
+            *count += 1;
+        }
+        for child in element.elements() {
+            walk(child, &inner, count, shapes);
+        }
+    }
+    let mut shapes = Vec::new();
+    let around = Around {
+        transform: Affine::default(),
+        paint: Paint::INITIAL,
+        part: None,
+    };
+    walk(root, &around, &mut 0, &mut shapes);
+    shapes
+}
+
+/// Calls `visit` on each shape of `root` with its place as [`drawn_shapes`] counts it.
+pub(crate) fn each_shape_mut(root: &mut Element, visit: &mut impl FnMut(usize, &mut Element)) {
+    fn walk(element: &mut Element, count: &mut usize, visit: &mut impl FnMut(usize, &mut Element)) {
+        if skips_geometry(element) || property(element, "display") == Some("none") {
+            return;
+        }
+        if SHAPES.contains(&element.name.as_str()) {
+            visit(*count, element);
+            *count += 1;
+        }
+        for child in element.elements_mut() {
+            walk(child, count, visit);
+        }
+    }
+    walk(root, &mut 0, visit);
+}
+
+/// Runs of corners of the outline of shape `element` in the units its `transform` maps from,
+/// curves flattened within `tolerance`, each with whether it closes.
+pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, bool)> {
+    use kurbo::{BezPath, PathEl, Shape as _};
+    let number = |name| {
+        element
+            .get(name)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let corners = |closed: bool| {
+        let mut path = BezPath::new();
+        let points = element.get("points").map(|points| {
+            svgtypes::PointsParser::from(points)
+                .map(|(x, y)| kurbo::Point::new(x, y))
+                .collect::<Vec<_>>()
+        });
+        for (index, point) in points.unwrap_or_default().into_iter().enumerate() {
+            if index == 0 {
+                path.move_to(point);
+            } else {
+                path.line_to(point);
+            }
+        }
+        if closed && !path.elements().is_empty() {
+            path.close_path();
+        }
+        path
+    };
+    let path = match element.name.as_str() {
+        "path" => element
+            .get("d")
+            .and_then(|data| BezPath::from_svg(data).ok())
+            .unwrap_or_default(),
+        "rect" => {
+            let radius = match (element.get("rx"), element.get("ry")) {
+                (None, None) => 0.0,
+                (Some(_), _) => number("rx"),
+                (None, Some(_)) => number("ry"),
+            };
+            let (x, y) = (number("x"), number("y"));
+            kurbo::RoundedRect::new(x, y, x + number("width"), y + number("height"), radius)
+                .to_path(tolerance)
+        }
+        "circle" => {
+            kurbo::Circle::new((number("cx"), number("cy")), number("r")).to_path(tolerance)
+        }
+        "ellipse" => kurbo::Ellipse::new(
+            (number("cx"), number("cy")),
+            (number("rx"), number("ry")),
+            0.0,
+        )
+        .to_path(tolerance),
+        "line" => {
+            let mut path = BezPath::new();
+            path.move_to((number("x1"), number("y1")));
+            path.line_to((number("x2"), number("y2")));
+            path
+        }
+        "polyline" => corners(false),
+        "polygon" => corners(true),
+        _ => BezPath::new(),
+    };
+    let mut runs: Vec<(Vec<Point>, bool)> = Vec::new();
+    kurbo::flatten(path, tolerance.max(1e-6), |element| match element {
+        PathEl::MoveTo(point) => runs.push((vec![Point::new(point.x, point.y)], false)),
+        PathEl::LineTo(point) | PathEl::QuadTo(_, point) | PathEl::CurveTo(_, _, point) => {
+            if let Some((points, _)) = runs.last_mut()
+                && points.last() != Some(&Point::new(point.x, point.y))
+            {
+                points.push(Point::new(point.x, point.y));
+            }
+        }
+        PathEl::ClosePath => {
+            let (points, closed) = runs
+                .last_mut()
+                .expect("every outline opens with a move before it closes");
+            if points.len() > 1 && points.first() == points.last() {
+                points.pop();
+            }
+            *closed = true;
+        }
+    });
+    runs.retain(|(points, _)| points.len() > 1);
+    runs
+}
+
 fn collect_groups(
     element: &Element,
     transform: Affine,
@@ -896,6 +1215,7 @@ fn collect_groups(
                     axis,
                     anchors: Vec::new(),
                     within: within.map(str::to_owned),
+                    spine: None,
                     frame: transform,
                 });
                 child_within = Some(name);
@@ -1260,10 +1580,16 @@ fn shape_points(element: &Element, transform: Affine, view_box: Rect, points: &m
     points.extend(outline.points.into_iter().map(|point| mapping.apply(point)));
 }
 
-/// Convex hull in asset units of an asset's `inside` shape, paint ignored.
-pub(crate) fn shape_hull(shape: &Element, view_box: Rect) -> Vec<Point> {
+/// Outline in asset units of an asset's `inside` shape, paint ignored.
+pub(crate) fn shape_outline(shape: &Element, view_box: Rect) -> Vec<Point> {
     let mut points = Vec::new();
     shape_points(shape, Affine::default(), view_box, &mut points);
+    points
+}
+
+/// Convex hull in asset units of an asset's `inside` shape, paint ignored.
+pub(crate) fn shape_hull(shape: &Element, view_box: Rect) -> Vec<Point> {
+    let mut points = shape_outline(shape, view_box);
     convex_hull(&mut points);
     points
 }

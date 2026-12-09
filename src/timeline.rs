@@ -289,7 +289,7 @@ impl Pose {
     }
 }
 
-/// Corners of the closed outline of a `<path>` at one time.
+/// Corners of the outline of a `<path>` at one time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outline {
     /// Seconds from the start of the timeline.
@@ -298,21 +298,37 @@ pub struct Outline {
     pub corners: Vec<Point>,
 }
 
-/// SVG path data of the closed polygon through `corners`.
+/// A run of consecutive corners of an outline, drawn from a move to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Contour {
+    /// Number of corners in the run.
+    pub corners: usize,
+    /// Whether the run closes back to its first corner.
+    pub closed: bool,
+}
+
+/// SVG path data through `corners`, split into the runs `contours` gives in order.
 #[must_use]
-pub fn path_data(corners: &[Point]) -> String {
+pub fn path_data(contours: &[Contour], corners: &[Point]) -> String {
     use std::fmt::Write as _;
     let mut data = String::new();
-    for (index, corner) in corners.iter().enumerate() {
-        let command = if index == 0 { 'M' } else { 'L' };
-        let _ = write!(
-            data,
-            "{command}{} {}",
-            crate::time::fmt_num(corner.x),
-            crate::time::fmt_num(corner.y)
-        );
+    let mut remaining = corners;
+    for contour in contours {
+        let (run, rest) = remaining.split_at(contour.corners.min(remaining.len()));
+        remaining = rest;
+        for (index, corner) in run.iter().enumerate() {
+            let command = if index == 0 { 'M' } else { 'L' };
+            let _ = write!(
+                data,
+                "{command}{} {}",
+                crate::time::fmt_num(corner.x),
+                crate::time::fmt_num(corner.y)
+            );
+        }
+        if contour.closed && !run.is_empty() {
+            data.push('Z');
+        }
     }
-    data.push('Z');
     data
 }
 
@@ -336,6 +352,8 @@ pub struct Track {
     /// holding when empty. Before the first the first holds, after the last the last, and between
     /// two each corner moves straight from one to the other.
     pub outlines: Vec<Outline>,
+    /// How the corners of every outline split into runs, in order.
+    pub contours: Vec<Contour>,
 }
 
 impl Track {
@@ -349,6 +367,7 @@ impl Track {
             channels: Vec::new(),
             poster: Vec::new(),
             outlines: Vec::new(),
+            contours: Vec::new(),
         }
     }
 

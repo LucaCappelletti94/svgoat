@@ -1,0 +1,324 @@
+//! Bodies of a drawing moved by gravity, wind, contacts and the joints holding them.
+//!
+//! Each part with a spine bends along it as a chain of segments joined by rotational springs, each
+//! hinged part swings on its pivot, and every other part is welded to the body it is drawn in. A
+//! body weighs its drawn area times its density, a spine is as stiff as its drawn width cubed
+//! times the modulus, and each joint is set so the drawing is the balance of its bodies under
+//! their weights. A joint bent past its yield limit takes a new set and keeps it, stiffening by
+//! the hardening of its material as the set grows.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub(crate) mod rig;
+pub(crate) mod world;
+
+/// How the bodies of an instance answer gravity, wind, contacts and the motion the scene keys.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mechanics {
+    /// Downward pull in scene units per second squared.
+    pub gravity: f64,
+    /// Fraction of the damping that would stop a joint's swing without overshoot.
+    pub damping: f64,
+    /// Mass per square scene unit of what is drawn.
+    pub density: f64,
+    /// Stiffness of the material of a spine, its bending stiffness being this times its drawn
+    /// width cubed over 12.
+    pub modulus: f64,
+    /// Strain at the outer edge of a spine past which its joints take a new set.
+    pub yield_strain: f64,
+    /// Stiffness of a spine bent past its yield strain as a fraction of its stiffness before, from
+    /// 0, where it bends on under the load it yielded at, up to but not including 1.
+    pub hardening: f64,
+    /// Ratio of the friction to the push between two bodies in contact.
+    pub friction: f64,
+    /// Spring holding the instance to the pose the scene keys for it, rigid when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+    /// What differs for a part, by part name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<String, PartMechanics>,
+}
+
+impl Default for Mechanics {
+    fn default() -> Self {
+        Self {
+            gravity: 4000.0,
+            damping: 0.06,
+            density: 1.0,
+            modulus: 2.0e10,
+            yield_strain: 0.04,
+            hardening: 0.1,
+            friction: 0.6,
+            hold: None,
+            parts: BTreeMap::new(),
+        }
+    }
+}
+
+impl Mechanics {
+    /// Sets the downward pull in scene units per second squared.
+    #[must_use]
+    pub fn gravity(mut self, gravity: f64) -> Self {
+        self.gravity = gravity;
+        self
+    }
+
+    /// Sets the fraction of critical damping of every joint.
+    #[must_use]
+    pub fn damping(mut self, damping: f64) -> Self {
+        self.damping = damping;
+        self
+    }
+
+    /// Sets the mass per square scene unit of what is drawn.
+    #[must_use]
+    pub fn density(mut self, density: f64) -> Self {
+        self.density = density;
+        self
+    }
+
+    /// Sets the stiffness of the material of every spine.
+    #[must_use]
+    pub fn modulus(mut self, modulus: f64) -> Self {
+        self.modulus = modulus;
+        self
+    }
+
+    /// Sets the strain past which a spine's joints take a new set.
+    #[must_use]
+    pub fn yield_strain(mut self, strain: f64) -> Self {
+        self.yield_strain = strain;
+        self
+    }
+
+    /// Sets the stiffness of every spine bent past its yield strain as a fraction of its stiffness
+    /// before.
+    #[must_use]
+    pub fn hardening(mut self, hardening: f64) -> Self {
+        self.hardening = hardening;
+        self
+    }
+
+    /// Sets the ratio of friction to push between bodies in contact.
+    #[must_use]
+    pub fn friction(mut self, friction: f64) -> Self {
+        self.friction = friction;
+        self
+    }
+
+    /// Holds the instance to its keyed pose by a spring.
+    #[must_use]
+    pub fn hold(mut self, hold: Hold) -> Self {
+        self.hold = Some(hold);
+        self
+    }
+
+    /// Sets the mass per square scene unit of what `part` draws outside its own parts.
+    #[must_use]
+    pub fn part_density(mut self, part: impl Into<String>, density: f64) -> Self {
+        self.parts.entry(part.into()).or_default().density = Some(density);
+        self
+    }
+
+    /// Sets the stiffness of the material of the spine of `part`.
+    #[must_use]
+    pub fn part_modulus(mut self, part: impl Into<String>, modulus: f64) -> Self {
+        self.parts.entry(part.into()).or_default().modulus = Some(modulus);
+        self
+    }
+
+    /// Sets the strain past which the joints of the spine of `part` take a new set.
+    #[must_use]
+    pub fn part_yield_strain(mut self, part: impl Into<String>, strain: f64) -> Self {
+        self.parts.entry(part.into()).or_default().yield_strain = Some(strain);
+        self
+    }
+
+    /// Sets the stiffness of the spine of `part` bent past its yield strain as a fraction of its
+    /// stiffness before.
+    #[must_use]
+    pub fn part_hardening(mut self, part: impl Into<String>, hardening: f64) -> Self {
+        self.parts.entry(part.into()).or_default().hardening = Some(hardening);
+        self
+    }
+
+    /// Lets `part`, which draws no spine, swing on its pivot.
+    #[must_use]
+    pub fn hinge(mut self, part: impl Into<String>, hinge: Hinge) -> Self {
+        self.parts.entry(part.into()).or_default().hinge = Some(hinge);
+        self
+    }
+
+    /// Mass per square scene unit of what `part` draws outside its own parts.
+    pub(crate) fn density_of(&self, part: Option<&str>) -> f64 {
+        self.part(part)
+            .and_then(|own| own.density)
+            .unwrap_or(self.density)
+    }
+
+    /// Stiffness of the material of the spine of `part`.
+    pub(crate) fn modulus_of(&self, part: Option<&str>) -> f64 {
+        self.part(part)
+            .and_then(|own| own.modulus)
+            .unwrap_or(self.modulus)
+    }
+
+    /// Yield strain of the spine of `part`.
+    pub(crate) fn yield_strain_of(&self, part: Option<&str>) -> f64 {
+        self.part(part)
+            .and_then(|own| own.yield_strain)
+            .unwrap_or(self.yield_strain)
+    }
+
+    /// Hardening of the spine of `part`.
+    pub(crate) fn hardening_of(&self, part: Option<&str>) -> f64 {
+        self.part(part)
+            .and_then(|own| own.hardening)
+            .unwrap_or(self.hardening)
+    }
+
+    /// Hinge of `part`, absent when it is welded or bends.
+    pub(crate) fn hinge_of(&self, part: &str) -> Option<Hinge> {
+        self.parts.get(part).and_then(|own| own.hinge)
+    }
+
+    fn part(&self, part: Option<&str>) -> Option<&PartMechanics> {
+        part.and_then(|name| self.parts.get(name))
+    }
+}
+
+/// What differs for one part from the instance's [`Mechanics`].
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PartMechanics {
+    /// Mass per square scene unit of what the part draws outside its own parts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub density: Option<f64>,
+    /// Stiffness of the material of its spine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modulus: Option<f64>,
+    /// Strain past which the joints of its spine take a new set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yield_strain: Option<f64>,
+    /// Stiffness of its spine bent past its yield strain as a fraction of its stiffness before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardening: Option<f64>,
+    /// Joint on its pivot, when it draws no spine and should swing rather than stay welded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hinge: Option<Hinge>,
+}
+
+/// A joint on a part's pivot letting it swing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hinge {
+    /// Swings per second of what the part carries about the pivot, its parent held still.
+    pub ring: f64,
+    /// Degrees past its set at which the joint takes a new set, never when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_angle: Option<f64>,
+}
+
+impl Hinge {
+    /// A hinge swinging `ring` times a second that never takes a new set.
+    #[must_use]
+    pub fn new(ring: f64) -> Self {
+        Self {
+            ring,
+            yield_angle: None,
+        }
+    }
+
+    /// Lets the hinge take a new set past `degrees` from its set.
+    #[must_use]
+    pub fn yielding(mut self, degrees: f64) -> Self {
+        self.yield_angle = Some(degrees);
+        self
+    }
+}
+
+/// A spring holding an instance to the pose the scene keys for it, such as a hand or a stand.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hold {
+    /// Swings per second of the whole instance about its keyed pose.
+    pub ring: f64,
+    /// Fraction of the damping that would stop that swing without overshoot.
+    pub damping: f64,
+}
+
+impl Hold {
+    /// A hold swinging `ring` times a second, damped by `damping` of critical.
+    #[must_use]
+    pub fn new(ring: f64, damping: f64) -> Self {
+        Self { ring, damping }
+    }
+}
+
+/// How the bodies of an instance move at one instant, as the scene it continues leaves them.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bodies {
+    /// Each joint by name, `PART` for the joint of a part and `PART:N` or `:N` for the joints
+    /// along a spine.
+    pub joints: BTreeMap<String, JointState>,
+    /// Velocity in scene units per second of the body the instance hangs from, when it is free
+    /// or held.
+    pub velocity: [f64; 2],
+    /// Turning rate in degrees per second of that body.
+    pub spin: f64,
+    /// Scene units by which the pin of a held instance sits from where its keys hold it.
+    pub offset: [f64; 2],
+    /// Degrees by which a held instance is turned from its keys.
+    pub turn: f64,
+    /// Whether that body has left the keys, so it starts the scene free of them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub free: bool,
+}
+
+impl Bodies {
+    /// Whether `other` sits within half a degree of every angle and set and moves within half a
+    /// degree per second of every speed, its root within `tolerance` scene units and scene units
+    /// per second and within half a degree, a joint one of them leaves out resting in the drawing
+    /// at the set the other gives it.
+    #[must_use]
+    pub fn close(&self, other: &Self, tolerance: f64) -> bool {
+        let near = |first: f64, second: f64, within: f64| (first - second).abs() <= within;
+        let resting = |set: f64| JointState {
+            set,
+            ..JointState::default()
+        };
+        let matched = self.joints.keys().chain(other.joints.keys()).all(|name| {
+            let (own, others) = (self.joints.get(name), other.joints.get(name));
+            let set = own.or(others).map_or(0.0, |joint| joint.set);
+            let joint = own.copied().unwrap_or_else(|| resting(set));
+            let other_joint = others.copied().unwrap_or_else(|| resting(set));
+            near(joint.angle, other_joint.angle, 0.5)
+                && near(joint.speed, other_joint.speed, 0.5)
+                && near(joint.set, other_joint.set, 0.5)
+        });
+        matched
+            && self.free == other.free
+            && near(self.velocity[0], other.velocity[0], tolerance)
+            && near(self.velocity[1], other.velocity[1], tolerance)
+            && near(self.spin, other.spin, 0.5)
+            && near(self.offset[0], other.offset[0], tolerance)
+            && near(self.offset[1], other.offset[1], tolerance)
+            && near(self.turn, other.turn, 0.5)
+    }
+}
+
+/// One joint at one instant.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JointState {
+    /// Degrees the joint is turned from the drawing.
+    pub angle: f64,
+    /// Degrees per second it turns.
+    pub speed: f64,
+    /// Degrees it would rest at, unloaded, from the drawing.
+    pub set: f64,
+}
