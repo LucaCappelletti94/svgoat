@@ -1,0 +1,1149 @@
+//! Grains among the bodies of the world, spinning discs pushed apart where they touch, held by
+//! the inside of their container, pushing back on the bodies they meet and asleep once still.
+
+use super::{
+    Body, Container, Placing, World, add, dot, length, nearest_on, normals, scaled, sub, turned,
+};
+use crate::geom::Point;
+use crate::mechanics::rig::inside;
+
+/// Rigid substeps of a frame between two grain substeps, a divisor of the substeps of a frame.
+pub(super) const RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP: u32 = 4;
+
+/// Scene units per second by which a grain is pushed out of what it overlaps at most, beside
+/// what pressing on it takes back.
+const GRAIN_PUSH_OUT: f64 = 1000.0;
+
+/// Share of its radius within which a grain stays to count as still.
+const STILL_SHARE: f64 = 0.05;
+
+/// Seconds a grain stays still before it falls asleep.
+const SECONDS_STILL_BEFORE_SLEEP: f64 = 0.1;
+
+/// Speed in scene units per second of a grain or wall meeting a sleeping grain that wakes it.
+const WAKING_SPEED: f64 = 10.0;
+
+/// Degrees the pull on the grains of a container turns in its frame that wake them.
+const WAKING_TURN_DEGREES: f64 = 1.0;
+
+/// Share of the pull on the grains of a container by which it changes in its frame, or of the
+/// gravity on a grain by which a wind pushes it, that wakes them.
+const WAKING_PULL_SHARE: f64 = 0.1;
+
+/// Share of the radius of a sleeping grain by which something overlapping it wakes it.
+const WAKING_DEPTH_SHARE: f64 = 0.1;
+
+/// How much heavier the lower of two grains stacked straight on each other counts as the overlap
+/// left between them is pushed out, as the power of e.
+const STACKING: f64 = 2.0;
+
+/// Times the pairs of grains are pushed apart in each grain substep.
+const PAIR_PASSES: u32 = 2;
+
+/// Share of the friction between a grain and what it rolls on that resists its rolling, as a
+/// share of how hard it presses.
+const ROLLING_SHARE: f64 = 0.1;
+
+/// Share of the sum of two radii by which grains further apart are still looked at as maybe
+/// touching, beside how far they move over a frame.
+const PAIR_MARGIN: f64 = 0.25;
+
+/// One grain.
+#[derive(Debug, Clone)]
+pub(crate) struct Grain {
+    pub(crate) position: Point,
+    previous: Point,
+    /// Where it lay, in the frame it falls asleep in, when it last moved off.
+    anchor: Point,
+    /// Scene units per second.
+    pub(crate) velocity: Point,
+    /// Radians per second it turns at, not drawn.
+    spin: f64,
+    /// Radians it turned over the current grain substep.
+    turn: f64,
+    pub(crate) radius: f64,
+    pub(crate) mass: f64,
+    pub(crate) gravity: f64,
+    pub(crate) friction: f64,
+    /// Area wind pushes on, in square scene units.
+    pub(crate) area: f64,
+    /// Instance of the mass it belongs to, for wind.
+    pub(crate) instance: usize,
+    /// Seconds from which it is in the world.
+    pub(crate) from: f64,
+    /// Container whose inside holds it.
+    pub(crate) contained: Option<usize>,
+    /// Whether it is in the world, its container decided.
+    arrived: bool,
+    /// Seconds it stayed near where it lay.
+    still: f64,
+    /// Scene units per second it moved at since it last moved off where it lay, or over the last
+    /// grain substep as it moves off, in the frame of its container, which unlike its velocity
+    /// leaves out how it shakes in place.
+    pace: f64,
+    /// Where it lies while asleep, as an offset from the centre of mass as drawn of its
+    /// container's body, or in the scene when it lies loose.
+    asleep: Option<Point>,
+}
+
+impl Grain {
+    /// A grain at rest at `position`.
+    pub(crate) fn new(position: Point, radius: f64, mass: f64) -> Self {
+        Self {
+            position,
+            previous: position,
+            anchor: position,
+            velocity: Point::default(),
+            spin: 0.0,
+            turn: 0.0,
+            radius,
+            mass,
+            gravity: 0.0,
+            friction: 0.0,
+            area: 0.0,
+            instance: 0,
+            from: 0.0,
+            contained: None,
+            arrived: false,
+            still: 0.0,
+            pace: 0.0,
+            asleep: None,
+        }
+    }
+
+    /// Whether it lies asleep.
+    pub(crate) fn sleeping(&self) -> bool {
+        self.asleep.is_some()
+    }
+
+    /// Lays it asleep where it lies, carried by `carrier` when it lies in a container.
+    pub(crate) fn lay_asleep(&mut self, carrier: Option<Placing>) {
+        self.asleep = Some(carrier.map_or(self.position, |placing| {
+            turned(sub(self.position, placing.position), -placing.angle)
+        }));
+    }
+
+    fn inverse_mass(&self) -> f64 {
+        if self.asleep.is_some() {
+            0.0
+        } else {
+            1.0 / self.mass
+        }
+    }
+
+    fn wake(&mut self) {
+        self.asleep = None;
+        self.still = 0.0;
+    }
+
+    /// Scene units per second under which it counts as at rest.
+    fn still_speed(&self) -> f64 {
+        STILL_SHARE * self.radius / SECONDS_STILL_BEFORE_SLEEP
+    }
+}
+
+/// The container among `containers` placed on `bodies` whose inside holds `position` below its
+/// opening.
+fn holding(containers: &[Container], bodies: &[Body], position: Point) -> Option<usize> {
+    containers.iter().position(|container| {
+        let (corners, (start, _, inward)) = container.placed(bodies);
+        dot(sub(position, start), inward) > 0.0 && inside([corners.as_slice()], position)
+    })
+}
+
+/// What the container of some grains did over the last frame, to wake them when it turns or
+/// shakes.
+#[derive(Debug, Clone, Default)]
+struct Holder {
+    velocity: Point,
+    /// Pull its grains felt, in its own frame, when they were last woken.
+    settled: Option<Point>,
+    /// Gravity on the grains it holds, the strongest when they differ.
+    gravity: f64,
+    /// Whether it holds a grain.
+    holds: bool,
+}
+
+/// Corners of the inside of a container placed in the scene, with the ends of its opening and its
+/// normal pointing inside.
+type Inside = (Vec<Point>, (Point, Point, Point));
+
+/// A convex hull of a body a grain may meet over a frame.
+#[derive(Debug, Clone)]
+struct Wall {
+    body: usize,
+    hull: usize,
+}
+
+/// The grains of a world, with what stepping them keeps from frame to frame.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Granular {
+    pub(crate) grains: Vec<Grain>,
+    /// Pairs of grains that may touch over this frame.
+    pairs: Vec<(usize, usize)>,
+    walls: Vec<Wall>,
+    /// Grain and index in `walls` of each that may touch over this frame.
+    meetings: Vec<(usize, usize)>,
+    /// Grains that may meet the inside of their container over this frame.
+    near_inside: Vec<usize>,
+    holders: Vec<Holder>,
+    /// Where each body was as the last grain substep ended.
+    marks: Vec<Placing>,
+    /// Corners and outward normals of each wall placed as this grain substep starts.
+    placed: Vec<(Vec<Point>, Vec<Point>)>,
+    /// The inside of each container placed as this grain substep starts.
+    insides: Vec<Inside>,
+    /// Grains in the world over this frame.
+    taking_part: Vec<usize>,
+    /// Cell of the pairing grid each grain taking part lies in, sorted by cell.
+    cells: Vec<((i64, i64), usize)>,
+}
+
+/// Unit normal pushing a disc at `centre` of `radius` out of the convex `hull`, and how deep it
+/// lies in, when they overlap.
+fn disc_in_hull(
+    hull: &[Point],
+    outward: &[Point],
+    centre: Point,
+    radius: f64,
+) -> Option<(Point, f64)> {
+    let (separation, side) = (0..hull.len())
+        .map(|side| (dot(sub(centre, hull[side]), outward[side]), side))
+        .fold((f64::NEG_INFINITY, 0), |best, next| {
+            if next.0 > best.0 { next } else { best }
+        });
+    if separation > radius {
+        return None;
+    }
+    if separation <= 0.0 {
+        return Some((outward[side], radius - separation));
+    }
+    let nearest = (0..hull.len())
+        .map(|side| nearest_on(centre, hull[side], hull[(side + 1) % hull.len()]))
+        .min_by(|first, second| {
+            length(sub(centre, *first)).total_cmp(&length(sub(centre, *second)))
+        })?;
+    let gap = sub(centre, nearest);
+    let distance = length(gap);
+    (distance < radius && distance > 1e-12)
+        .then(|| (scaled(gap, 1.0 / distance), radius - distance))
+}
+
+/// Unit normal pushing a disc at `centre` of `radius` back into the polygon `corners`, away from
+/// every side but `opening`, and how far it lies past where it may, when it does.
+fn disc_past_walls(
+    corners: &[Point],
+    opening: usize,
+    centre: Point,
+    radius: f64,
+) -> Option<(Point, f64)> {
+    let (wall, distance) = (0..corners.len())
+        .filter(|side| *side != opening)
+        .map(|side| {
+            let wall = nearest_on(centre, corners[side], corners[(side + 1) % corners.len()]);
+            (wall, length(sub(wall, centre)))
+        })
+        .min_by(|first, second| first.1.total_cmp(&second.1))?;
+    if distance <= 1e-12 {
+        return None;
+    }
+    if inside([corners], centre) {
+        (distance < radius).then(|| (scaled(sub(centre, wall), 1.0 / distance), radius - distance))
+    } else {
+        Some((scaled(sub(wall, centre), 1.0 / distance), radius + distance))
+    }
+}
+
+/// Cell of the square grid of side `cell` holding `point`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "flooring is intended, saturating far outside any scene"
+)]
+fn cell_of(point: Point, cell: f64) -> (i64, i64) {
+    debug_assert!(
+        point.x.is_finite() && point.y.is_finite(),
+        "a grain lies somewhere"
+    );
+    (
+        (point.x / cell).floor() as i64,
+        (point.y / cell).floor() as i64,
+    )
+}
+
+/// Distance from its centre within which `grain` may meet something over `length` seconds.
+fn reach(grain: &Grain, length: f64) -> f64 {
+    grain.radius * (1.0 + PAIR_MARGIN) + super::length(grain.velocity) * length
+}
+
+/// How far any point of `body` may move over `length` seconds.
+fn swept(body: &Body, length: f64) -> f64 {
+    (super::length(body.velocity) + body.spin.abs() * body.reach) * length
+}
+
+/// Places the inside of each of `containers` on `bodies` into `insides`, reusing its buffers.
+fn place_insides(containers: &[Container], bodies: &[Body], insides: &mut Vec<Inside>) {
+    insides.resize_with(containers.len(), Default::default);
+    for (container, (corners, opening)) in containers.iter().zip(insides.iter_mut()) {
+        *opening = container.place(bodies, corners);
+    }
+}
+
+impl Granular {
+    /// Gathers the pairs of the grains taking part that may meet over `length` seconds, the
+    /// lowest first.
+    fn pair(&mut self, length: f64) {
+        let Self {
+            grains,
+            pairs,
+            taking_part,
+            cells,
+            ..
+        } = self;
+        pairs.clear();
+        let widest = taking_part
+            .iter()
+            .map(|&index| grains[index].radius)
+            .fold(0.0, f64::max);
+        if widest <= 0.0 {
+            return;
+        }
+        let fastest = taking_part
+            .iter()
+            .map(|&index| super::length(grains[index].velocity))
+            .fold(0.0, f64::max);
+        let cell = 2.0 * widest * (1.0 + PAIR_MARGIN) + 2.0 * fastest * length;
+        cells.clear();
+        cells.extend(
+            taking_part
+                .iter()
+                .map(|&index| (cell_of(grains[index].position, cell), index)),
+        );
+        cells.sort_unstable();
+        for &first in taking_part.iter() {
+            let one = &grains[first];
+            let (column, row) = cell_of(one.position, cell);
+            for neighbour in [
+                (column - 1, row - 1),
+                (column, row - 1),
+                (column + 1, row - 1),
+                (column - 1, row),
+                (column, row),
+                (column + 1, row),
+                (column - 1, row + 1),
+                (column, row + 1),
+                (column + 1, row + 1),
+            ] {
+                let start = cells.partition_point(|(key, _)| *key < neighbour);
+                for &(_, second) in cells[start..]
+                    .iter()
+                    .take_while(|(key, _)| *key == neighbour)
+                {
+                    let other = &grains[second];
+                    let apart = super::length(sub(one.position, other.position));
+                    let deep = one.radius.min(other.radius) * WAKING_DEPTH_SHARE;
+                    if second > first
+                        && (!(one.sleeping() && other.sleeping())
+                            || one.radius + other.radius - apart > deep)
+                        && apart <= reach(one, length) + reach(other, length)
+                    {
+                        pairs.push((first, second));
+                    }
+                }
+            }
+        }
+        let lowest = |&(first, second): &(usize, usize)| {
+            grains[first].position.y.max(grains[second].position.y)
+        };
+        pairs.sort_by(|first, second| lowest(second).total_cmp(&lowest(first)));
+    }
+}
+
+impl World {
+    /// Gathers, as a frame of `length` seconds from `time` starts, the pairs of grains, the walls
+    /// and the insides each grain may meet over it, and wakes the grains of a container that
+    /// turned or shook since they were woken and those a body near them moves under.
+    pub(super) fn prepare_grains(&mut self, time: f64, length: f64) {
+        let end = time + length;
+        self.wake_shaken(length);
+        let bodies = &self.bodies;
+        let containers = &self.containers;
+        let granular = &mut self.granular;
+        granular.taking_part.clear();
+        granular.taking_part.extend(
+            (0..granular.grains.len()).filter(|&index| granular.grains[index].from <= end + 1e-9),
+        );
+        granular.pair(length);
+
+        let Granular {
+            grains,
+            walls,
+            meetings,
+            near_inside,
+            insides,
+            taking_part,
+            ..
+        } = granular;
+        walls.clear();
+        meetings.clear();
+        for (index, body) in bodies.iter().enumerate() {
+            let speed = swept(body, length);
+            for (hull, points) in body.hulls.iter().enumerate() {
+                let Some(bounds) = crate::geom::Rect::from_points(
+                    points.iter().map(|point| body.placing.apply(*point)),
+                ) else {
+                    continue;
+                };
+                let slot = walls.len();
+                let mut met = false;
+                for &grain_index in taking_part.iter() {
+                    let grain = &mut grains[grain_index];
+                    let carrier = grain
+                        .contained
+                        .map(|container| &bodies[containers[container].body]);
+                    if carrier.is_some_and(|carrier| carrier.group == body.group) {
+                        continue;
+                    }
+                    let around = reach(grain, length) + speed;
+                    if grain.position.x >= bounds.x - around
+                        && grain.position.x <= bounds.right() + around
+                        && grain.position.y >= bounds.y - around
+                        && grain.position.y <= bounds.bottom() + around
+                    {
+                        let borne = carrier.map_or(Point::default(), |carrier| {
+                            carrier.velocity_at(sub(grain.position, carrier.placing.position))
+                        });
+                        let moving = sub(
+                            body.velocity_at(sub(grain.position, body.placing.position)),
+                            borne,
+                        );
+                        if grain.sleeping() && super::length(moving) > grain.still_speed() {
+                            grain.wake();
+                        }
+                        meetings.push((grain_index, slot));
+                        met = true;
+                    }
+                }
+                if met {
+                    walls.push(Wall { body: index, hull });
+                }
+            }
+        }
+
+        place_insides(containers, bodies, insides);
+        near_inside.clear();
+        for &index in taking_part.iter() {
+            let grain = &grains[index];
+            let Some(container) = grain.contained else {
+                continue;
+            };
+            let (corners, _) = &insides[container];
+            let opening = containers[container].opening;
+            let speed = swept(&bodies[containers[container].body], length);
+            let nearest = (0..corners.len())
+                .filter(|side| *side != opening)
+                .map(|side| {
+                    let wall = nearest_on(
+                        grain.position,
+                        corners[side],
+                        corners[(side + 1) % corners.len()],
+                    );
+                    super::length(sub(wall, grain.position))
+                })
+                .fold(f64::INFINITY, f64::min);
+            if nearest <= reach(grain, length) + speed
+                || !inside([corners.as_slice()], grain.position)
+            {
+                near_inside.push(index);
+            }
+        }
+    }
+
+    /// Wakes the grains of each container that turned or shook, over a frame of `length` seconds,
+    /// past a share of the pull they felt when last woken, no shake counted on the frame its
+    /// grains are first looked at.
+    fn wake_shaken(&mut self, length: f64) {
+        let bodies = &self.bodies;
+        let granular = &mut self.granular;
+        granular.marks.clear();
+        granular
+            .marks
+            .extend(bodies.iter().map(|body| body.placing));
+        granular
+            .holders
+            .resize(self.containers.len(), Holder::default());
+        for holder in &mut granular.holders {
+            holder.gravity = 0.0;
+            holder.holds = false;
+        }
+        for grain in &granular.grains {
+            if let Some(container) = grain.contained {
+                let holder = &mut granular.holders[container];
+                if !holder.holds || grain.gravity.abs() > holder.gravity.abs() {
+                    holder.gravity = grain.gravity;
+                }
+                holder.holds = true;
+            }
+        }
+        for (index, container) in self.containers.iter().enumerate() {
+            let body = &bodies[container.body];
+            let holder = &mut granular.holders[index];
+            let shaken = if holder.settled.is_some() {
+                sub(body.velocity, holder.velocity)
+            } else {
+                Point::default()
+            };
+            holder.velocity = body.velocity;
+            if !holder.holds {
+                holder.settled = None;
+                continue;
+            }
+            let pull = turned(
+                sub(
+                    Point::new(0.0, holder.gravity),
+                    scaled(shaken, 1.0 / length),
+                ),
+                -body.placing.angle,
+            );
+            let Some(settled) = holder.settled else {
+                holder.settled = Some(pull);
+                continue;
+            };
+            let turn = (settled.x * pull.y - settled.y * pull.x)
+                .atan2(dot(settled, pull))
+                .to_degrees();
+            if turn.abs() > WAKING_TURN_DEGREES
+                || super::length(sub(pull, settled)) > WAKING_PULL_SHARE * super::length(settled)
+            {
+                holder.settled = Some(pull);
+                for grain in &mut granular.grains {
+                    if grain.contained == Some(index) {
+                        grain.wake();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Steps the grains through one grain substep of `step` seconds from `time`, the bodies
+    /// placed as the rigid substeps leave them.
+    pub(super) fn grain_substep(&mut self, time: f64, step: f64) {
+        self.advance_grains(time, step);
+        let granular = &mut self.granular;
+        granular
+            .placed
+            .resize_with(granular.walls.len(), Default::default);
+        for (wall, (corners, outward)) in granular.walls.iter().zip(&mut granular.placed) {
+            let body = &self.bodies[wall.body];
+            corners.clear();
+            corners.extend(
+                body.hulls[wall.hull]
+                    .iter()
+                    .map(|point| body.placing.apply(*point)),
+            );
+            outward.clear();
+            outward.extend(normals(corners));
+        }
+
+        place_insides(&self.containers, &self.bodies, &mut granular.insides);
+
+        for &(grain_index, slot) in &granular.meetings {
+            let grain = &granular.grains[grain_index];
+            if grain.from > time + 1e-9 {
+                continue;
+            }
+            let wall = &granular.walls[slot];
+            let (corners, outward) = &granular.placed[slot];
+            let Some((normal, depth)) =
+                disc_in_hull(corners, outward, grain.position, grain.radius)
+            else {
+                continue;
+            };
+            let touching = sub(grain.position, scaled(normal, grain.radius));
+            meet(
+                &mut granular.grains[grain_index],
+                &mut self.bodies[wall.body],
+                granular.marks[wall.body],
+                touching,
+                normal,
+                depth,
+                step,
+            );
+        }
+
+        for &grain_index in &granular.near_inside {
+            let grain = &granular.grains[grain_index];
+            if grain.from > time + 1e-9 || grain.sleeping() {
+                continue;
+            }
+            let Some(index) = grain.contained else {
+                continue;
+            };
+            let (corners, (mouth, _, inward)) = &granular.insides[index];
+            let container = &self.containers[index];
+            if dot(sub(grain.position, *mouth), *inward) <= 0.0 {
+                continue;
+            }
+            let Some((normal, depth)) =
+                disc_past_walls(corners, container.opening, grain.position, grain.radius)
+            else {
+                continue;
+            };
+            let touching = sub(grain.position, scaled(normal, grain.radius));
+            let body = container.body;
+            meet(
+                &mut granular.grains[grain_index],
+                &mut self.bodies[body],
+                granular.marks[body],
+                touching,
+                normal,
+                depth,
+                step,
+            );
+        }
+
+        for grain in &granular.grains {
+            if grain.from > time + 1e-9 || !grain.sleeping() {
+                continue;
+            }
+            let Some(container) = grain.contained else {
+                continue;
+            };
+            let body = &mut self.bodies[self.containers[container].body];
+            let offset = sub(grain.position, body.placing.position);
+            body.kick(offset, Point::new(0.0, grain.gravity * grain.mass * step));
+        }
+
+        for _ in 0..PAIR_PASSES {
+            for &(first, second) in &granular.pairs {
+                let (low, high) = granular.grains.split_at_mut(second);
+                let (one, other) = (&mut low[first], &mut high[0]);
+                if one.from <= time + 1e-9 && other.from <= time + 1e-9 {
+                    touch(one, other, step);
+                }
+            }
+        }
+
+        self.settle_grains(time, step);
+    }
+
+    /// Moves each grain in the world at `time` on by `step` seconds of gravity and wind, or with
+    /// its container, unturning, while it sleeps through a wind too weak to wake it, deciding the
+    /// container of each as it arrives.
+    fn advance_grains(&mut self, time: f64, step: f64) {
+        for grain in &mut self.granular.grains {
+            if grain.from > time + 1e-9 {
+                continue;
+            }
+            if !grain.arrived {
+                grain.contained = holding(&self.containers, &self.bodies, grain.position);
+                grain.arrived = true;
+            }
+            grain.previous = grain.position;
+            let mut wind = Point::default();
+            for gust in &self.gusts {
+                if gust.instances.contains(&grain.instance) {
+                    wind = add(
+                        wind,
+                        scaled(gust.heading, gust.strength_at(time) * grain.area),
+                    );
+                }
+            }
+            if grain.sleeping()
+                && length(wind) > WAKING_PULL_SHARE * grain.gravity.abs() * grain.mass
+            {
+                grain.wake();
+            }
+            if let Some(offset) = grain.asleep {
+                grain.position = match grain.contained {
+                    Some(container) => self.bodies[self.containers[container].body]
+                        .placing
+                        .apply(offset),
+                    None => offset,
+                };
+                grain.turn = 0.0;
+            } else {
+                let force = add(Point::new(0.0, grain.gravity * grain.mass), wind);
+                grain.velocity = add(grain.velocity, scaled(force, step / grain.mass));
+                grain.position = add(grain.position, scaled(grain.velocity, step));
+                grain.turn = grain.spin * step;
+            }
+        }
+    }
+
+    /// Gives each grain in the world at `time` the velocity and spin its move over `step` seconds
+    /// left it, and lays it asleep once it stayed still long enough.
+    fn settle_grains(&mut self, time: f64, step: f64) {
+        let Granular { grains, marks, .. } = &mut self.granular;
+        let local_to =
+            |point: Point, placing: Placing| turned(sub(point, placing.position), -placing.angle);
+        for grain in grains.iter_mut() {
+            if grain.from > time + 1e-9 {
+                continue;
+            }
+            if grain.sleeping() {
+                grain.velocity = scaled(sub(grain.position, grain.previous), 1.0 / step);
+                grain.spin = 0.0;
+                grain.pace = 0.0;
+                continue;
+            }
+            grain.velocity = scaled(sub(grain.position, grain.previous), 1.0 / step);
+            grain.spin = grain.turn / step;
+            let carrier = grain
+                .contained
+                .map(|container| self.containers[container].body);
+            let (local, before) = carrier.map_or((grain.position, grain.previous), |body| {
+                (
+                    local_to(grain.position, self.bodies[body].placing),
+                    local_to(grain.previous, marks[body]),
+                )
+            });
+            let off = length(sub(local, grain.anchor));
+            grain.pace = if grain.still > 0.0 {
+                off / (grain.still + step)
+            } else {
+                length(sub(local, before)) / step
+            };
+            if grain.still > 0.0 && off <= STILL_SHARE * grain.radius {
+                grain.still += step;
+            } else {
+                grain.anchor = local;
+                grain.still = step;
+            }
+            if grain.still >= SECONDS_STILL_BEFORE_SLEEP {
+                grain.asleep = Some(local);
+            }
+        }
+        for (mark, body) in marks.iter_mut().zip(&self.bodies) {
+            *mark = body.placing;
+        }
+    }
+
+    /// Lets each grain out of its container once it lies wholly past the opening, and into a
+    /// container once its centre lies in the inside below the container's mouth.
+    pub(super) fn cross_grains(&mut self) {
+        let Granular {
+            grains, insides, ..
+        } = &mut self.granular;
+        place_insides(&self.containers, &self.bodies, insides);
+        for grain in grains.iter_mut().filter(|grain| grain.arrived) {
+            if let Some(container) = grain.contained {
+                let (_, (start, _, inward)) = insides[container];
+                if dot(sub(grain.position, start), inward) < -grain.radius {
+                    grain.contained = None;
+                    grain.wake();
+                }
+            } else {
+                grain.contained = insides.iter().position(|(corners, (start, _, inward))| {
+                    dot(sub(grain.position, *start), *inward) > 0.0
+                        && inside([corners.as_slice()], grain.position)
+                });
+                if grain.contained.is_some() {
+                    grain.still = 0.0;
+                }
+            }
+        }
+    }
+
+    /// Puts each grain the scene starts with whose centre lies in the inside of a container below
+    /// its opening in that container.
+    pub(crate) fn contain_grains(&mut self) {
+        for grain in &mut self.granular.grains {
+            if grain.from <= 1e-9 {
+                grain.contained = holding(&self.containers, &self.bodies, grain.position);
+                grain.arrived = true;
+            }
+        }
+    }
+}
+
+/// Pushes `grain` out along `normal` by its share of `depth` against `body`, which it touches at
+/// `touching`, and pushes and kicks the body back by the rest, holding the grain to the body by
+/// friction against how far it slid over the body since `mark`. A sleeping grain the body does
+/// not wake holds still as the body is pushed off it.
+fn meet(
+    grain: &mut Grain,
+    body: &mut Body,
+    mark: Placing,
+    touching: Point,
+    normal: Point,
+    depth: f64,
+    step: f64,
+) {
+    let offset = sub(touching, body.placing.position);
+    let local = turned(offset, -body.placing.angle);
+    let carried = sub(body.placing.apply(local), mark.apply(local));
+    let moved = sub(sub(grain.position, grain.previous), carried);
+    let pressing = depth.min((-dot(moved, normal)).max(0.0));
+    if grain.sleeping()
+        && (length(scaled(carried, 1.0 / step)) > WAKING_SPEED
+            || depth > WAKING_DEPTH_SHARE * grain.radius)
+    {
+        grain.wake();
+    }
+    let overlap = (depth - pressing).min(GRAIN_PUSH_OUT * step);
+    let grain_weight = grain.inverse_mass();
+    let body_weight = body.weight(offset, normal);
+    // A grain under a body that can move bears it as one at least as heavy as the body.
+    let grain_weight = if body_weight > 0.0 && dot(normal, Point::new(0.0, grain.gravity)) > 0.0 {
+        grain_weight.min(body_weight)
+    } else {
+        grain_weight
+    };
+    let weight = grain_weight + body_weight;
+    if weight <= 0.0 {
+        return;
+    }
+    let correction = (pressing + overlap) / weight;
+    grain.position = add(grain.position, scaled(normal, correction * grain_weight));
+    grain.previous = add(
+        grain.previous,
+        scaled(normal, overlap / weight * grain_weight),
+    );
+    let back = scaled(normal, -pressing / weight);
+    body.push(offset, scaled(normal, -correction));
+    body.kick(offset, scaled(back, 1.0 / step));
+    let across = Point::new(-normal.y, normal.x);
+    let slip =
+        dot(sub(sub(grain.position, grain.previous), carried), across) - grain.radius * grain.turn;
+    let friction = grain.friction.max(body.friction);
+    let held = slip.abs().min(friction * pressing).copysign(slip);
+    let weight = 3.0 * grain_weight + body.weight(offset, across);
+    if held == 0.0 || weight <= 0.0 {
+        return;
+    }
+    let impulse = held / weight;
+    grain.position = sub(grain.position, scaled(across, impulse * grain_weight));
+    grain.turn += 2.0 * impulse * grain_weight / grain.radius;
+    roll(grain, friction, pressing);
+    body.push(offset, scaled(across, impulse));
+    body.kick(offset, scaled(across, impulse / step));
+}
+
+/// Slows how `grain` turns by the resistance to rolling that `friction` and how hard it is
+/// `pressing` give.
+fn roll(grain: &mut Grain, friction: f64, pressing: f64) {
+    let resisted = ROLLING_SHARE * friction * pressing / grain.radius;
+    grain.turn -= grain.turn.abs().min(resisted).copysign(grain.turn);
+}
+
+/// Pushes two grains apart where they overlap, waking a sleeping one the other presses or meets
+/// fast or no longer holds up, and holds them to each other by friction against how far they
+/// slid.
+fn touch(one: &mut Grain, other: &mut Grain, step: f64) {
+    let gap = sub(other.position, one.position);
+    let distance = length(gap);
+    if distance <= 1e-12 {
+        return;
+    }
+    let normal = scaled(gap, 1.0 / distance);
+    if distance < (one.radius + other.radius) * (1.0 + PAIR_MARGIN) {
+        wake_unheld(one, other, normal);
+        wake_unheld(other, one, scaled(normal, -1.0));
+    }
+    let depth = one.radius + other.radius - distance;
+    if depth <= 0.0 {
+        return;
+    }
+    let moved = sub(
+        sub(other.position, other.previous),
+        sub(one.position, one.previous),
+    );
+    let pressing = depth.min((-dot(moved, normal)).max(0.0));
+    let deep = one.radius.min(other.radius) * WAKING_DEPTH_SHARE;
+    if one.sleeping() && (other.pace > WAKING_SPEED || pressing > deep || depth > deep) {
+        one.wake();
+    }
+    if other.sleeping() && (one.pace > WAKING_SPEED || pressing > deep || depth > deep) {
+        other.wake();
+    }
+    let (first_weight, second_weight) = (one.inverse_mass(), other.inverse_mass());
+    let weight = first_weight + second_weight;
+    if weight <= 0.0 {
+        return;
+    }
+    // What is left of the overlap goes to the upper of the two grains as if the lower were
+    // heavier, so a heap holds its weight without the lower grains being pushed back down.
+    let rise = if one.gravity == 0.0 {
+        0.0
+    } else {
+        dot(normal, Point::new(0.0, one.gravity.signum())) * STACKING
+    };
+    let (first_bearing, second_bearing) = (
+        first_weight * rise.min(0.0).exp(),
+        second_weight * (-rise).min(0.0).exp(),
+    );
+    let shift = (depth - pressing).min(GRAIN_PUSH_OUT * step) / (first_bearing + second_bearing);
+    let correction = pressing / weight;
+    one.position = sub(
+        one.position,
+        scaled(normal, correction * first_weight + shift * first_bearing),
+    );
+    one.previous = sub(one.previous, scaled(normal, shift * first_bearing));
+    other.position = add(
+        other.position,
+        scaled(normal, correction * second_weight + shift * second_bearing),
+    );
+    other.previous = add(other.previous, scaled(normal, shift * second_bearing));
+    let across = Point::new(-normal.y, normal.x);
+    let slip = dot(
+        sub(
+            sub(other.position, other.previous),
+            sub(one.position, one.previous),
+        ),
+        across,
+    ) - one.radius * one.turn
+        - other.radius * other.turn;
+    let friction = one.friction.max(other.friction);
+    let held = slip.abs().min(friction * pressing).copysign(slip);
+    if held == 0.0 {
+        return;
+    }
+    let impulse = held / (3.0 * weight);
+    one.position = add(one.position, scaled(across, impulse * first_weight));
+    other.position = sub(other.position, scaled(across, impulse * second_weight));
+    one.turn += 2.0 * impulse * first_weight / one.radius;
+    other.turn += 2.0 * impulse * second_weight / other.radius;
+    roll(one, friction, pressing);
+    roll(other, friction, pressing);
+}
+
+/// Wakes `upper` when it sleeps on `lower`, which lies along `normal` from it towards its
+/// gravity, and `lower` moves off faster than `upper` counts as at rest.
+fn wake_unheld(upper: &mut Grain, lower: &Grain, normal: Point) {
+    if upper.sleeping()
+        && !lower.sleeping()
+        && dot(normal, Point::new(0.0, upper.gravity)) > 0.0
+        && lower.pace > upper.still_speed()
+    {
+        upper.wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f64::consts::PI;
+
+    use super::*;
+
+    /// A body of `mass` with `hulls` at `position`, following `keyed` frame by frame when given.
+    fn body_at(
+        position: Point,
+        mass: f64,
+        hulls: Vec<Vec<Point>>,
+        keyed: Option<Vec<Placing>>,
+    ) -> Body {
+        let placing = placed_at(position.x, position.y, 0.0);
+        let mut body = Body::new(mass, mass, position, placing, hulls);
+        body.keyed = keyed;
+        body
+    }
+
+    fn placed_at(x: f64, y: f64, angle: f64) -> Placing {
+        Placing {
+            position: Point::new(x, y),
+            angle,
+        }
+    }
+
+    /// A world whose first body is `carrier`, carrying an inside 20 across about its centre,
+    /// open along its top.
+    fn holding_world(carrier: Body) -> World {
+        let mut world = World::default();
+        world.bodies.push(carrier);
+        world.containers.push(Container {
+            body: 0,
+            corners: vec![
+                Point::new(-10.0, -10.0),
+                Point::new(10.0, -10.0),
+                Point::new(10.0, 10.0),
+                Point::new(-10.0, 10.0),
+            ],
+            opening: 0,
+        });
+        world
+    }
+
+    /// A grain of radius 1 and unit density at `position` under `gravity`, already in the world.
+    fn grain_at(position: Point, gravity: f64) -> Grain {
+        let mut grain = Grain::new(position, 1.0, PI);
+        grain.gravity = gravity;
+        grain.friction = 1.0;
+        grain.area = PI;
+        grain.arrived = true;
+        grain
+    }
+
+    /// A grain asleep at `offset` in the container of `world`.
+    fn asleep_inside(world: &World, offset: Point, gravity: f64) -> Grain {
+        let placing = world.bodies[0].placing;
+        let mut grain = grain_at(placing.apply(offset), gravity);
+        grain.contained = Some(0);
+        grain.lay_asleep(Some(placing));
+        grain
+    }
+
+    /// Plays `frames` frames of `world`.
+    fn play(world: &mut World, frames: usize) {
+        for frame in 0..frames {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a handful of frames counts exactly"
+            )]
+            let time = frame as f64 * World::FRAME;
+            world.frame(time, World::FRAME, frame);
+        }
+    }
+
+    #[test]
+    fn an_asleep_grain_weighs_on_its_container() {
+        let mut world = holding_world(body_at(Point::default(), 100.0, Vec::new(), None));
+        let grain = asleep_inside(&world, Point::new(0.0, 5.0), 1000.0);
+        world.granular.grains.push(grain);
+        play(&mut world, 3);
+        let expected = PI * 1000.0 * 3.0 * World::FRAME / 100.0;
+        let falling = world.bodies[0].velocity.y;
+        assert!(
+            (falling - expected).abs() < 0.2 * expected,
+            "the container falls at {falling}, not {expected}"
+        );
+        assert!(world.granular.grains[0].sleeping());
+    }
+
+    #[test]
+    fn a_mouth_rising_past_a_still_grain_takes_it_in() {
+        let keyed = vec![placed_at(0.0, 0.0, 0.0), placed_at(0.0, -15.0, 0.0)];
+        let mut world = holding_world(body_at(Point::default(), 1.0, Vec::new(), Some(keyed)));
+        world
+            .granular
+            .grains
+            .push(grain_at(Point::new(0.0, -15.0), 0.0));
+        play(&mut world, 1);
+        assert_eq!(world.granular.grains[0].contained, Some(0));
+    }
+
+    #[test]
+    fn an_awake_grain_seeded_in_a_container_far_from_the_origin_leaves_its_neighbour_asleep() {
+        let keyed = vec![placed_at(300.0, 300.0, 0.0); 2];
+        let mut world = holding_world(body_at(
+            Point::new(300.0, 300.0),
+            1.0,
+            Vec::new(),
+            Some(keyed),
+        ));
+        let resting = asleep_inside(&world, Point::new(0.0, 5.0), 1000.0);
+        let mut awake = grain_at(Point::new(300.0, 303.01), 1000.0);
+        awake.contained = Some(0);
+        world.granular.grains.extend([resting, awake]);
+        play(&mut world, 1);
+        assert!(world.granular.grains[0].sleeping());
+    }
+
+    #[test]
+    fn a_body_resting_on_an_asleep_grain_is_held_up_by_it() {
+        let mut world = World::default();
+        let mut body = body_at(
+            Point::new(0.0, -2.95),
+            1.0,
+            vec![vec![
+                Point::new(-2.0, -2.0),
+                Point::new(2.0, -2.0),
+                Point::new(2.0, 2.0),
+                Point::new(-2.0, 2.0),
+            ]],
+            None,
+        );
+        body.gravity = 1000.0;
+        world.bodies.push(body);
+        let mut grain = grain_at(Point::default(), 1000.0);
+        grain.lay_asleep(None);
+        world.granular.grains.push(grain);
+        play(&mut world, 10);
+        let bottom = world.bodies[0].placing.position.y + 2.0;
+        assert!(
+            world.granular.grains[0].sleeping() && bottom < -0.9,
+            "the body sinks to {bottom}"
+        );
+    }
+
+    #[test]
+    fn a_container_moving_steadily_leaves_its_asleep_grains_asleep() {
+        let mut carrier = body_at(Point::default(), 1000.0, Vec::new(), None);
+        carrier.velocity = Point::new(50.0, 0.0);
+        let mut world = holding_world(carrier);
+        let grain = asleep_inside(&world, Point::new(0.0, 5.0), 1000.0);
+        world.granular.grains.push(grain);
+        play(&mut world, 3);
+        assert!(world.granular.grains[0].sleeping());
+    }
+
+    #[test]
+    fn an_asleep_grain_drags_nothing_resting_on_it() {
+        let mut world = World::default();
+        let mut below = grain_at(Point::default(), 1000.0);
+        below.lay_asleep(None);
+        below.turn = 0.3;
+        world
+            .granular
+            .grains
+            .extend([below, grain_at(Point::new(0.0, -1.999), 1000.0)]);
+        play(&mut world, 1);
+        let across = world.granular.grains[1].position.x;
+        assert!(across.abs() < 1e-9, "the upper grain slides to {across}");
+    }
+
+    #[test]
+    fn a_body_riding_a_container_with_its_grains_leaves_them_asleep() {
+        let keyed = vec![placed_at(0.0, 0.0, 0.0), placed_at(0.05, 0.0, 0.0)];
+        let mut carrier = body_at(Point::default(), 1.0, Vec::new(), Some(keyed));
+        carrier.velocity = Point::new(30.0, 0.0);
+        let mut world = holding_world(carrier);
+        let mut rider = body_at(
+            Point::new(0.0, 4.0),
+            1.0,
+            vec![vec![
+                Point::new(-2.0, -2.0),
+                Point::new(2.0, -2.0),
+                Point::new(2.0, 2.0),
+                Point::new(-2.0, 2.0),
+            ]],
+            None,
+        );
+        rider.velocity = Point::new(30.0, 0.0);
+        rider.group = 1;
+        rider.contained = Some(0);
+        world.bodies.push(rider);
+        let grain = asleep_inside(&world, Point::new(0.0, 7.1), 0.0);
+        world.granular.grains.push(grain);
+        play(&mut world, 1);
+        assert!(world.granular.grains[0].sleeping());
+    }
+
+    #[test]
+    fn a_rod_turning_fast_meets_a_grain_its_end_sweeps() {
+        let keyed = vec![placed_at(0.0, 0.0, 0.0), placed_at(0.0, 0.0, 0.1)];
+        let mut rod = body_at(
+            Point::default(),
+            1.0,
+            vec![vec![
+                Point::new(-50.0, -1.0),
+                Point::new(50.0, -1.0),
+                Point::new(50.0, 1.0),
+                Point::new(-50.0, 1.0),
+            ]],
+            Some(keyed),
+        );
+        rod.spin = 60.0;
+        let mut world = World::default();
+        world.bodies.push(rod);
+        world
+            .granular
+            .grains
+            .push(grain_at(Point::new(49.0, 4.0), 0.0));
+        play(&mut world, 1);
+        let moved = length(sub(
+            world.granular.grains[0].position,
+            Point::new(49.0, 4.0),
+        ));
+        assert!(moved > 0.1, "the grain moves {moved}");
+    }
+}

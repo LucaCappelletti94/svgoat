@@ -4,8 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
+use super::grains::Masses;
 use super::{
-    Compositor, Frame, InstanceSpec, Mount, Slot, StepSpec, free_pose, thinned, thinned_by,
+    Compositor, Frame, InstanceSpec, Mount, OUTLINE_TOLERANCE, Slot, StepSpec, free_pose, thinned,
+    thinned_by,
 };
 use crate::animation::parse_easing;
 use crate::asset::{DrawnShape, drawn_shapes, shape_outline, transform_scale};
@@ -31,7 +33,7 @@ const FRAMES_PER_KEY: usize = 10;
 
 /// Speed in scene units per second, and turning rate in degrees per second, over the last
 /// stretch between keys, under which a body counts as at rest when the scene ends.
-const AT_REST: f64 = 1.0;
+pub(super) const AT_REST: f64 = 1.0;
 
 /// Distance in scene or asset units, and angle in degrees, within which a dropped key is
 /// reproduced by the keys kept around it.
@@ -116,6 +118,8 @@ pub(super) struct Model {
     pub(super) bends: BTreeMap<usize, Vec<Bend>>,
     /// How the bodies of each modelled instance move at the start and at the end.
     pub(super) states: BTreeMap<usize, (Option<Bodies>, Option<Bodies>)>,
+    /// What the steps ask of the masses of grains and what the model gives back for them.
+    pub(super) masses: Masses,
     /// The liquid of each modelled container, by instance.
     pub(super) liquids: BTreeMap<usize, Modelled>,
 }
@@ -257,7 +261,7 @@ struct Shown {
 }
 
 /// Whether `prop` moves, turns, scales or skews.
-fn transforms(prop: Prop) -> bool {
+pub(super) fn transforms(prop: Prop) -> bool {
     matches!(
         prop,
         Prop::TranslateX
@@ -317,9 +321,9 @@ fn pose_channels(times: &[f64], poses: &[(Point, f64)], start: f64) -> Vec<Chann
 }
 
 impl Compositor<'_> {
-    /// Whether instance `index` states mechanics.
+    /// Whether instance `index` states mechanics and is no mass of grains.
     pub(super) fn modelled(&self, index: usize) -> bool {
-        self.instances[index].spec.mechanics.is_some()
+        self.instances[index].spec.mechanics.is_some() && !self.mass(index)
     }
 
     /// Adds to `tracks` the outline tracks of the shapes of instance `index`, drawn as `id`, that
@@ -338,7 +342,7 @@ impl Compositor<'_> {
         }
     }
 
-    fn mechanics_error(&self, index: usize, error: MechanicsError) -> BuildError {
+    pub(super) fn mechanics_error(&self, index: usize, error: MechanicsError) -> BuildError {
         BuildError::Mechanics {
             scene: self.scene.clone(),
             instance: self.instances[index].spec.id.clone(),
@@ -421,7 +425,7 @@ impl Compositor<'_> {
         let mut instances = Vec::with_capacity(step.targets.len());
         for name in &step.targets {
             let target = self.find_instance(index, name)?;
-            if !self.modelled(target) {
+            if !self.modelled(target) && !self.mass(target) {
                 return Err(fail(format!("`{name}` states no mechanics")));
             }
             instances.push(target);
@@ -573,19 +577,22 @@ impl Compositor<'_> {
         Ok(())
     }
 
-    /// Steps the bodies of every modelled instance among the first `entry` through the scene and
-    /// writes how they move into the channels of their instances, the copies inside containers
-    /// they fall into, and the outlines of what bends.
+    /// Steps the bodies of every modelled instance and the grains of every mass among the first
+    /// `entry` through the scene and writes how they move into the channels of their instances,
+    /// the copies inside containers they fall into, the outlines of what bends and the elements
+    /// of each grain.
     #[expect(
         clippy::too_many_lines,
         reason = "one pass from the steps' events to the written keys"
     )]
     pub(super) fn simulate(&mut self, entry: usize) -> Result<(), BuildError> {
         let sources: Vec<usize> = (0..entry).filter(|&index| self.modelled(index)).collect();
-        if sources.is_empty() {
+        let masses: Vec<usize> = (0..entry).filter(|&index| self.mass(index)).collect();
+        if sources.is_empty() && masses.is_empty() {
             return Ok(());
         }
         self.check_model(&sources)?;
+        self.check_masses(&masses)?;
         for &source in &sources {
             if self.starts_free(source) {
                 self.model.drops.push((source, 0.0));
@@ -820,6 +827,16 @@ impl Compositor<'_> {
             .collect();
         // Place each pull draws its point to, once it has started.
         let mut destinations: Vec<Option<Point>> = vec![None; pulled.len()];
+        let seeded = self.seed_grains(&mut world, &containers, &rigs, &masses)?;
+        let grain_places = |world: &World| -> Vec<(Point, Option<usize>)> {
+            world
+                .granular
+                .grains
+                .iter()
+                .map(|grain| (grain.position, grain.contained))
+                .collect()
+        };
+        let mut grain_snapshots = vec![grain_places(&world)];
 
         let mut cuts: Vec<&Cut> = self.model.cuts.iter().collect();
         cuts.sort_by(|first, second| first.time.total_cmp(&second.time));
@@ -943,6 +960,7 @@ impl Compositor<'_> {
             inside_before = inside_now;
             if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {
                 snapshots.push((end, placings(&world)));
+                grain_snapshots.push(grain_places(&world));
                 for ((instants, states), pool) in
                     poured.iter_mut().zip(&mut liquid_states).zip(&world.pools)
                 {
@@ -967,6 +985,7 @@ impl Compositor<'_> {
                 },
             );
         }
+        self.write_grains(&world, &rigs, seeded, &snapshots, &grain_snapshots);
 
         let mut shown: BTreeMap<usize, Shown> = BTreeMap::new();
         for &source in &sources {
@@ -1253,7 +1272,7 @@ impl Compositor<'_> {
                 });
                 bends.push(Bend {
                     order: shape.order,
-                    outlines: thinned(outlines),
+                    outlines: thinned(outlines, OUTLINE_TOLERANCE),
                     contours: runs
                         .iter()
                         .map(|(run, closed)| Contour {

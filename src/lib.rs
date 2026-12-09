@@ -9,6 +9,7 @@ pub mod composite;
 pub mod diagnostic;
 pub mod gallery;
 pub mod geom;
+pub mod grains;
 pub mod liquid;
 pub mod manifest;
 pub mod mechanics;
@@ -40,6 +41,7 @@ pub use diagnostic::{
     PlaceError, PullError, ReleaseError, Severity,
 };
 pub use geom::{Point, Rect, ViewBox};
+pub use grains::{GrainState, Grains, Heap};
 pub use mechanics::{Bodies, Hinge, Hold, JointState, Mechanics, PartMechanics};
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;
