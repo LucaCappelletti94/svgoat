@@ -2054,6 +2054,46 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_whose_system_is_singular_leaves_its_bodies_where_they_lie() {
+        let mut world = World::default();
+        let (anchor, hung) = (Point::new(0.0, 0.0), Point::new(12.0, 0.0));
+        world
+            .bodies
+            .push(resting(anchor, true, vec![square(anchor, 1.0)]));
+        world.bodies.push(Body::new(
+            0.0,
+            0.0,
+            hung,
+            Placing {
+                position: hung,
+                angle: 0.0,
+            },
+            vec![square(hung, 1.0)],
+        ));
+        world.joints.push(Joint {
+            parent: 0,
+            child: 1,
+            parent_anchor: Point::default(),
+            child_anchor: Point::default(),
+            offset: Point::new(10.0, 0.0),
+            linear_compliance: 0.0,
+            linear_damping: 0.0,
+            compliance: 0.0,
+            damping: 0.0,
+            set: 0.0,
+            rest: 0.0,
+            yield_angle: f64::INFINITY,
+            flow: 0.0,
+            hardening: 0.0,
+            active: true,
+        });
+        let mut trees = world.trees();
+        trees[0].solve(&mut world.bodies, &world.joints, 1e-3);
+        assert_eq!(world.bodies[1].placing.position, hung);
+        assert_eq!(world.bodies[1].placing.angle, 0.0);
+    }
+
+    #[test]
     fn the_sides_of_an_inside_face_inwards_whichever_way_its_corners_turn_and_bend() {
         for corners in [bottle(), reversed(bottle())] {
             for (start, end, normal) in inward_sides(&corners) {
