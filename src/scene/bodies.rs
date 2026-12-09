@@ -12,7 +12,7 @@ use crate::animation::{Placement, parse_easing};
 use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
-use crate::liquid::{Instant, LIQUID_PART, Sediment, Sloshing, Swing};
+use crate::liquid::{Instant, LIQUID_PART, Sediment, Sloshing, Swing, covered, liquid_corners};
 use crate::mechanics::fracture::{self, Break};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
 use crate::mechanics::world::{
@@ -758,7 +758,8 @@ impl Compositor<'_> {
                     .map_or(0, |shape| shape.order);
                 shapes.retain(|shape| !in_liquid(shape));
                 let slot = Slot::Part(source, LIQUID_PART.to_owned());
-                let poured = vessel.within(&Self::liquid_bounds(&tracks, &slot, part, 0.0));
+                let poured =
+                    vessel.within(&liquid_corners(part, &Self::slot_pose(&tracks, &slot, 0.0)));
                 shapes.push(DrawnShape {
                     order,
                     part: Some(LIQUID_PART.to_owned()),
@@ -877,9 +878,7 @@ impl Compositor<'_> {
                                 let time = boundary(frame);
                                 let at = self.holder_frame(source, time, &pose).apply(info.pivot);
                                 (
-                                    vessel.area_within(&Self::liquid_bounds(
-                                        &tracks, &slot, part, time,
-                                    )),
+                                    covered(&vessel, part, &pose(&slot, time)),
                                     self.whirled(source, time, at, &pose),
                                 )
                             })

@@ -308,8 +308,8 @@ fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
         && close(before.draw, after.draw, 0.02)
 }
 
-/// How the liquid of `before` and of `after` move and where the solid they carry lies as text,
-/// when they differ.
+/// How the liquid of `before` and of `after` move, what solid they carry and where it lies as
+/// text, when they differ.
 fn liquid_difference(
     before: &InstanceState,
     after: &InstanceState,
@@ -331,12 +331,18 @@ fn liquid_difference(
             || "at rest".to_owned(),
             |swing| format!("tilted {:.1}°", swing.tilt.to_degrees()),
         );
+        let carrying = state.carries.as_ref().map_or_else(String::new, |carried| {
+            format!(
+                " carrying {} of {} sinking at {}",
+                carried.share, carried.paint, carried.sedimentation
+            )
+        });
         match &state.sediment {
             Some(sediment) => format!(
-                "{moving} over a pellet of {:.2} under {:.2} turbid",
+                "{moving} over a pellet of {:.2} under {:.2} turbid{carrying}",
                 sediment.pellet, sediment.afloat
             ),
-            None => moving,
+            None => format!("{moving}{carrying}"),
         }
     };
     (!(moves && lies)).then(|| format!("liquid {} → {}", text(before), text(after)))

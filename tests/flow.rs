@@ -16,6 +16,10 @@ use svgoat::{
 const FLASK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 80"><defs><clipPath id="inner"><path d="M14 0H26V20L40 26V80H0V26L14 20Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="40" height="78" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="20" cy="80" r="1"/><circle id="anchor-mouth" cx="20" cy="2" r="1"/><circle id="anchor-pivot" cx="20" cy="50" r="1"/><circle id="anchor-pivot-liquid" cx="20" cy="80" r="1"/></svg>"#;
 const TUB: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"><defs><clipPath id="inner"><path d="M0 0H60V40H0Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="60" height="38" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="30" cy="40" r="1"/><circle id="anchor-mouth" cx="30" cy="2" r="1"/><circle id="anchor-pivot-liquid" cx="30" cy="40" r="1"/></svg>"#;
 const DROPPER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 60"><defs><clipPath id="inner"><path d="M0 0H10V50L6 60H4L0 50Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="0" width="10" height="60" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="5" cy="60" r="1"/><circle id="anchor-tip" cx="5" cy="60" r="1"/><circle id="anchor-pivot-liquid" cx="5" cy="60" r="1"/></svg>"#;
+/// A holder a flask hangs from by its `grip`.
+const HOLDER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="role:ink"/><circle id="anchor-origin" cx="10" cy="20" r="1"/><circle id="anchor-grip" cx="10" cy="10" r="1"/></svg>"#;
+/// A tub whose mouth lies on the edge of its inside, so nothing falls in through it.
+const SEALED: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"><defs><clipPath id="inner"><path d="M0 0H60V40H0Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="60" height="38" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="30" cy="40" r="1"/><circle id="anchor-mouth" cx="30" cy="0" r="1"/><circle id="anchor-pivot-liquid" cx="30" cy="40" r="1"/></svg>"#;
 const LIQUID: [u8; 3] = [0x70, 0x39, 0xD0];
 const WIDTH: u32 = 960;
 
@@ -58,6 +62,11 @@ fn registry() -> Registry {
         "dropper",
         SvgAsset::parse(DROPPER).expect("The dropper parses."),
     );
+    registry.register_asset(
+        "holder",
+        SvgAsset::parse(HOLDER).expect("The holder parses."),
+    );
+    registry.register_asset("sealed", SvgAsset::parse(SEALED).expect("The tub parses."));
     registry
 }
 
@@ -298,6 +307,57 @@ fn a_continued_scene_starts_with_the_poured_amounts() {
         coverage(&renderer, &next, 0.0),
     );
     assert!((end - start).abs() < end * 0.01, "{end} {start}");
+}
+
+/// How full the empty tub ends after a flask 0.6 full hanging from a holder turns by 120° over
+/// it, the flask released from the holder at `release` when given.
+fn released_over_tub(release: Option<f64>) -> f64 {
+    let registry = registry();
+    let theme = theme();
+    let builder = SceneBuilder::new(
+        "release",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("holder", "holder", [70.0, 60.0]))
+    .instance_spec(
+        InstanceSpec::new("flask", "flask", [0.0, 70.0])
+            .attach("holder", "grip")
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [140.0, 235.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.0)),
+    )
+    .step(
+        "tween",
+        &["flask"],
+        0.2,
+        0.8,
+        Params::new().with("rotate", 120.0),
+    );
+    let builder = match release {
+        Some(at) => builder.step("release", &["flask"], at, at, Params::new()),
+        None => builder,
+    };
+    ends(&builder.build().expect("The scene builds."), "tub")
+}
+
+#[test]
+fn a_flask_released_while_it_pours_lets_its_liquid_out_once() {
+    let held = released_over_tub(None);
+    assert!(held > 0.7, "{held}");
+    for release in [0.85, 0.9008, 0.95, 1.15] {
+        let now = released_over_tub(Some(release));
+        assert!(
+            (now - held).abs() * 2280.0 < 0.1,
+            "{now} against {held} released at {release}"
+        );
+    }
 }
 
 #[test]
@@ -624,15 +684,116 @@ fn a_pipette_bulb_squeezes_as_it_empties_and_swells_as_it_fills() {
         1.0,
         Params::new().with("amount", 0.5),
     )
+    .step("expel", &["pipette"], 1.5, 2.5, Params::new())
     .build()
     .expect("The scene builds.");
-    assert!((ends(&built, "pipette") - 0.5).abs() < 1e-9);
+    assert!(
+        ends(&built, "pipette") < 1e-9,
+        "{}",
+        ends(&built, "pipette")
+    );
     assert_eq!(warned(&built, DiagnosticCode::ShortTransfer), [""; 0]);
     let bulb = &built.output.timeline().tracks["pipette--part-bulb"];
-    for (time, width) in [(0.0, 0.45), (3.0, 0.725)] {
+    for (time, width) in [(0.0, 0.45), (1.2, 0.725), (3.0, 0.45)] {
         let at = bulb.pose_at(time).scale_x;
         assert!((at - width).abs() < 1e-9, "{at} at {time}");
     }
+}
+
+/// A scene of 4 seconds in which a dropper with its tip at the bottom of a tub 0.1 full draws
+/// up all it holds, moves into a tub 0.6 full and draws half of itself there.
+fn drawn_twice() -> Built<StandardScene> {
+    let registry = registry();
+    let theme = theme();
+    SceneBuilder::new(
+        "twice",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("shallow", "tub", [120.0, 235.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.1)),
+    )
+    .instance_spec(
+        InstanceSpec::new("deep", "tub", [40.0, 235.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::new("dropper", "dropper", [120.0, 233.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.0)),
+    )
+    .step("draw", &["dropper"], 0.3, 0.9, Params::new())
+    .step(
+        "move",
+        &["dropper"],
+        1.0,
+        1.6,
+        Params::new().with("by", [-80.0, 0.0]),
+    )
+    .step(
+        "draw",
+        &["dropper"],
+        1.8,
+        2.4,
+        Params::new().with("amount", 0.5),
+    )
+    .build()
+    .expect("The scene builds.")
+}
+
+#[test]
+fn a_dropper_whose_draw_fell_short_draws_its_next_share_in_full() {
+    let built = drawn_twice();
+    let held = ends(&built, "dropper");
+    assert!((0.6..0.85).contains(&held), "{held}");
+    let short: Vec<_> = built
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::ShortTransfer)
+        .map(|diagnostic| diagnostic.location.time)
+        .collect();
+    assert!(
+        matches!(short.as_slice(), [Some((_, until))] if *until < 1.0),
+        "{short:?}"
+    );
+}
+
+#[test]
+fn a_pour_into_a_destination_whose_mouth_misses_its_inside_does_not_build() {
+    let registry = registry();
+    let theme = theme();
+    let Err(error) = SceneBuilder::new(
+        "sealed",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(5),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("flask", "flask", [60.0, 120.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::new("tub", "sealed", [170.0, 235.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.0)),
+    )
+    .step("pour", &["flask", "tub"], 0.3, 4.3, Params::new())
+    .build() else {
+        panic!("A pour into a sealed tub builds.");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("destination has no liquid inside a clip its mouth crosses"),
+        "{error}"
+    );
 }
 
 /// A scene of 9 seconds in which a flask 0.6 full at `flask` pours into an empty tub at `tub`
@@ -736,6 +897,54 @@ fn the_standard_pour_lets_out_only_what_the_destination_holds() {
     assert!(ends(&built, "bottle") < 0.05, "{}", ends(&built, "bottle"));
     assert!(ends(&built, "beaker") > 0.97, "{}", ends(&built, "beaker"));
     assert!(warned(&built, DiagnosticCode::Spilled).contains(&"beaker".to_owned()));
+}
+
+#[test]
+fn a_second_standard_pour_keeps_what_the_first_left_no_room_for() {
+    let registry = registry();
+    let theme = theme();
+    let built = SceneBuilder::new(
+        "twice",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(9),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("first", "flask", [40.0, 120.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::new("second", "flask", [200.0, 120.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [120.0, 235.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.0)),
+    )
+    .step("pour", &["first", "tub"], 0.3, 4.3, Params::new())
+    .step("pour", &["second", "tub"], 4.5, 8.5, Params::new())
+    .build()
+    .expect("The scene builds.");
+    assert!(ends(&built, "first") < 0.05, "{}", ends(&built, "first"));
+    assert!(ends(&built, "second") > 0.35, "{}", ends(&built, "second"));
+    assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
+}
+
+#[test]
+fn a_pour_keeping_all_it_holds_keys_its_source_a_handful_of_times() {
+    let built = poured_into_beaker(Params::new().with("keep", 1.0), 3);
+    for channel in &built.output.timeline().tracks["bottle"].channels {
+        assert!(
+            channel.keys.len() <= 6,
+            "{:?} {}",
+            channel.prop,
+            channel.keys.len()
+        );
+    }
 }
 
 /// Centre and width of the stream of `instance` at each instant, one for each pair of opposite

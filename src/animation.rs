@@ -414,6 +414,7 @@ pub struct AnimationContext<'a> {
     pub(crate) values: &'a Values,
     pub(crate) registry: &'a Registry,
     pub(crate) earlier: &'a dyn Fn(&TargetPath, f64) -> Pose,
+    pub(crate) liquid: &'a dyn Fn(usize, f64) -> Option<f64>,
     pub(crate) out: StepOutput,
 }
 
@@ -547,6 +548,14 @@ impl<'a> AnimationContext<'a> {
     #[must_use]
     pub fn pose_before(&self, path: &TargetPath, time: f64) -> Pose {
         (self.earlier)(path, time)
+    }
+
+    /// Area of the liquid target `index` holds at `time` in the units of its `liquid` part, as
+    /// earlier steps leave it once liquid has flowed in and out, absent when that part lies in no
+    /// clip.
+    #[must_use]
+    pub fn liquid_before(&self, index: usize, time: f64) -> Option<f64> {
+        (self.liquid)(index, time)
     }
 
     /// Scene position of target `index`'s origin at `time`, from earlier steps.

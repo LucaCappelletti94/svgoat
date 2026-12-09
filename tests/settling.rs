@@ -475,6 +475,28 @@ fn pellets_apart_at_a_join_are_a_difference() {
 }
 
 #[test]
+fn solids_apart_at_a_join_are_a_difference_that_names_them() {
+    let exit = scene(1, [jar()], &[]).output.exit_state().clone();
+    let mut entry = exit.clone();
+    entry
+        .instances
+        .get_mut("jar")
+        .expect("The jar is on screen.")
+        .carries
+        .as_mut()
+        .expect("The jar carries a solid.")
+        .share = 0.3;
+    let differences = exit.diff(&entry, 0.5);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DifferenceKind::Liquid);
+    let (before, after) = differences[0]
+        .detail
+        .split_once(" → ")
+        .expect("The difference shows both sides.");
+    assert_ne!(before.trim_start_matches("liquid "), after);
+}
+
+#[test]
 fn a_sediment_stating_only_its_pellet_packs_it_towards_the_floor() {
     let sediment: Sediment =
         serde_json::from_str(r#"{"pellet": 0.1}"#).expect("The sediment parses.");
@@ -964,4 +986,54 @@ fn a_dropper_draws_turbid_liquid_while_its_tip_lies_in_the_turbid_layer() {
     assert_eq!(carried(&built, "cup"), None);
     let (left, _) = carried(&built, "source").expect("The source keeps its solid.");
     near(left.afloat, 0.2, 0.005);
+}
+
+#[test]
+fn a_dropper_released_from_a_turbid_tub_shows_the_turbid_liquid_it_holds() {
+    let source = InstanceSpec {
+        sediment: Some(Sediment {
+            pellet: 0.0,
+            afloat: 0.2,
+            towards: FRAC_PI_2,
+        }),
+        ..holding("source", "tub", [120.0, 235.0], 0.6).liquid(still())
+    };
+    let built = scene(
+        4,
+        [
+            source,
+            holding("cup", "tub", [40.0, 235.0], 0.0),
+            holding("dropper", "dropper", [0.0, 36.0], 0.0).attach("source", "mouth"),
+        ],
+        &[
+            (
+                "draw",
+                &["dropper"],
+                0.3,
+                0.9,
+                Params::new().with("amount", 0.8),
+            ),
+            (
+                "tween",
+                &["dropper"],
+                1.0,
+                1.6,
+                Params::new().with("translate", [0.0, -70.0]),
+            ),
+            ("release", &["dropper"], 1.6, 1.6, Params::new()),
+            (
+                "move",
+                &["dropper"],
+                1.7,
+                2.2,
+                Params::new().with("by", [-80.0, 27.0]),
+            ),
+            ("expel", &["dropper"], 2.4, 3.0, Params::new()),
+        ],
+    );
+    let inside = [0.0, 0.0, 10.0, 60.0];
+    let lifted = area_within(&built, "dropper--held1--turbid-liquid", 1.4, inside);
+    assert!(lifted > 20.0, "{lifted}");
+    let released = area_within(&built, "dropper--turbid-liquid", 2.3, inside);
+    near(released, lifted, 0.05 * lifted);
 }

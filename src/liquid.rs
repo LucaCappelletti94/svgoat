@@ -256,17 +256,19 @@ fn extent(points: impl IntoIterator<Item = Point>, axis: Point) -> (f64, f64) {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Vessel {
     outline: Vec<Point>,
+    capacity: f64,
 }
 
 impl Vessel {
     /// A vessel bounded by `outline`, absent when it encloses no area.
     pub(crate) fn new(outline: Vec<Point>) -> Option<Self> {
-        (area(&outline) > 1e-9).then_some(Self { outline })
+        let capacity = area(&outline);
+        (capacity > 1e-9).then_some(Self { outline, capacity })
     }
 
     /// Area of the whole inside.
     pub(crate) fn capacity(&self) -> f64 {
-        area(&self.outline)
+        self.capacity
     }
 
     /// Area of the inside lying where `point · normal` is at least `level`.
@@ -361,10 +363,94 @@ pub(crate) fn vessel_of(asset: &dyn Asset) -> Option<Vessel> {
     )?)
 }
 
+/// Corners of the `liquid` part `part` drawn in `pose`, in the units it is posed in.
+pub(crate) fn liquid_corners(part: &Part, pose: &Pose) -> [Point; 4] {
+    let posed = pose.affine_along(part.pivot, part.axis);
+    part.bounds.corners().map(|corner| posed.apply(corner))
+}
+
 /// Area of `vessel` that its `liquid` part `part` covers drawn in `pose`.
 pub(crate) fn covered(vessel: &Vessel, part: &Part, pose: &Pose) -> f64 {
-    let posed = pose.affine_along(part.pivot, part.axis);
-    vessel.area_within(&part.bounds.corners().map(|corner| posed.apply(corner)))
+    vessel.area_within(&liquid_corners(part, pose))
+}
+
+/// The least scale down at which the `liquid` part `part`, drawn otherwise in `pose`, covers
+/// `amount` of `vessel`, `pose`'s own scale when it covers that already.
+pub(crate) fn covering(vessel: &Vessel, part: &Part, pose: &Pose, amount: f64) -> f64 {
+    let covered = |scale_y: f64| covered(vessel, part, &Pose { scale_y, ..*pose });
+    if (covered(pose.scale_y) - amount).abs() <= 1e-9 * vessel.capacity() {
+        return pose.scale_y;
+    }
+    let (mut low, mut high) = (0.0, pose.scale_y.max(1.0));
+    while covered(high) < amount && high < 1e6 {
+        high *= 2.0;
+    }
+    for _ in 0..60 {
+        let middle = f64::midpoint(low, high);
+        if covered(middle) < amount {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    high
+}
+
+/// Area the `liquid` part `part` of a tool asks of `vessel` drawn in `pose`. It is what the part
+/// covers while its scale down lies between none and one, growing on past either end by what it
+/// covers at one for each unit of scale.
+pub(crate) fn asked(vessel: &Vessel, part: &Part, pose: &Pose) -> f64 {
+    if (0.0..=1.0).contains(&pose.scale_y) {
+        return covered(vessel, part, pose);
+    }
+    let within = pose.scale_y.clamp(0.0, 1.0);
+    covered(
+        vessel,
+        part,
+        &Pose {
+            scale_y: within,
+            ..*pose
+        },
+    ) + (pose.scale_y - within)
+        * covered(
+            vessel,
+            part,
+            &Pose {
+                scale_y: 1.0,
+                ..*pose
+            },
+        )
+}
+
+/// Scale down at which the `liquid` part `part` of a tool, drawn otherwise in `pose`, asks
+/// `amount` of `vessel` as [`asked`] measures it.
+pub(crate) fn asking(vessel: &Vessel, part: &Part, pose: &Pose, amount: f64) -> f64 {
+    let full = covered(
+        vessel,
+        part,
+        &Pose {
+            scale_y: 1.0,
+            ..*pose
+        },
+    );
+    if full <= 1e-12 {
+        return pose.scale_y;
+    }
+    if amount <= 0.0 {
+        amount / full
+    } else if amount >= full {
+        1.0 + (amount - full) / full
+    } else {
+        covering(
+            vessel,
+            part,
+            &Pose {
+                scale_y: 0.5,
+                ..*pose
+            },
+            amount,
+        )
+    }
 }
 
 /// Turn in degrees, from none to a half turn, after which `vessel` holds no more than `keep`
@@ -1103,20 +1189,24 @@ impl Motion {
         let along = shape.along();
         let stiffness = liquid.density * pull.strength * shape.width;
         let mut held = Hold::new(self.waves.len(), self.ripples.len());
-        let mut passing = held.clone();
+        let mut passing: Option<Hold> = None;
         let mut pressing = 0.0;
         for push in pushes {
             if push.lasting {
                 held.add(push, shape, stiffness);
             } else {
-                passing.add(push, shape, stiffness);
+                passing
+                    .get_or_insert_with(|| Hold::new(self.waves.len(), self.ripples.len()))
+                    .add(push, shape, stiffness);
                 pressing += dot(push.force, shape.inward);
             }
         }
         let settled = self.pressed.get_or_insert(pressing);
         *settled += (pressing - *settled) * -(-step / SETTLING).exp_m1();
-        if pressing.abs() > 1e-12 {
-            held.add_share(&passing, (pressing - *settled) / pressing);
+        if let Some(passing) = &passing
+            && pressing.abs() > 1e-12
+        {
+            held.add_share(passing, (pressing - *settled) / pressing);
         }
         let shove = held.sideways / (liquid.density * shape.area);
         let felt = Point::new(
@@ -1913,7 +2003,8 @@ mod tests {
         assert!(sloshings[0].end.is_none());
     }
 
-    /// The tank half full at rest under `liquid`, and the pull it rests under.
+    /// The tank half full under `liquid` moving as `start` says, the pull it lies under and the
+    /// shape of its liquid.
     fn settled(liquid: &Liquid, start: &Swing) -> (Motion, Pull, Shape) {
         let pull = Pull::new(liquid.gravity, Point::default(), 0.0);
         let motion = Motion::new(liquid, Some(start));

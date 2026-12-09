@@ -132,8 +132,13 @@ fn build_writes_scenes_playlist_storyboard_and_manifest() {
     assert_eq!(playlist["id"], "demo");
     assert_eq!(playlist["scenes"][0]["id"], "s1-pour");
     assert_eq!(playlist["scenes"][1]["id"], "s2-mix");
-    for scene in playlist["scenes"].as_array().unwrap() {
-        assert_eq!(scene["duration"], 4.0);
+    for (scene, duration) in playlist["scenes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([7.0, 4.0])
+    {
+        assert_eq!(scene["duration"], duration);
         assert_svg(scene["svg"].as_str().unwrap());
     }
     assert_svg(&fs::read_to_string(project.0.join("output/playlists/demo.svg")).unwrap());
@@ -307,7 +312,10 @@ fn frames_writes_numbered_pngs_at_requested_resolution() {
             "s1-pour-00000.png",
             "s1-pour-00001.png",
             "s1-pour-00002.png",
-            "s1-pour-00003.png"
+            "s1-pour-00003.png",
+            "s1-pour-00004.png",
+            "s1-pour-00005.png",
+            "s1-pour-00006.png"
         ]
     );
     for name in names {
@@ -545,7 +553,7 @@ fn project_animations_register_composites_by_file_name() {
     fs::create_dir(project.0.join("animations")).unwrap();
     fs::write(
         project.0.join("animations/decant.toml"),
-        "roles = [\"source\", \"destination\"]\nbeats = 2.0\n[[steps]]\nanimation = \"pour\"\nroles = [\"source\", \"destination\"]\nstart = 0.0\nend = 1.0\n[[steps]]\nanimation = \"confirm\"\nroles = [\"destination\"]\nstart = 1.0\nend = 2.0\n",
+        "roles = [\"source\", \"destination\"]\nbeats = 8.0\n[[steps]]\nanimation = \"pour\"\nroles = [\"source\", \"destination\"]\nstart = 0.0\nend = 7.0\n[[steps]]\nanimation = \"confirm\"\nroles = [\"destination\"]\nstart = 7.0\nend = 8.0\n",
     )
     .unwrap();
     fs::write(project.0.join("animations/notes.txt"), "not an animation").unwrap();

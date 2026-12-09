@@ -1,6 +1,7 @@
 //! The [`Scene`] trait and the standard compositor behind [`SceneBuilder`].
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -23,8 +24,8 @@ use crate::diagnostic::{
 };
 use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull, misses};
 use crate::liquid::{
-    Carried, LIQUID_PART, Liquid, Opening, Sediment, Sloshed, Sloshing, Swing, Tool, Vessel,
-    covered, flow, vessel_of,
+    Carried, LIQUID_PART, Liquid, Opening, Sediment, Sloshed, Sloshing, Swing, Tool, Vessel, asked,
+    covered, covering, flow, vessel_of,
 };
 use crate::mechanics::{Bodies, Mechanics};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
@@ -1697,25 +1698,8 @@ impl Level {
 
     /// `pose` of the `liquid` part `part` scaled from its pivot to cover the area held at `time`.
     fn posed(&self, part: &Part, pose: Pose, time: f64) -> Pose {
-        let target = self.at(time);
-        let covered = |scale_y: f64| covered(&self.vessel, part, &Pose { scale_y, ..pose });
-        if (covered(pose.scale_y) - target).abs() <= 1e-9 * self.vessel.capacity() {
-            return pose;
-        }
-        let (mut low, mut high) = (0.0, pose.scale_y.max(1.0));
-        while covered(high) < target && high < 1e6 {
-            high *= 2.0;
-        }
-        for _ in 0..60 {
-            let middle = f64::midpoint(low, high);
-            if covered(middle) < target {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
         Pose {
-            scale_y: high,
+            scale_y: covering(&self.vessel, part, &pose, self.at(time)),
             ..pose
         }
     }
@@ -2615,6 +2599,7 @@ impl<'a> Compositor<'a> {
         let earlier = |path: &TargetPath, time: f64| {
             Self::pose(channels, &slot_for(&indices, overlay_base, path), time)
         };
+        let liquid = self.liquid_reader(&indices);
         let mut context = AnimationContext {
             start: step.start,
             end: step.end,
@@ -2624,6 +2609,7 @@ impl<'a> Compositor<'a> {
             values: self.values.unwrap_or(&empty),
             registry: self.registry,
             earlier: &earlier,
+            liquid: &liquid,
             out: StepOutput::default(),
         };
         animation
@@ -2638,7 +2624,7 @@ impl<'a> Compositor<'a> {
         for (_, channel) in &mut output.channels {
             channel.step = Some(position);
         }
-        drop(targets);
+        drop((targets, liquid));
         self.merge_output(index, step, &indices, overlay_base, output)
     }
 
@@ -4409,25 +4395,6 @@ impl<'a> Compositor<'a> {
         Some((vessel_of(asset)?, asset.info().part(LIQUID_PART)?))
     }
 
-    /// Corners of `part`, the `liquid` part driven by `slot` among `tracks`, as posed at `time`,
-    /// in the units it is posed in.
-    fn liquid_bounds(
-        tracks: &BTreeMap<Slot, Track>,
-        slot: &Slot,
-        part: &Part,
-        time: f64,
-    ) -> [Point; 4] {
-        let posed = Frame::SCENE
-            .within(
-                &Self::slot_pose(tracks, slot, time),
-                part.pivot,
-                part.axis,
-                None,
-            )
-            .affine;
-        part.bounds.corners().map(|corner| posed.apply(corner))
-    }
-
     /// Inside, mouth and `liquid` part of instance `index` when that part sits in a clip, and
     /// whether its liquid carries a solid or moves at the start, the model of bodies moves it,
     /// what holds that part is turned at the start, moves at one of `samples` or whirls, or it
@@ -4635,8 +4602,16 @@ impl<'a> Compositor<'a> {
                 .iter()
                 .map(|container| {
                     let slot = Slot::Part(container.index, LIQUID_PART.to_owned());
-                    let (part, vessel) = (container.part, &container.vessel);
-                    move |time: f64| covered(vessel, part, &pose(&slot, time))
+                    let (part, vessel, tool) =
+                        (container.part, &container.vessel, container.tool.is_some());
+                    move |time: f64| {
+                        let pose = pose(&slot, time);
+                        if tool {
+                            asked(vessel, part, &pose)
+                        } else {
+                            covered(vessel, part, &pose)
+                        }
+                    }
                 })
                 .collect();
             let closed: Vec<_> = containers
@@ -4705,6 +4680,50 @@ impl<'a> Compositor<'a> {
         (containers, sloshings, modelled)
     }
 
+    /// Area of the liquid the instance `indices[target]` holds at a time in the units of its
+    /// inside, as the steps applied so far leave it once liquid has flowed, absent when it draws
+    /// no liquid inside a clip. The liquids are moved once for each time asked in a row.
+    fn liquid_reader<'s>(
+        &'s self,
+        indices: &'s [usize],
+    ) -> impl Fn(usize, f64) -> Option<f64> + 's {
+        let simulated: RefCell<Option<(f64, BTreeMap<usize, f64>)>> = RefCell::new(None);
+        move |target: usize, time: f64| {
+            let index = *indices.get(target)?;
+            let (vessel, part) = self.vessel(index)?;
+            let mut simulated = simulated.borrow_mut();
+            if simulated
+                .as_ref()
+                .is_none_or(|(at, _)| at.to_bits() != time.to_bits())
+            {
+                *simulated = Some((time, self.liquids_at(time)));
+            }
+            let keyed = || {
+                let slot = Slot::Part(index, LIQUID_PART.to_owned());
+                covered(&vessel, part, &Self::pose(&self.channels, &slot, time))
+            };
+            Some(
+                simulated
+                    .as_ref()
+                    .and_then(|(_, amounts)| amounts.get(&index).copied())
+                    .unwrap_or_else(keyed),
+            )
+        }
+    }
+
+    /// Area each container holds at `time` in the units of its inside, as the steps applied so far
+    /// move its liquid, for the containers whose liquid flows or sloshes.
+    fn liquids_at(&self, time: f64) -> BTreeMap<usize, f64> {
+        let (containers, sloshings, _) = self.slosh_all(&[0.0, time.max(0.0)]);
+        containers
+            .iter()
+            .zip(sloshings)
+            .filter_map(|(container, sloshing)| {
+                Some((container.index, sloshing.amounts.last().copied()?))
+            })
+            .collect()
+    }
+
     /// How the liquid of instance `index` moves and where what it carries lies when it starts, a
     /// copy of an instance whose liquid the model of bodies moves taking that liquid's state at
     /// the instant the copy is shown.
@@ -4740,12 +4759,12 @@ impl<'a> Compositor<'a> {
             .collect()
     }
 
-    /// Moves the liquid of every container that sloshes or has a mouth through the scene at once,
-    /// its amount the area of the inside its `liquid` part covers in its pose and what came in
-    /// less what left. Gives the outlines of each liquid that moves or flows and of each stream,
-    /// and warns when a liquid still moves at the end, when what its container draws over a moving
-    /// liquid hides most of its surface throughout, when liquid poured out falls out of view and
-    /// when it still falls at the end.
+    /// Moves the liquid of every container that sloshes or has a mouth, and of every container
+    /// once any instance is a tool, through the scene at once, its amount the area of the inside
+    /// its `liquid` part covers in its pose and what came in less what left. Gives the outlines of
+    /// each liquid that moves or flows and of each stream, and warns when a liquid still moves at
+    /// the end, when what its container draws over a moving liquid hides most of its surface
+    /// throughout, when liquid poured out falls out of view and when it still falls at the end.
     fn flow(&mut self) -> BTreeMap<usize, Flowed> {
         let times = self.key_times();
         let (containers, sloshings, modelled) = self.slosh_all(&times);
@@ -5283,20 +5302,19 @@ impl<'a> Compositor<'a> {
                 placement.at.x + own.translate_x,
                 placement.at.y + own.translate_y,
             ));
+            let holder = |contained: bool| {
+                placed
+                    .mount
+                    .as_ref()
+                    .filter(|mount| mount.contained == contained)
+                    .map(|mount| self.instances[mount.parent].spec.id.clone())
+            };
             instances.insert(
                 instance.id.clone(),
                 InstanceState {
                     asset: instance.asset.clone(),
-                    parent: placed
-                        .mount
-                        .as_ref()
-                        .filter(|mount| !mount.contained)
-                        .map(|mount| self.instances[mount.parent].spec.id.clone()),
-                    inside: placed
-                        .mount
-                        .as_ref()
-                        .filter(|mount| mount.contained)
-                        .map(|mount| self.instances[mount.parent].spec.id.clone()),
+                    parent: holder(false),
+                    inside: holder(true),
                     x: origin.x,
                     y: origin.y,
                     scale_x: frame.scale_x,

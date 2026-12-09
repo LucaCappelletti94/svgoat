@@ -6,8 +6,11 @@ use crate::animation::{
     AnimError, Animation, AnimationContext, Overlay, ParamKind, ParamSpec, Requirements,
     TargetPath, TargetReq,
 };
+use crate::asset::{Asset, Part};
 use crate::geom::{Affine, Point, Rect};
-use crate::liquid::{LIQUID_PART, Opening, covered, pouring_turn, vessel_of};
+use crate::liquid::{
+    LIQUID_PART, Opening, Vessel, asked, asking, covered, covering, pouring_turn, vessel_of,
+};
 use crate::params::{ParamValue, Params};
 use crate::registry::Registry;
 use crate::time::{Ease, Easing};
@@ -334,11 +337,32 @@ fn mouth(context: &AnimationContext<'_>, index: usize, rotation: f64) -> Result<
         .apply(placed))
 }
 
+/// Inside, opening and `liquid` part of `asset`, the `role` of a pour, failing when no clip holds
+/// its liquid or its mouth crosses none.
+fn poured_container<'a>(
+    asset: &'a dyn Asset,
+    role: &str,
+) -> Result<(Vessel, Opening, &'a Part), AnimError> {
+    let info = asset.info();
+    vessel_of(asset)
+        .zip(info.part(LIQUID_PART))
+        .and_then(|(vessel, part)| {
+            let opening = Opening::new(&vessel, *info.anchors.get("mouth")?)?;
+            Some((vessel, opening, part))
+        })
+        .ok_or_else(|| {
+            AnimError(format!(
+                "{role} has no liquid inside a clip its mouth crosses"
+            ))
+        })
+}
+
 /// Moves and turns the source towards the destination until its liquid reaches its lower lip,
 /// with that lip over the side of the destination's mouth nearer the source, turns it about that
 /// lip on to the angle at which it keeps no more than `keep` of its `liquid` part, or else what the
-/// destination has no room for, holds it, turns it back about the lip and brings it back. What
-/// flows out of it is left to the liquid.
+/// destination has no room for, holds it, turns it back about the lip and brings it back. Both
+/// hold what earlier steps leave them once liquid has flowed, and what flows out of the source is
+/// left to the liquid.
 fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let keep = if context.param("keep").is_some() {
         Some(finite(context, "keep", 0.0)?.clamp(0.0, 1.0))
@@ -347,33 +371,18 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     };
     let source = context.target(0)?;
     let info = source.asset.info();
-    let (vessel, opening, part) = vessel_of(source.asset)
-        .zip(info.part(LIQUID_PART))
-        .and_then(|(vessel, part)| {
-            let opening = Opening::new(&vessel, *info.anchors.get("mouth")?)?;
-            Some((vessel, opening, part))
-        })
-        .ok_or_else(|| AnimError("source has no liquid inside a clip its mouth crosses".into()))?;
-    let held = covered(
-        &vessel,
-        part,
-        &context.pose_before(&TargetPath::Part(0, LIQUID_PART.into()), context.start()),
-    );
+    let (vessel, opening, part) = poured_container(source.asset, "source")?;
+    let held = context
+        .liquid_before(0, context.start())
+        .unwrap_or_default();
     let receiver = context.target(1)?;
-    let receiver_info = receiver.asset.info();
+    let (receiver_vessel, receiver_opening, _) = poured_container(receiver.asset, "destination")?;
     let receiver_frame = context
         .pose_before(&TargetPath::Root(1), context.start())
-        .affine(receiver.placement.to_scene(receiver_info.pivot))
+        .affine(receiver.placement.to_scene(receiver.asset.info().pivot))
         .then(&receiver.placement.affine());
-    let receiver_vessel = vessel_of(receiver.asset);
-    let width = receiver_vessel
-        .as_ref()
-        .and_then(|vessel| {
-            let opening = Opening::new(vessel, *receiver_info.anchors.get("mouth")?)?;
-            let [first, last] = opening.ends().map(|end| receiver_frame.apply(end));
-            Some(first.distance(last))
-        })
-        .unwrap_or_default();
+    let [first, last] = receiver_opening.ends().map(|end| receiver_frame.apply(end));
+    let width = first.distance(last);
     let destination = mouth(context, 1, 0.0)?;
     let side = if destination.x >= mouth(context, 0, 0.0)?.x {
         1.0
@@ -391,26 +400,21 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         .affine(pivot)
         .then(&placed)
     };
-    let kept = match keep {
-        Some(keep) => covered(
+    let kept = if let Some(keep) = keep {
+        covered(
             &vessel,
             part,
             &Pose {
                 scale_y: keep,
                 ..Pose::default()
             },
-        ),
-        None => receiver_vessel.map_or(0.0, |receiver_vessel| {
-            let filled = receiver_info.part(LIQUID_PART).map_or(0.0, |part| {
-                covered(
-                    &receiver_vessel,
-                    part,
-                    &context.pose_before(&TargetPath::Part(1, LIQUID_PART.into()), context.start()),
-                )
-            });
-            let room = (receiver_vessel.capacity() - filled).max(0.0) * area_scale(&receiver_frame);
-            (held - room / area_scale(&frame(0.0))).max(0.0)
-        }),
+        )
+    } else {
+        let filled = context
+            .liquid_before(1, context.start())
+            .unwrap_or_default();
+        let room = (receiver_vessel.capacity() - filled).max(0.0) * area_scale(&receiver_frame);
+        (held - room / area_scale(&frame(0.0))).max(0.0)
     };
     let (turn, lip) = pouring_turn(&vessel, &opening, frame, kept);
     let brim = pouring_turn(&vessel, &opening, frame, held).0.min(turn);
@@ -448,16 +452,23 @@ fn key_pour(
         };
         let mut keyed =
             vec![Key::new(context.at(0.0), 0.0).eased(Easing::Custom(Arc::new(in_out)))];
-        keyed.extend(about_lip(
-            context,
-            (0.25, 0.5),
-            Arc::new(move |progress| value(brim + (turn - brim) * in_out(progress))),
-        ));
-        keyed.extend(about_lip(
-            context,
-            (0.8, 0.9),
-            Arc::new(move |progress| value(turn + (brim - turn) * in_out(progress))),
-        ));
+        if (turn - brim).abs() <= 1e-9 {
+            keyed.extend([
+                Key::new(context.at(0.25), value(brim)),
+                Key::new(context.at(0.9), value(brim)),
+            ]);
+        } else {
+            keyed.extend(about_lip(
+                context,
+                (0.25, 0.5),
+                Arc::new(move |progress| value(brim + (turn - brim) * in_out(progress))),
+            ));
+            keyed.extend(about_lip(
+                context,
+                (0.8, 0.9),
+                Arc::new(move |progress| value(turn + (brim - turn) * in_out(progress))),
+            ));
+        }
         if let Some(key) = keyed.pop() {
             keyed.push(key.eased(Easing::Custom(Arc::new(in_out))));
         }
@@ -521,43 +532,77 @@ fn about_lip(
     keys
 }
 
-/// Keys the tool's `liquid` part up by `amount` when it `draws`, else down, from where it stands
-/// at the start, the liquid drawing the rise from what its intake lies in and letting the fall out
-/// at its tip. A `bulb` part squeezes in as the tool empties and a `plunger` part goes down by the
-/// height of the `liquid` part, both swelling or springing back as it fills.
+/// Keys the tool's `liquid` part to draw up `amount` more when it `draws`, else to let that much
+/// out, from what it holds at the start once earlier steps have flowed. The liquid draws the rise
+/// from what its intake lies in and lets the fall out at its tip. A `bulb` part squeezes in as the
+/// tool empties and a `plunger` part goes down by the height of the `liquid` part, both swelling
+/// or springing back as it fills.
 fn tool(context: &mut AnimationContext<'_>, draws: bool) -> Result<(), AnimError> {
     let amount = finite(context, "amount", 1.0)?.max(0.0);
     let path = TargetPath::Part(0, LIQUID_PART.into());
-    let from = context.pose_before(&path, context.start()).scale_y;
-    let to = if draws {
-        (from + amount).min(1.0)
+    let before = context.pose_before(&path, context.start());
+    let shifted = |from: f64| {
+        if draws {
+            (from + amount).min(1.0)
+        } else {
+            (from - amount).max(0.0)
+        }
+    };
+    let asset = context.target(0)?.asset;
+    let info = asset.info();
+    let (from, to, end) = if let Some((vessel, part)) = vessel_of(asset).zip(info.part(LIQUID_PART))
+    {
+        let held = context
+            .liquid_before(0, context.start())
+            .unwrap_or_else(|| covered(&vessel, part, &before));
+        let from = covering(&vessel, part, &before, held).clamp(0.0, 1.0);
+        let to = shifted(from);
+        let moved = covered(
+            &vessel,
+            part,
+            &Pose {
+                scale_y: to,
+                ..before
+            },
+        ) - held;
+        let end = asking(
+            &vessel,
+            part,
+            &before,
+            asked(&vessel, part, &before) + moved,
+        );
+        (from, to, end)
     } else {
-        (from - amount).max(0.0)
+        let to = shifted(before.scale_y);
+        (before.scale_y, to, to)
     };
     let easing = Easing::Quadratic(if draws { Ease::Out } else { Ease::InOut });
-    let keyed = |pose: &dyn Fn(f64) -> f64| {
+    let keyed = |pose: &dyn Fn(f64) -> f64, (from, to): (f64, f64)| {
         vec![
             Key::new(context.at(0.0), pose(from)).eased(easing.clone()),
             Key::new(context.at(1.0), pose(to)),
         ]
     };
-    let info = context.target(0)?.asset.info();
     let travel = info
         .part(LIQUID_PART)
         .map_or(0.0, |part| part.bounds.height);
-    let mut channels = vec![(path, Prop::ScaleY, keyed(&|full| full))];
+    let mut channels = vec![(
+        path,
+        Prop::ScaleY,
+        keyed(&|full| full, (before.scale_y, end)),
+    )];
     if info.part(BULB).is_some() {
         channels.push((
             TargetPath::Part(0, BULB.into()),
             Prop::ScaleX,
-            keyed(&|full| 1.0 - SQUEEZE * (1.0 - full)),
+            keyed(&|full| 1.0 - SQUEEZE * (1.0 - full), (from, to)),
         ));
     }
     if info.part(PLUNGER).is_some() {
         channels.push((
             TargetPath::Part(0, PLUNGER.into()),
             Prop::TranslateY,
-            keyed(&|full| travel * (1.0 - full)),
+            keyed(&|full| travel * (1.0 - full), (from, to)),
         ));
     }
     for (path, property, keys) in channels {

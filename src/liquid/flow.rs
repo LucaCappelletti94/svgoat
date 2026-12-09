@@ -2,7 +2,7 @@
 
 use super::{
     Bed, Carried, Instant, Motion, Opening, Packing, Pull, Push, STEP, Sediment, Shape, Sloshed,
-    Sloshing, Vessel, between, clip, determinant, dot, minus, plus, scaled, unit,
+    Sloshing, Surface, Vessel, between, clip, determinant, dot, minus, plus, scaled, unit,
 };
 use core::f64::consts::TAU;
 
@@ -54,14 +54,20 @@ struct Solved {
 /// One vessel's liquid while the simulation runs.
 struct Held {
     motion: Motion,
-    /// Area that came in less the area that left, in the vessel's units.
+    /// Area the liquid holds beyond what its keyed amount gives, in the vessel's units. Liquid
+    /// coming in and what a tool could not let out raise it, and liquid leaving and what a tool
+    /// could not draw up lower it.
     flowed: f64,
-    /// Whether any liquid came in or left.
+    /// Whether liquid came in or left or a tool's amount asked to move any, the liquid then
+    /// being drawn from what it holds.
     moved: bool,
     /// The last shape solved.
     solved: Option<Solved>,
     /// Pushes on the liquid the next step moves it under.
     pushes: Vec<Push>,
+    /// Each tool dipped in the liquid at the instant last noted, with where its inside overlaps
+    /// the vessel's inside in the vessel's units.
+    dipped: Vec<(usize, Vec<Point>)>,
     /// What the liquid carries as it sinks, absent when it carries nothing.
     packing: Option<Packing>,
     /// The solid the liquid carries, absent when it carries none.
@@ -95,6 +101,7 @@ impl Held {
             moved: false,
             solved: None,
             pushes: Vec::new(),
+            dipped: Vec::new(),
             initial: packing.as_ref().map(|packing| {
                 sloshed
                     .sediment
@@ -140,37 +147,37 @@ impl Held {
     /// Area of the liquid at `time` in the vessel's units, more than the vessel holds while what it
     /// cannot take waits to leave.
     fn amount(&self, sloshed: &Sloshed<'_>, time: f64) -> f64 {
-        ((sloshed.amount)(time) + self.flowed).max(0.0)
+        self.holds((sloshed.amount)(time))
     }
 
-    /// The liquid holding `amount` in `vessels[index]` at `time` over the pellet of what it
-    /// carries, beside the tools dipped in it.
-    fn shape(
-        &mut self,
-        vessels: &[Sloshed<'_>],
-        index: usize,
-        time: f64,
-        amount: f64,
-    ) -> Option<Shape> {
-        let sloshed = &vessels[index];
+    /// Area of the liquid in the vessel's units while its keyed amount is `keyed`.
+    fn holds(&self, keyed: f64) -> f64 {
+        (keyed + self.flowed).max(0.0)
+    }
+
+    /// The liquid holding `amount` in `sloshed` at `time` over the pellet of what it carries,
+    /// beside the tools last noted dipped in it.
+    fn shape(&mut self, sloshed: &Sloshed<'_>, time: f64, amount: f64) -> Option<Shape> {
         let frame = (sloshed.frame)(time);
         let angle = self.motion.angle();
         let packed = self
             .packing
             .as_ref()
             .map(|packing| (packing.pellet, packing.level));
-        let displaced: Vec<Vec<Point>> = dipped(vessels, index, &frame, time)
-            .map(|(_, piece)| piece)
-            .collect();
         if let Some(solved) = &self.solved
             && solved.angle.to_bits() == angle.to_bits()
             && solved.amount.to_bits() == amount.to_bits()
             && solved.frame == frame
             && solved.packed == packed
-            && solved.displaced == displaced
+            && solved
+                .displaced
+                .iter()
+                .eq(self.dipped.iter().map(|(_, piece)| piece))
         {
             return solved.shape;
         }
+        let displaced: Vec<Vec<Point>> =
+            self.dipped.iter().map(|(_, piece)| piece.clone()).collect();
         let shape = sloshed.shape(self.packing.as_ref(), &frame, angle, amount, &displaced);
         self.solved = Some(Solved {
             angle,
@@ -218,6 +225,16 @@ impl Held {
             .map_or(0.0, |packing| packing.take(amount, taken, turbid))
     }
 
+    /// Takes up `packing` of the solid `carried` describes, every instant stored before it lying
+    /// over the bed of a liquid that carries nothing.
+    fn take_up(&mut self, vessel: &Vessel, packing: Packing, carried: Option<Carried>) {
+        self.packing = Some(packing);
+        self.carried = carried;
+        for (surface, bed) in self.instants.iter_mut().flatten() {
+            bed.get_or_insert_with(|| Bed::clear(vessel, surface));
+        }
+    }
+
     /// Adds `turbid` of turbid liquid carrying `carried` that came into the liquid of `sloshed`,
     /// now holding `amount`, at `time`. A liquid that carried nothing takes up that solid,
     /// nothing of it packed and nothing afloat before.
@@ -232,22 +249,39 @@ impl Held {
             return;
         };
         if self.packing.is_none() {
-            self.packing = Some(Packing::new(
+            let packing = Packing::new(
                 carried,
                 sloshed.vessel,
                 sloshed.full,
                 None,
                 0.0,
                 (&(sloshed.frame)(time), &sloshed.pull(time)),
-            ));
-            self.carried = Some(carried.clone());
-            for (surface, bed) in self.instants.iter_mut().flatten() {
-                bed.get_or_insert_with(|| Bed::clear(sloshed.vessel, surface));
-            }
+            );
+            self.take_up(sloshed.vessel, packing, Some(carried.clone()));
         }
         if let Some(packing) = self.packing.as_mut() {
             packing.join(turbid, amount);
         }
+    }
+}
+
+/// The liquids of the distinct vessels `first` and `second`.
+fn both(held: &mut [Held], first: usize, second: usize) -> (&mut Held, &mut Held) {
+    if first < second {
+        let (low, high) = held.split_at_mut(second);
+        (&mut low[first], &mut high[0])
+    } else {
+        let (low, high) = held.split_at_mut(first);
+        (&mut high[0], &mut low[second])
+    }
+}
+
+/// Notes the tools dipped in the liquid of each of `vessels` at `time`.
+fn dip(vessels: &[Sloshed<'_>], held: &mut [Held], time: f64) {
+    for (index, (sloshed, held)) in vessels.iter().zip(held).enumerate() {
+        held.dipped.clear();
+        held.dipped
+            .extend(dipped(vessels, index, &(sloshed.frame)(time), time));
     }
 }
 
@@ -284,25 +318,33 @@ fn dipped<'v>(
 }
 
 /// Pushes on the liquid of `vessels[index]` under the surface of `shape` at `time` by the tools
-/// moving through it, each the drag of its part under the surface at the speed it moves there.
-fn stirring(vessels: &[Sloshed<'_>], index: usize, shape: &Shape, time: f64) -> Vec<Push> {
+/// `dipped` in it moving through it, each the drag of its part under the surface at the speed it
+/// moves there.
+fn stirring<'a>(
+    vessels: &'a [Sloshed<'_>],
+    index: usize,
+    dipped: &'a [(usize, Vec<Point>)],
+    shape: &'a Shape,
+    time: f64,
+) -> impl Iterator<Item = Push> + 'a {
     let sloshed = &vessels[index];
     let frame = (sloshed.frame)(time);
-    dipped(vessels, index, &frame, time)
-        .filter_map(|(tool, piece)| {
-            let under = clip(&piece, shape.normal, shape.level);
-            let (area, centre, _) = moments(&under)?;
-            let at = frame.apply(centre);
-            let relative = minus(vessels[tool].velocity(at, time), sloshed.velocity(at, time));
-            Some(Push {
-                at,
-                force: scaled(relative, sloshed.liquid.drag * area * determinant(&frame)),
-                width: shape.breadth(under.iter().map(|&corner| frame.apply(corner))),
-                plunge: 0.0,
-                lasting: true,
-            })
+    dipped.iter().filter_map(move |(tool, piece)| {
+        let under = clip(piece, shape.normal, shape.level);
+        let (area, centre, _) = moments(&under)?;
+        let at = frame.apply(centre);
+        let relative = minus(
+            vessels[*tool].velocity(at, time),
+            sloshed.velocity(at, time),
+        );
+        Some(Push {
+            at,
+            force: scaled(relative, sloshed.liquid.drag * area * determinant(&frame)),
+            width: shape.breadth(under.iter().map(|&corner| frame.apply(corner))),
+            plunge: 0.0,
+            lasting: true,
         })
-        .collect()
+    })
 }
 
 /// Liquid that left a vessel and has not landed.
@@ -531,51 +573,34 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
         .map(|sloshed| Held::new(sloshed, first, times.len()))
         .collect();
     let mut parcels: Vec<Parcel> = Vec::new();
+    let mut falling = Falling::default();
+    let tools = vessels.iter().any(|sloshed| sloshed.tool.is_some());
     let mut tick = 0_u64;
     let mut time = first;
+    let mut last = f64::NEG_INFINITY;
+    if tools {
+        dip(vessels, &mut held, time);
+    }
     for &until in times {
         while time < until - 1e-9 {
             let step = STEP.min(until - time);
-            succeed(vessels, &mut held, &mut parcels, time, step);
+            succeed(vessels, &mut held, &mut parcels, (last, time));
             exchange(vessels, &mut held, &mut parcels, time, step, tick);
-            for (source, (sloshed, held)) in vessels.iter().zip(&mut held).enumerate() {
-                if !sloshed.present.contains(&time) {
-                    held.pushes.clear();
-                    continue;
-                }
-                let pull = sloshed.pull(time);
-                let amount = held.amount(sloshed, time);
-                if let Some(packing) = held.packing.as_mut() {
-                    packing.hold(sloshed.vessel, amount);
-                }
-                let shape = held.shape(vessels, source, time, amount);
-                if let Some(outflow) = shape
-                    .as_ref()
-                    .and_then(|shape| sloshed.outflow(shape, &pull, time, step, amount))
-                {
-                    let turbid = held.take(sloshed.vessel, amount, outflow.taken, outflow.at);
-                    held.flowed -= outflow.taken;
-                    held.moved = true;
-                    parcels.push(Parcel {
-                        source,
-                        tick,
-                        released: time,
-                        position: outflow.position,
-                        velocity: outflow.velocity,
-                        amount: outflow.amount,
-                        turbid: turbid / outflow.taken,
-                        inside: None,
-                    });
-                }
-                let mut pushes = std::mem::take(&mut held.pushes);
-                if let Some(shape) = &shape {
-                    pushes.extend(stirring(vessels, source, shape, time));
-                }
-                held.advance(sloshed, shape.as_ref(), &pull, &pushes, time, step);
-            }
+            slosh(vessels, &mut held, &mut parcels, (time, step), tick);
+            last = time;
             time += step;
             tick += 1;
-            fall(vessels, &mut held, &mut parcels, time, step, view);
+            if tools {
+                dip(vessels, &mut held, time);
+            }
+            fall(
+                vessels,
+                &mut held,
+                &mut parcels,
+                &mut falling,
+                (time, step),
+                view,
+            );
             for (sloshed, held) in vessels.iter().zip(&mut held) {
                 held.flowed = held.flowed.max(-(sloshed.amount)(time));
             }
@@ -585,7 +610,7 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
             if let Some(packing) = held.packing.as_mut() {
                 packing.hold(sloshed.vessel, amount);
             }
-            let shape = held.shape(vessels, source, until, amount);
+            let shape = held.shape(sloshed, until, amount);
             held.instants
                 .push(shape.map(|shape| held.instant(sloshed.vessel, &shape)));
             held.amounts.push(amount.min(sloshed.vessel.capacity()));
@@ -603,7 +628,7 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
         .enumerate()
         .map(|(source, (sloshed, mut held))| {
             let amount = held.amount(sloshed, time);
-            let shape = held.shape(vessels, source, time, amount);
+            let shape = held.shape(sloshed, time, amount);
             let end = held
                 .motion
                 .swing(&sloshed.pull(time), shape.as_ref())
@@ -622,31 +647,76 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
         .collect()
 }
 
-/// Hands each vessel appearing over `step` from `time` the liquid of the vessel it succeeds, with
-/// the parcels that left it or fall into it and what it carries.
+/// Moves the liquid of each vessel present at `time` on by `step`, what flows out of its opening
+/// falling as a parcel of step `tick`.
+fn slosh(
+    vessels: &[Sloshed<'_>],
+    held: &mut [Held],
+    parcels: &mut Vec<Parcel>,
+    (time, step): (f64, f64),
+    tick: u64,
+) {
+    for (source, (sloshed, held)) in vessels.iter().zip(held).enumerate() {
+        if !sloshed.present.contains(&time) {
+            held.pushes.clear();
+            continue;
+        }
+        let pull = sloshed.pull(time);
+        let amount = held.amount(sloshed, time);
+        if let Some(packing) = held.packing.as_mut() {
+            packing.hold(sloshed.vessel, amount);
+        }
+        let shape = held.shape(sloshed, time, amount);
+        if let Some(outflow) = shape
+            .as_ref()
+            .and_then(|shape| sloshed.outflow(shape, &pull, time, step, amount))
+        {
+            let turbid = held.take(sloshed.vessel, amount, outflow.taken, outflow.at);
+            held.flowed -= outflow.taken;
+            held.moved = true;
+            parcels.push(Parcel {
+                source,
+                tick,
+                released: time,
+                position: outflow.position,
+                velocity: outflow.velocity,
+                amount: outflow.amount,
+                turbid: turbid / outflow.taken,
+                inside: None,
+            });
+        }
+        let mut pushes = std::mem::take(&mut held.pushes);
+        if let Some(shape) = &shape {
+            pushes.extend(stirring(vessels, source, &held.dipped, shape, time));
+        }
+        held.advance(sloshed, shape.as_ref(), &pull, &pushes, time, step);
+        pushes.clear();
+        held.pushes = pushes;
+    }
+}
+
+/// Hands each vessel first present at `time`, absent at the step before at `last`, the liquid of
+/// the vessel it succeeds, with the parcels that left it or fall into it and what it carries.
 fn succeed(
     vessels: &[Sloshed<'_>],
     held: &mut [Held],
     parcels: &mut [Parcel],
-    time: f64,
-    step: f64,
+    (last, time): (f64, f64),
 ) {
     for (index, sloshed) in vessels.iter().enumerate() {
         let Some(previous) = sloshed
             .succeeds
-            .filter(|_| (time..time + step).contains(&sloshed.present.start))
+            .filter(|_| last < sloshed.present.start && sloshed.present.start <= time)
         else {
             continue;
         };
-        held[index].motion = held[previous].motion.clone();
-        held[index].flowed =
-            held[previous].amount(&vessels[previous], time) - (sloshed.amount)(time);
-        held[index].moved |= held[previous].moved;
-        if let Some(packing) = held[previous].packing.clone() {
-            held[index].initial = Some(packing.sediment());
-            held[index].packing = Some(packing);
-            let carried = held[previous].carried.clone();
-            held[index].carried = carried;
+        let (earlier, later) = both(held, previous, index);
+        later.motion = earlier.motion.clone();
+        later.flowed = earlier.amount(&vessels[previous], time) - (sloshed.amount)(time);
+        later.moved |= earlier.moved;
+        if let Some(packing) = &earlier.packing {
+            later.initial = Some(packing.sediment());
+            later.take_up(sloshed.vessel, packing.clone(), earlier.carried.clone());
         }
         for parcel in parcels.iter_mut() {
             if parcel.source == previous {
@@ -684,30 +754,28 @@ fn exchange(
         }
         let missing = if demand > 0.0 {
             let want = demand * scale;
-            let (got, turbid, carried) = holding(
-                vessels,
-                held,
-                index,
-                frame.apply(tool.intake),
-                time,
-                true,
-            )
-            .map_or((0.0, 0.0, None), |(source, source_scale, at)| {
-                let available = held[source].amount(&vessels[source], time);
+            let got = if let Some((source, source_scale, at)) =
+                holding(vessels, held, index, frame.apply(tool.intake), time, true)
+            {
+                let (giver, taker) = both(held, source, index);
+                let available = giver.amount(&vessels[source], time);
                 let got = want.min(available * source_scale);
-                let turbid =
-                    held[source].take(vessels[source].vessel, available, got / source_scale, at);
-                held[source].flowed -= got / source_scale;
-                held[source].moved = true;
-                (
-                    got,
+                let turbid = giver.take(vessels[source].vessel, available, got / source_scale, at);
+                giver.flowed -= got / source_scale;
+                giver.moved = true;
+                taker.flowed -= (want - got) / scale;
+                let amount = taker.amount(sloshed, time + step);
+                taker.join(
+                    sloshed,
+                    giver.carried.as_ref(),
                     turbid * source_scale / scale,
-                    held[source].carried.clone(),
-                )
-            });
-            held[index].flowed -= (want - got) / scale;
-            let amount = held[index].amount(sloshed, time + step);
-            held[index].join(sloshed, carried.as_ref(), turbid, (time, amount));
+                    (time, amount),
+                );
+                got
+            } else {
+                held[index].flowed -= want / scale;
+                0.0
+            };
             want - got
         } else {
             let actual = held[index].amount(sloshed, time);
@@ -719,19 +787,19 @@ fn exchange(
                 if let Some((target, target_scale, _)) =
                     holding(vessels, held, index, tip, time, false)
                 {
-                    held[target].flowed += out * scale / target_scale;
-                    held[target].moved = true;
-                    let carried = held[index].carried.clone();
-                    let amount = held[target].amount(&vessels[target], time);
-                    held[target].join(
+                    let (giver, taker) = both(held, index, target);
+                    taker.flowed += out * scale / target_scale;
+                    taker.moved = true;
+                    let amount = taker.amount(&vessels[target], time);
+                    taker.join(
                         &vessels[target],
-                        carried.as_ref(),
+                        giver.carried.as_ref(),
                         turbid * scale / target_scale,
                         (time, amount),
                     );
                 } else {
                     let depth = held[index]
-                        .shape(vessels, index, time, actual)
+                        .shape(sloshed, time, actual)
                         .map_or(1.0, |shape| shape.depth.max(1.0));
                     let [_, _, c, d, ..] = frame.matrix();
                     parcels.push(Parcel {
@@ -785,13 +853,34 @@ fn holding(
             }
             if wet {
                 let amount = held[index].amount(sloshed, time);
-                let shape = held[index].shape(vessels, index, time, amount)?;
+                let shape = held[index].shape(sloshed, time, amount)?;
                 if dot(local, shape.normal) < shape.level {
                     return None;
                 }
             }
             Some((index, determinant(&frame), local))
         })
+}
+
+/// A vessel liquid falls into, as it lies over one step.
+struct Receiving {
+    /// Its units from the scene, absent while its frame flattens the plane.
+    inverse: Option<Affine>,
+    /// Factor by which its frame scales areas.
+    scale: f64,
+    /// Its keyed amount.
+    keyed: f64,
+    /// The shape and surface of its liquid, absent while it holds none.
+    surface: Option<(Shape, Surface)>,
+}
+
+/// What the parcels falling over a step read of the vessels, kept from step to step.
+#[derive(Default)]
+struct Falling {
+    /// The opening of each vessel as it lies in the scene, absent while it is not open.
+    mouths: Vec<Option<Mouth>>,
+    /// Each vessel a parcel fell into, absent until one does.
+    receiving: Vec<Option<Receiving>>,
 }
 
 /// Moves every parcel on by `step` to `time`. One crossing inwards an open opening of a vessel
@@ -801,14 +890,18 @@ fn fall(
     vessels: &[Sloshed<'_>],
     held: &mut [Held],
     parcels: &mut Vec<Parcel>,
-    time: f64,
-    step: f64,
+    falling: &mut Falling,
+    (time, step): (f64, f64),
     view: Rect,
 ) {
     if parcels.is_empty() {
         return;
     }
-    let mouths: Vec<Option<Mouth>> = vessels.iter().map(|sloshed| sloshed.mouth(time)).collect();
+    let Falling { mouths, receiving } = falling;
+    mouths.clear();
+    mouths.extend(vessels.iter().map(|sloshed| sloshed.mouth(time)));
+    receiving.clear();
+    receiving.resize_with(vessels.len(), || None);
     parcels.retain_mut(|parcel| {
         let from = parcel.position;
         parcel.velocity.y += vessels[parcel.source].liquid.gravity * step;
@@ -826,24 +919,38 @@ fn fall(
         }
         if let Some(index) = parcel.inside {
             let sloshed = &vessels[index];
-            let frame = (sloshed.frame)(time);
-            let amount = held[index].amount(sloshed, time);
-            let shape = held[index].shape(vessels, index, time, amount);
-            let reached = frame.inverse().is_none_or(|inverse| {
-                let local = inverse.apply(parcel.position);
+            let receiver = receiving[index].get_or_insert_with(|| {
+                let frame = (sloshed.frame)(time);
+                let keyed = (sloshed.amount)(time);
+                let liquid = &mut held[index];
+                let amount = liquid.holds(keyed);
+                Receiving {
+                    inverse: frame.inverse(),
+                    scale: determinant(&frame),
+                    keyed,
+                    surface: liquid
+                        .shape(sloshed, time, amount)
+                        .map(|shape| (shape, liquid.motion.surface(&shape))),
+                }
+            });
+            let local = receiver
+                .inverse
+                .map(|inverse| inverse.apply(parcel.position));
+            let reached = local.is_none_or(|local| {
                 !sloshed.vessel.contains(local)
-                    || shape.is_some_and(|shape| {
-                        dot(local, shape.normal)
-                            >= held[index].motion.surface(&shape).level_at(local)
+                    || receiver.surface.as_ref().is_some_and(|(shape, surface)| {
+                        dot(local, shape.normal) >= surface.level_at(local)
                     })
             });
             if reached {
-                let relative = minus(parcel.velocity, sloshed.velocity(parcel.position, time));
+                let moving = local.map_or_else(Point::default, |local| sloshed.moving(local, time));
+                let relative = minus(parcel.velocity, moving);
                 let speed = relative.x.hypot(relative.y);
-                let plunge = shape.map_or(0.0, |shape| {
+                let plunge = receiver.surface.as_ref().map_or(0.0, |(shape, _)| {
                     (speed * speed / (2.0 * sloshed.liquid.gravity)).min(shape.depth)
                 });
-                held[index].pushes.push(Push {
+                let (giver, taker) = both(held, parcel.source, index);
+                taker.pushes.push(Push {
                     at: parcel.position,
                     force: scaled(
                         relative,
@@ -854,14 +961,13 @@ fn fall(
                     plunge,
                     lasting: false,
                 });
-                held[index].flowed += parcel.amount / determinant(&frame);
-                held[index].moved = true;
-                let carried = held[parcel.source].carried.clone();
-                let amount = held[index].amount(sloshed, time);
-                held[index].join(
+                taker.flowed += parcel.amount / receiver.scale;
+                taker.moved = true;
+                let amount = taker.holds(receiver.keyed);
+                taker.join(
                     sloshed,
-                    carried.as_ref(),
-                    parcel.amount * parcel.turbid / determinant(&frame),
+                    giver.carried.as_ref(),
+                    parcel.amount * parcel.turbid / receiver.scale,
                     (time, amount),
                 );
             }
