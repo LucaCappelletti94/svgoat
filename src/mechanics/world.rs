@@ -98,6 +98,10 @@ pub(crate) struct Body {
     pub(crate) hulls: Vec<Vec<Point>>,
     /// Container whose inside it lies in.
     pub(crate) contained: Option<usize>,
+    /// Whether its hardest blow of each frame is kept, for it to break by.
+    pub(crate) breakable: bool,
+    /// Whether it broke into others and stands for nothing.
+    pub(crate) retired: bool,
     reach: f64,
 }
 
@@ -133,6 +137,8 @@ impl Body {
             area: 0.0,
             hulls,
             contained: None,
+            breakable: false,
+            retired: false,
             reach,
         }
     }
@@ -203,6 +209,37 @@ impl Body {
             })
             .collect()
     }
+
+    /// Leaves it standing for nothing, as a body broken into others: it no longer moves, touches,
+    /// weighs on joints or catches wind.
+    fn retire(&mut self) {
+        self.hulls.clear();
+        self.reach = 0.0;
+        self.gravity = 0.0;
+        self.area = 0.0;
+        self.velocity = Point::default();
+        self.spin = 0.0;
+        self.breakable = false;
+        self.contained = None;
+        self.retired = true;
+    }
+}
+
+/// The hardest blow a breakable body took over a frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Blow {
+    /// Half the reduced mass of the two bodies times the square of the speed they closed at.
+    pub(crate) energy: f64,
+    /// Where it struck, as an offset from the centre of mass as drawn.
+    pub(crate) at: Point,
+    /// The body that struck it.
+    pub(crate) other: usize,
+    /// Where the other body touched, as an offset from its centre of mass as drawn.
+    on_other: Point,
+    /// Unit direction pushing the struck body away from the other.
+    normal: Point,
+    /// Generalised inverse mass of the two bodies along `normal`.
+    weight: f64,
 }
 
 /// A pin between two bodies with a rotational spring, or a spring holding a body to a pose.
@@ -319,7 +356,7 @@ fn beyond(corners: &[Point], opening: usize, point: Point) -> Option<(Point, f64
 
 /// What of the convex polygon `polygon` lies on the side of the line through `origin` that
 /// `normal` points to.
-fn clipped(polygon: &[Point], origin: Point, normal: Point) -> Vec<Point> {
+pub(crate) fn clipped(polygon: &[Point], origin: Point, normal: Point) -> Vec<Point> {
     let mut kept = Vec::with_capacity(polygon.len() + 1);
     for (index, &point) in polygon.iter().enumerate() {
         let next = polygon[(index + 1) % polygon.len()];
@@ -478,6 +515,18 @@ pub(crate) fn walls(hull: &[Point], corners: &[Point], opening: usize) -> Vec<Ve
     pieces
 }
 
+/// What of the convex polygon `polygon` lies inside the convex polygon `convex`.
+pub(crate) fn intersection(polygon: &[Point], convex: &[Point]) -> Vec<Point> {
+    let mut kept = polygon.to_vec();
+    for (start, _, inward) in inward_sides(convex) {
+        if kept.len() < 3 {
+            break;
+        }
+        kept = clipped(&kept, start, inward);
+    }
+    kept
+}
+
 /// Area enclosed by `polygon`, positive when its corners turn the positive way.
 fn signed_area(polygon: &[Point]) -> f64 {
     (0..polygon.len())
@@ -487,7 +536,7 @@ fn signed_area(polygon: &[Point]) -> f64 {
 }
 
 /// Area enclosed by `polygon`, whichever way its corners turn.
-fn area(polygon: &[Point]) -> f64 {
+pub(crate) fn area(polygon: &[Point]) -> f64 {
     signed_area(polygon).abs()
 }
 
@@ -599,6 +648,8 @@ pub(crate) struct World {
     /// Joints by which a keyed body pulls a point of a tree, left out of the trees the dampers
     /// damp and damped on their own. The dampers leave the speed of a point a rigid one holds.
     pulls: Vec<usize>,
+    /// Hardest blow each breakable body took over the last frame, by body.
+    pub(crate) blows: BTreeMap<usize, Blow>,
 }
 
 impl World {
@@ -647,6 +698,31 @@ impl World {
         self.joints.len() - 1
     }
 
+    /// Takes `consumed` of the energy of `blow` on body `struck` out of the speed at which the two
+    /// bodies close, by an impulse along the blow's normal that keeps their momentum.
+    pub(crate) fn absorb(&mut self, struck: usize, blow: &Blow, consumed: f64) {
+        let closing = (2.0 * blow.energy * blow.weight).sqrt();
+        let left = (closing * closing - 2.0 * consumed * blow.weight)
+            .max(0.0)
+            .sqrt();
+        let impulse = scaled(blow.normal, (closing - left) / blow.weight);
+        let at = turned(blow.at, self.bodies[struck].placing.angle);
+        let on_other = turned(blow.on_other, self.bodies[blow.other].placing.angle);
+        self.bodies[struck].kick(at, impulse);
+        self.bodies[blow.other].kick(on_other, scaled(impulse, -1.0));
+    }
+
+    /// Leaves body `body` standing for nothing once broken into others, letting go every joint
+    /// it takes part in.
+    pub(crate) fn retire(&mut self, body: usize) {
+        self.bodies[body].retire();
+        for joint in &mut self.joints {
+            if joint.parent == body || joint.child == body {
+                joint.active = false;
+            }
+        }
+    }
+
     /// Leaves every pair of bodies of different groups that overlap now out of contact until
     /// they come apart, among pairs holding a body of `groups`, or every pair when empty.
     pub(crate) fn exclude_overlapping(&mut self, groups: &[usize]) {
@@ -658,6 +734,25 @@ impl World {
                 {
                     continue;
                 }
+                if self.may_touch(first, second) && self.overlap(first, second) {
+                    self.excluded.insert((first, second));
+                }
+            }
+        }
+    }
+
+    /// Leaves every pair of bodies of two different groups of `groups` that overlap now out of
+    /// contact until they come apart.
+    pub(crate) fn exclude_among(&mut self, groups: &[usize]) {
+        let members: Vec<usize> = self
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| groups.contains(&body.group))
+            .map(|(index, _)| index)
+            .collect();
+        for (place, &first) in members.iter().enumerate() {
+            for &second in &members[place + 1..] {
                 if self.may_touch(first, second) && self.overlap(first, second) {
                     self.excluded.insert((first, second));
                 }
@@ -696,6 +791,7 @@ impl World {
     /// Steps the world through one frame of `length` seconds from `time`, the keyed bodies
     /// following their placings `frame` and `frame + 1`.
     pub(crate) fn frame(&mut self, time: f64, length: f64, frame: usize) {
+        self.blows.clear();
         let mut excluded = std::mem::take(&mut self.excluded);
         excluded.retain(|&(first, second)| self.overlap(first, second));
         self.excluded = excluded;
@@ -809,6 +905,9 @@ impl World {
             self.solve_joint(index, step);
         }
         let mut contacts = self.contacts();
+        for contact in &contacts {
+            self.record_blow(contact);
+        }
         for contact in &mut contacts {
             self.solve_contact(contact, step);
         }
@@ -871,6 +970,64 @@ impl World {
             let impulse = scaled(normal, -rate * speed / (1.0 + rate * weight));
             self.bodies[child].kick(child_offset, impulse);
             self.bodies[parent].kick(parent_offset, scaled(impulse, -1.0));
+        }
+    }
+
+    /// Keeps the blow of `contact` on each breakable body of it, when it is the hardest that body
+    /// took this frame.
+    fn record_blow(&mut self, contact: &Contact) {
+        let (first, second) = (contact.first, contact.second);
+        if !self.bodies[first].breakable && !self.bodies[second].breakable {
+            return;
+        }
+        let (first_offset, second_offset) = contact.offsets(&self.bodies);
+        let closing = -dot(
+            sub(
+                self.bodies[second].velocity_at(second_offset),
+                self.bodies[first].velocity_at(first_offset),
+            ),
+            contact.normal,
+        );
+        let weight = self.bodies[first].weight(first_offset, contact.normal)
+            + self.bodies[second].weight(second_offset, contact.normal);
+        if closing <= 0.0 || weight <= 0.0 {
+            return;
+        }
+        let energy = closing * closing / (2.0 * weight);
+        for (struck, at, other, on_other, normal) in [
+            (
+                first,
+                contact.on_first,
+                second,
+                contact.on_second,
+                scaled(contact.normal, -1.0),
+            ),
+            (
+                second,
+                contact.on_second,
+                first,
+                contact.on_first,
+                contact.normal,
+            ),
+        ] {
+            if self.bodies[struck].breakable
+                && self
+                    .blows
+                    .get(&struck)
+                    .is_none_or(|hardest| energy > hardest.energy)
+            {
+                self.blows.insert(
+                    struck,
+                    Blow {
+                        energy,
+                        at,
+                        other,
+                        on_other,
+                        normal,
+                        weight,
+                    },
+                );
+            }
         }
     }
 
@@ -1135,7 +1292,7 @@ impl World {
                     .filter_map(|(group, (passed, clean))| (passed && clean).then_some(group)),
             );
             for body in &mut self.bodies {
-                if entering.contains(&body.group) {
+                if entering.contains(&body.group) && !body.retired {
                     body.contained = Some(index);
                 }
             }
@@ -1648,6 +1805,40 @@ mod tests {
         ]
         .map(|(x, y)| Point::new(x, y))
         .to_vec()
+    }
+
+    #[test]
+    fn retiring_a_body_lets_go_only_the_joints_it_takes_part_in() {
+        let mut world = World::default();
+        for index in 0..4 {
+            let position = Point::new(10.0 * f64::from(index), 0.0);
+            world
+                .bodies
+                .push(resting(position, false, vec![square(position, 1.0)]));
+        }
+        for (parent, child) in [(0, 1), (2, 3)] {
+            world.joints.push(Joint {
+                parent,
+                child,
+                parent_anchor: Point::default(),
+                child_anchor: Point::default(),
+                offset: Point::new(10.0, 0.0),
+                linear_compliance: 0.0,
+                linear_damping: 0.0,
+                compliance: 0.0,
+                damping: 0.0,
+                set: 0.0,
+                rest: 0.0,
+                yield_angle: f64::INFINITY,
+                flow: 0.0,
+                hardening: 0.0,
+                active: true,
+            });
+        }
+        world.retire(1);
+        assert!(world.bodies[1].retired);
+        assert!(!world.joints[0].active);
+        assert!(world.joints[1].active);
     }
 
     #[test]

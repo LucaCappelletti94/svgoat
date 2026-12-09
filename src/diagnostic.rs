@@ -191,6 +191,24 @@ pub enum BuildError {
         /// Offending id.
         id: String,
     },
+    /// A piece a body breaks into would take the id of another instance.
+    #[error("scene `{scene}`: piece `{id}` of `{instance}` takes the id of another instance")]
+    PieceId {
+        /// Scene id.
+        scene: String,
+        /// Instance that broke.
+        instance: String,
+        /// Id of the piece, held already by another instance.
+        id: String,
+    },
+    /// An instance shows a piece whose outline is no convex polygon of finite corners.
+    #[error("scene `{scene}`: piece of `{instance}` is no convex polygon of finite corners")]
+    InvalidPiece {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+    },
     /// A scene continues another that the build was not given.
     #[error("scene `{scene}` continues `{continues}`, which was not given")]
     MissingPredecessor {
@@ -628,4 +646,24 @@ pub enum MechanicsError {
     /// Its pose or a step scales it, which the model cannot weigh.
     #[error("its pose or a step scales it, which the model cannot weigh, so scale its placement")]
     Scaled,
+    /// It breaks, though its drawing moves as more than one body, which no crack cuts alone.
+    #[error("it breaks, though its drawing moves as more than one body, which no crack cuts alone")]
+    FractureJointed,
+    /// It breaks, though it holds an inside, which its pieces cannot share.
+    #[error("it breaks, though it holds an inside, which its pieces cannot share")]
+    FractureContainer,
+    /// A part breaks, though it bends, swings or holds a part moving on its own.
+    #[error("part `{0}` breaks, though it bends, swings or holds a part moving on its own")]
+    PartFractureJointed(String),
+    /// A part breaks, though it lies within the instance's own inside, where it is never struck.
+    #[error("part `{0}` breaks, though it lies within the inside of its own instance")]
+    PartFractureInside(String),
+    /// A part breaks, though it holds the instance's inside, which its pieces cannot share.
+    #[error(
+        "part `{0}` breaks, though it holds the inside of its instance, which its pieces cannot share"
+    )]
+    PartFractureContainer(String),
+    /// A `release` step cuts free a part that broke before.
+    #[error("part `{0}` is released after it broke into pieces")]
+    ReleasedBroken(String),
 }
