@@ -1068,7 +1068,7 @@ impl Compositor<'_> {
                     };
                     destinations[index] = Some(to);
                     let lapse = pull.end - pull.start;
-                    let keyed = (0..=frames)
+                    let keyed: Vec<Placing> = (0..=frames)
                         .map(|frame| {
                             let progress = ((boundary(frame) - pull.start) / lapse).clamp(0.0, 1.0);
                             let eased = pull.easing.apply(progress);
@@ -1082,6 +1082,7 @@ impl Compositor<'_> {
                         })
                         .collect();
                     let anchor = world.joints[joint].parent;
+                    world.bodies[anchor].placing = keyed[frame];
                     world.bodies[anchor].keyed = Some(keyed);
                 }
                 world.joints[joint].active = destinations[index].is_some()
