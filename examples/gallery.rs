@@ -176,7 +176,7 @@ fn arranged(
             WHOLE,
         ),
         "wet" | "fold" | "wipe" | "toss" | "twinkle" => cleaning(name, builder, registry)?,
-        "slice" | "recoil" | "catch" => cutting(name, builder, registry)?,
+        "slice" => cutting(builder),
         _ => photographic(name, builder, registry)?,
     };
     Some(
@@ -254,45 +254,23 @@ fn cleaning<'a>(
     })
 }
 
-/// Arrangement of a motion that cuts with a blade, springs a part back or catches a falling
-/// load, `None` for every other animation.
-fn cutting<'a>(
-    name: &str,
-    builder: SceneBuilder<'a>,
-    registry: &Registry,
-) -> Option<Arrangement<'a>> {
-    Some(match name {
-        "slice" => (
-            builder
-                .instance_spec(InstanceSpec::new("tissue", "tissue", [150.0, 260.0]).scale(2.0))
-                .instance_spec(InstanceSpec::new("scalpel", "scalpel", [260.0, 60.0]).scale(1.5)),
-            &["scalpel"],
-            Params::new()
-                .with("reach", [-70.0, 130.0])
-                .with("lean", -12.0)
-                .with("press", [-4.0, 8.0])
-                .with("dig", 6.0)
-                .with("draw", [-80.0, 4.0])
-                .with("lift", [30.0, -50.0])
-                .with("roll", -4.0),
-            WHOLE,
-        ),
-        "recoil" => (
-            builder.instance_spec(InstanceSpec::new("subject", "dial", [200.0, 150.0]).scale(3.0)),
-            &["subject"],
-            Params::new().with("part", "needle").with("kick", 40.0),
-            WHOLE,
-        ),
-        "catch" => (
-            builder
-                .instance_spec(filled(registry, "beaker", "beaker", [200.0, 280.0]).scale(2.0))
-                .instance_spec(filled(registry, "vial", "vial", [-6.0, -80.0]).inside("beaker")),
-            &["vial", "beaker"],
-            Params::new().with("by", [6.0, 60.0]).with("turn", 14.0),
-            WHOLE,
-        ),
-        _ => return None,
-    })
+/// Arrangement of `slice`, a blade cutting through tissue.
+fn cutting(builder: SceneBuilder<'_>) -> Arrangement<'_> {
+    (
+        builder
+            .instance_spec(InstanceSpec::new("tissue", "tissue", [150.0, 260.0]).scale(2.0))
+            .instance_spec(InstanceSpec::new("scalpel", "scalpel", [260.0, 60.0]).scale(1.5)),
+        &["scalpel"],
+        Params::new()
+            .with("reach", [-70.0, 130.0])
+            .with("lean", -12.0)
+            .with("press", [-4.0, 8.0])
+            .with("dig", 6.0)
+            .with("draw", [-80.0, 4.0])
+            .with("lift", [30.0, -50.0])
+            .with("roll", -4.0),
+        WHOLE,
+    )
 }
 
 /// Arrangement of a motion that photographs a subject or poses a part, `None` for every other
@@ -342,20 +320,14 @@ fn photographic<'a>(
         ),
         "copy-pose" => (
             dial(dial(builder, "subject", 130.0), "copy", 270.0).step(
-                "sway",
+                "tween",
                 &["subject"],
                 0.0,
                 0.6,
-                Params::new().with("part", "needle").with("lean", 70.0),
+                Params::new().with("part", "needle").with("rotate", 70.0),
             ),
             &["copy", "subject"],
             Params::new(),
-            WHOLE,
-        ),
-        "sway" => (
-            dial(builder, "subject", 200.0),
-            &["subject"],
-            Params::new().with("part", "needle").with("lean", 50.0),
             WHOLE,
         ),
         "nod" => (
@@ -473,6 +445,69 @@ fn demo(
     ))
 }
 
+/// A plant on its foot whose cluster of berries, rocked by a gust, is cut free and falls into a
+/// dish held on a spring.
+fn plant_cut(theme: &Theme) -> Result<Built<StandardScene>, Error> {
+    let mut registry = Registry::empty();
+    registry.register_asset(
+        "plant",
+        svgoat::SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+<circle id="anchor-origin" cx="160" cy="280" r="1"/>
+<circle id="anchor-pivot-leaf" cx="160" cy="215" r="1"/>
+<circle id="anchor-pivot-berries" cx="250" cy="150" r="1"/>
+<g id="part-stem"><path d="M156 280L156 110L164 110L164 280Z" fill="role:secondary"/>
+<path id="spine-stem" d="M160 280L160 110" fill="none"/>
+<g id="part-leaf"><path d="M160 215Q130 190 100 200Q130 222 160 215Z" fill="role:secondary"/></g>
+<g id="part-branch"><path d="M160 167L250 147L250 153L160 173Z" fill="role:secondary"/>
+<path id="spine-branch" d="M160 170L250 150" fill="none"/>
+<g id="part-berries"><path d="M249 150L251 150L251 168L249 168Z" fill="role:ink"/>
+<circle cx="244" cy="174" r="8" fill="role:accent"/><circle cx="257" cy="175" r="8" fill="role:accent"/>
+<circle cx="250" cy="187" r="8" fill="role:accent"/></g></g></g>
+</svg>"#,
+        )?,
+    );
+    registry.register_asset(
+        "dish",
+        svgoat::SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30">
+<circle id="anchor-origin" cx="50" cy="20" r="1"/>
+<rect x="0" y="22" width="100" height="6" fill="role:ink"/>
+<rect x="0" y="4" width="5" height="24" fill="role:ink"/><rect x="95" y="4" width="5" height="24" fill="role:ink"/>
+</svg>"#,
+        )?,
+    );
+    let scene = SceneBuilder::new("plant-cut", VIEW, Duration::from_secs(4), &registry, theme)
+        .instance_spec(
+            InstanceSpec::new("plant", "plant", [160.0, 280.0]).mechanics(
+                svgoat::Mechanics::default()
+                    .damping(0.15)
+                    .hinge("leaf", svgoat::Hinge::new(2.0))
+                    .hinge("berries", svgoat::Hinge::new(1.5)),
+            ),
+        )
+        .instance_spec(
+            InstanceSpec::new("dish", "dish", [250.0, 270.0])
+                .mechanics(svgoat::Mechanics::default().hold(svgoat::Hold::new(5.0, 0.3))),
+        )
+        .step(
+            "wind",
+            &["plant"],
+            0.3,
+            1.3,
+            Params::new().with("strength", 1500.0),
+        )
+        .step(
+            "release",
+            &["plant"],
+            1.8,
+            1.8,
+            Params::new().with("part", "berries").with("as", "cluster"),
+        )
+        .build()?;
+    Ok(scene)
+}
+
 fn main() -> Result<(), Error> {
     let output = std::env::args_os()
         .nth(1)
@@ -547,6 +582,8 @@ fn main() -> Result<(), Error> {
         gallery.playlist(&clean.output, &clean.diagnostics)?;
         gallery.playlist(&faded.output, &faded.diagnostics)?;
     }
+    let cut = plant_cut(&theme)?;
+    gallery.scene(&cut.output, &cut.diagnostics);
     std::fs::create_dir_all(&output)?;
     for file in gallery.build().files {
         std::fs::write(output.join(file.path), file.contents)?;

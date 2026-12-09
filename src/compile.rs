@@ -201,7 +201,7 @@ fn scale_strokes<'factors>(
 /// Sets the `d` of an element whose track reshapes it to its outline at `time`.
 fn outline_attribute(element: &mut Element, track: &Track, time: f64) {
     if let Some(corners) = track.outline_at(time) {
-        element.set("d", path_data(&corners));
+        element.set("d", path_data(&track.contours, &corners));
     }
 }
 
@@ -213,7 +213,7 @@ fn outline_keyframes(name: &str, track: &Track, duration: f64, css: &mut String)
             css,
             "{}%{{d:path(\"{}\")}}",
             fmt_num(time / duration * 100.0),
-            path_data(corners)
+            path_data(&track.contours, corners)
         );
     };
     frame(0.0, &track.outline_at(0.0).unwrap_or_default());

@@ -1,0 +1,1106 @@
+//! The model of bodies of the instances that state [`Mechanics`], worked out once every step is
+//! applied and written as the channels and outlines that draw it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{
+    Compositor, Frame, InstanceSpec, Mount, Slot, StepSpec, free_pose, thinned, thinned_by,
+};
+use crate::asset::{drawn_shapes, shape_hull, shape_outline, transform_scale};
+use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, Severity};
+use crate::geom::{Affine, Point};
+use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
+use crate::mechanics::world::{Container, Gust, Placing, World, turned};
+use crate::mechanics::{Bodies, JointState, Mechanics};
+use crate::params::ParamValue;
+use crate::timeline::{Basis, Channel, Contour, Key, Outline, Prop, Track};
+use crate::xml::Element;
+
+/// Step that blows wind on the bodies of its targets.
+pub(super) const WIND: &str = "wind";
+
+/// World frames between two keys written.
+const FRAMES_PER_KEY: usize = 10;
+
+/// Speed in scene units per second, and turning rate in degrees per second, over the last
+/// stretch between keys, under which a body counts as at rest when the scene ends.
+const AT_REST: f64 = 1.0;
+
+/// Distance in scene or asset units, and angle in degrees, within which a dropped key is
+/// reproduced by the keys kept around it.
+const KEY_TOLERANCE: f64 = 0.01;
+
+/// A part a `release` step cuts off a modelled instance.
+struct Cut {
+    source: usize,
+    part: String,
+    /// The instance the part continues as.
+    piece: usize,
+    time: f64,
+}
+
+/// What the steps of a scene ask of the model, and what it gives back for drawing.
+#[derive(Default)]
+pub(super) struct Model {
+    cuts: Vec<Cut>,
+    /// Instances freed of their keys, each with when.
+    drops: Vec<(usize, f64)>,
+    winds: Vec<Gust>,
+    /// Outlines each bent shape of an instance takes, by instance.
+    pub(super) bends: BTreeMap<usize, Vec<Bend>>,
+    /// How the bodies of each modelled instance move at the start and at the end.
+    pub(super) states: BTreeMap<usize, (Option<Bodies>, Option<Bodies>)>,
+}
+
+/// Outlines of one shape of a drawing that bends with its spine.
+pub(super) struct Bend {
+    /// Place of the shape among the shapes of the drawing.
+    pub(super) order: usize,
+    pub(super) outlines: Vec<Outline>,
+    pub(super) contours: Vec<Contour>,
+}
+
+/// Where the side from `start` to `end` meets the level `level`.
+fn at_level(start: Point, end: Point, level: f64) -> Point {
+    let fraction = (level - start.y) / (end.y - start.y);
+    Point::new(start.x + (end.x - start.x) * fraction, level)
+}
+
+/// The part of convex `hull`, in asset units where up runs towards smaller `y`, at or below the
+/// level of `mouth`, with the index of its side along that level through which things enter, or
+/// of its side nearest `mouth` when the hull lies wholly below it, and the ends of the stretch of
+/// that side open between the walls of `outline` either side of `mouth`.
+fn below_mouth(
+    hull: &[Point],
+    outline: &[Point],
+    mouth: Point,
+) -> Option<(Vec<Point>, usize, [Point; 2])> {
+    let level = mouth.y;
+    let mut corners: Vec<Point> = Vec::with_capacity(hull.len() + 2);
+    let mut opening = None;
+    let keep = |corners: &mut Vec<Point>, point: Point| {
+        if corners
+            .last()
+            .is_none_or(|last| last.distance(point) > 1e-9)
+        {
+            corners.push(point);
+        }
+        corners.len() - 1
+    };
+    for (index, &start) in hull.iter().enumerate() {
+        let end = hull[(index + 1) % hull.len()];
+        let (start_below, end_below) = (start.y >= level, end.y >= level);
+        if start_below {
+            keep(&mut corners, start);
+        }
+        if start_below != end_below {
+            let crossing = at_level(start, end, level);
+            let at = keep(&mut corners, crossing);
+            if start_below {
+                opening = Some(at);
+            }
+        }
+    }
+    if corners.len() > 1 && corners[0].distance(corners[corners.len() - 1]) <= 1e-9 {
+        corners.pop();
+        if opening == Some(corners.len()) {
+            opening = Some(0);
+        }
+    }
+    if corners.len() < 3 {
+        return None;
+    }
+    let Some(opening) = opening else {
+        let nearest = (0..corners.len())
+            .min_by(|&first, &second| {
+                let side = |index: usize| {
+                    distance_to(mouth, corners[index], corners[(index + 1) % corners.len()])
+                };
+                side(first).total_cmp(&side(second))
+            })
+            .unwrap_or(0);
+        let whole = [corners[nearest], corners[(nearest + 1) % corners.len()]];
+        return Some((corners, nearest, whole));
+    };
+    let (start, end) = (corners[opening], corners[(opening + 1) % corners.len()]);
+    let walls: Vec<f64> = outline
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &from)| {
+            let to = outline[(index + 1) % outline.len()];
+            ((from.y >= level) != (to.y >= level)).then(|| at_level(from, to, level).x)
+        })
+        .collect();
+    let left = walls
+        .iter()
+        .copied()
+        .filter(|wall| *wall <= mouth.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let right = walls
+        .iter()
+        .copied()
+        .filter(|wall| *wall >= mouth.x)
+        .fold(f64::INFINITY, f64::min);
+    let (near_start, near_end) = if start.x <= end.x {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let span = |wall: f64| Point::new(wall.clamp(start.x.min(end.x), start.x.max(end.x)), level);
+    Some((corners, opening, [span(near_start), span(near_end)]))
+}
+
+/// Element id of the path drawing shape `order` of instance `key` as it bends.
+fn bend_id(key: &str, order: usize) -> String {
+    format!("{key}--bend-{order}")
+}
+
+/// Replaces each shape of `drawing` that `bends` names with a path through its first outline,
+/// painted as the shape was, its id the one [`import`](Compositor::import) turns into [`bend_id`].
+pub(super) fn bend(drawing: &mut Element, bends: &[Bend]) {
+    let by_order: BTreeMap<usize, &Bend> = bends.iter().map(|bend| (bend.order, bend)).collect();
+    crate::asset::each_shape_mut(drawing, &mut |order, element| {
+        let Some(bend) = by_order.get(&order) else {
+            return;
+        };
+        let mut path = Element::new("path").with("id", format!("-bend-{order}"));
+        for (name, value) in &element.attrs {
+            if name == "transform" || !super::GEOMETRY.contains(&name.as_str()) {
+                path.set(name.as_str(), value.as_str());
+            }
+        }
+        if let Some(first) = bend.outlines.first() {
+            path.set(
+                "d",
+                crate::timeline::path_data(&bend.contours, &first.corners),
+            );
+        }
+        *element = path;
+    });
+}
+
+/// How the model draws one instance.
+#[derive(Debug, Clone)]
+struct Shown {
+    /// Instance whose rig holds its bodies.
+    rig: usize,
+    /// Region of that rig each region of the instance's own drawing is, by its own name.
+    regions: BTreeMap<Option<String>, Option<String>>,
+    /// Rig and body carrying the inside of the container it is drawn in.
+    holder: Option<(usize, usize)>,
+    /// Whether its keys move it, so its own channels stay.
+    keyed: bool,
+    /// Whether its root has left the keys.
+    free: bool,
+    /// Parts of its drawing cut free in this scene and shown from then on by another instance,
+    /// with the time each is cut.
+    cut: BTreeMap<String, f64>,
+}
+
+/// Whether `prop` moves, turns, scales or skews.
+fn transforms(prop: Prop) -> bool {
+    matches!(
+        prop,
+        Prop::TranslateX
+            | Prop::TranslateY
+            | Prop::Rotate
+            | Prop::ScaleX
+            | Prop::ScaleY
+            | Prop::SkewX
+    )
+}
+
+/// Offset, turn in degrees and scale of `map` about `pivot`.
+fn decomposed(map: Affine, pivot: Point) -> (Point, f64, f64) {
+    let [horizontal, vertical, ..] = map.matrix();
+    let moved = map.apply(pivot);
+    (
+        Point::new(moved.x - pivot.x, moved.y - pivot.y),
+        vertical.atan2(horizontal).to_degrees(),
+        horizontal.hypot(vertical),
+    )
+}
+
+/// `keys` without those the straight move between the keys kept around them reproduces within
+/// [`KEY_TOLERANCE`], the first and the last kept.
+fn thinned_keys(keys: Vec<Key>) -> Vec<Key> {
+    thinned_by(keys, |from, to, between| {
+        between.iter().all(|key| {
+            let progress = (key.time - from.time) / (to.time - from.time);
+            (from.value + (to.value - from.value) * progress - key.value).abs() <= KEY_TOLERANCE
+        })
+    })
+}
+
+/// Absolute channels through the offsets, turns and scales of `poses` at `times`, turns unwound
+/// from `start` degrees so no key jumps a full turn, scale left out while it stays 1.
+fn pose_channels(times: &[f64], poses: &[(Point, f64, f64)], start: f64) -> Vec<Channel> {
+    let mut turn = start;
+    let unwound: Vec<f64> = poses
+        .iter()
+        .map(|&(_, rotate, _)| {
+            turn = rotate - 360.0 * ((rotate - turn) / 360.0).round();
+            turn
+        })
+        .collect();
+    let channel = |prop, value: &dyn Fn(usize) -> f64| {
+        let keys = times
+            .iter()
+            .enumerate()
+            .map(|(index, &time)| Key::new(time, value(index)))
+            .collect();
+        Channel::new(prop, Basis::Absolute, thinned_keys(keys))
+    };
+    let mut channels = vec![
+        channel(Prop::TranslateX, &|index| poses[index].0.x),
+        channel(Prop::TranslateY, &|index| poses[index].0.y),
+        channel(Prop::Rotate, &|index| unwound[index]),
+    ];
+    if poses
+        .iter()
+        .any(|&(_, _, scale)| (scale - 1.0).abs() > 1e-6)
+    {
+        channels.push(channel(Prop::ScaleX, &|index| poses[index].2));
+        channels.push(channel(Prop::ScaleY, &|index| poses[index].2));
+    }
+    channels
+}
+
+impl Compositor<'_> {
+    /// Whether instance `index` states mechanics.
+    pub(super) fn modelled(&self, index: usize) -> bool {
+        self.instances[index].spec.mechanics.is_some()
+    }
+
+    /// Adds to `tracks` the outline tracks of the shapes of instance `index`, drawn as `id`, that
+    /// the model bends.
+    pub(super) fn add_bend_tracks(
+        &self,
+        index: usize,
+        id: &str,
+        tracks: &mut BTreeMap<String, Track>,
+    ) {
+        for bent in self.model.bends.get(&index).into_iter().flatten() {
+            let mut track = Track::new(Point::default());
+            track.contours.clone_from(&bent.contours);
+            track.outlines.clone_from(&bent.outlines);
+            tracks.insert(bend_id(id, bent.order), track);
+        }
+    }
+
+    fn mechanics_error(&self, index: usize, error: MechanicsError) -> BuildError {
+        BuildError::Mechanics {
+            scene: self.scene.clone(),
+            instance: self.instances[index].spec.id.clone(),
+            error,
+        }
+    }
+
+    /// Whether instance `index` starts the scene free of its keys, as the scene it continues left
+    /// it.
+    fn starts_free(&self, index: usize) -> bool {
+        self.instances[index]
+            .spec
+            .bodies
+            .as_ref()
+            .is_some_and(|bodies| bodies.free)
+    }
+
+    /// Frees modelled instance `target` of its keys at `time`.
+    pub(super) fn drop_bodies(&mut self, target: usize, time: f64) -> Result<(), BuildError> {
+        if self
+            .model
+            .drops
+            .iter()
+            .any(|(dropped, _)| *dropped == target)
+            || self.model.cuts.iter().any(|cut| cut.piece == target)
+            || self.starts_free(target)
+        {
+            return Err(self.mechanics_error(target, MechanicsError::Dropped));
+        }
+        self.model.drops.push((target, time));
+        Ok(())
+    }
+
+    /// Records that `part` of modelled instance `source` goes on as instance `piece` from `time`,
+    /// with the mechanics of the source that bear on what it draws.
+    pub(super) fn cut_bodies(&mut self, source: usize, part: &str, piece: usize, time: f64) {
+        let Some(mut mechanics) = self.instances[source].spec.mechanics.clone() else {
+            return;
+        };
+        let own = mechanics.parts.remove(part);
+        let info = self.instances[piece].asset.info();
+        mechanics.parts.retain(|name, _| info.part(name).is_some());
+        if let Some(own) = own {
+            mechanics.density = own.density.unwrap_or(mechanics.density);
+            mechanics.modulus = own.modulus.unwrap_or(mechanics.modulus);
+            mechanics.yield_strain = own.yield_strain.unwrap_or(mechanics.yield_strain);
+        }
+        mechanics.hold = None;
+        self.instances[piece].spec.mechanics = Some(mechanics);
+        self.model.cuts.push(Cut {
+            source,
+            part: part.to_owned(),
+            piece,
+            time,
+        });
+    }
+
+    /// Records the wind of a `wind` step.
+    pub(super) fn wind(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+        let fail = |message: String| BuildError::Animation {
+            scene: self.scene.clone(),
+            step: index,
+            animation: WIND.to_owned(),
+            message,
+        };
+        let number = |name: &str| match step.params.get(name) {
+            None => Ok(None),
+            Some(ParamValue::Number(value)) if value.is_finite() => Ok(Some(*value)),
+            Some(_) => Err(fail(format!("`{name}` needs a number"))),
+        };
+        let strength =
+            number("strength")?.ok_or_else(|| fail("`strength` needs a number".to_owned()))?;
+        let heading = number("heading")?.unwrap_or(0.0);
+        if step.targets.is_empty() {
+            return Err(fail("it names no instance".to_owned()));
+        }
+        let mut instances = Vec::with_capacity(step.targets.len());
+        for name in &step.targets {
+            let target = self.find_instance(index, name)?;
+            if !self.modelled(target) {
+                return Err(fail(format!("`{name}` states no mechanics")));
+            }
+            instances.push(target);
+        }
+        let (sin, cos) = heading.to_radians().sin_cos();
+        self.model.winds.push(Gust {
+            instances,
+            start: step.start,
+            end: step.end,
+            strength,
+            heading: Point::new(cos, sin),
+        });
+        Ok(())
+    }
+
+    /// Fails when a modelled instance of `sources` rides another or has a part keyed.
+    fn check_model(&self, sources: &[usize]) -> Result<(), BuildError> {
+        for &source in sources {
+            let placed = &self.instances[source];
+            if placed.mount.is_some() {
+                return Err(self.mechanics_error(source, MechanicsError::Mounted));
+            }
+            if let Some((name, _)) = placed.spec.parts.iter().find(|(_, pose)| {
+                [
+                    pose.translate_x,
+                    pose.translate_y,
+                    pose.rotate,
+                    pose.skew_x,
+                    pose.scale_x - 1.0,
+                    pose.scale_y - 1.0,
+                ]
+                .iter()
+                .any(|value| value.abs() > 1e-9)
+            }) {
+                return Err(self.mechanics_error(source, MechanicsError::KeyedPart(name.clone())));
+            }
+        }
+        for (slot, channel) in &self.channels {
+            if let Slot::Part(index, name) = slot
+                && channel.step.is_some()
+                && transforms(channel.prop)
+                && self.modelled(*index)
+            {
+                return Err(self.mechanics_error(*index, MechanicsError::KeyedPart(name.clone())));
+            }
+        }
+        Ok(())
+    }
+
+    /// Steps the bodies of every modelled instance among the first `entry` through the scene and
+    /// writes how they move into the channels of their instances, the copies inside containers
+    /// they fall into, and the outlines of what bends.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass from the steps' events to the written keys"
+    )]
+    pub(super) fn simulate(&mut self, entry: usize) -> Result<(), BuildError> {
+        let sources: Vec<usize> = (0..entry).filter(|&index| self.modelled(index)).collect();
+        if sources.is_empty() {
+            return Ok(());
+        }
+        self.check_model(&sources)?;
+        for &source in &sources {
+            if self.starts_free(source) {
+                self.model.drops.push((source, 0.0));
+            }
+        }
+        let tracks = self.slot_tracks();
+        let duration = self.duration;
+        let mut frames = 0;
+        while real(frames) * World::FRAME < duration - 1e-9 {
+            frames += 1;
+        }
+        let boundary = |frame: usize| (real(frame) * World::FRAME).min(duration);
+        let mut world = World::default();
+        let mut rigs: BTreeMap<usize, Rig> = BTreeMap::new();
+        let mut containers: Vec<(usize, Mount)> = Vec::new();
+        let mut overloaded = Vec::new();
+        for &source in &sources {
+            let placed = &self.instances[source];
+            let info = placed.asset.info();
+            let mechanics: &Mechanics = placed
+                .spec
+                .mechanics
+                .as_ref()
+                .expect("a source states mechanics");
+            let absent = &placed.spec.released;
+            let mut shapes = drawn_shapes(&placed.asset.render());
+            shapes.retain(|shape| {
+                !shape
+                    .part
+                    .as_deref()
+                    .is_some_and(|part| absent.iter().any(|gone| nested(info, part, gone)))
+            });
+            let separate: BTreeSet<String> = self
+                .model
+                .cuts
+                .iter()
+                .filter(|cut| cut.source == source)
+                .map(|cut| cut.part.clone())
+                .collect();
+            let first = world.bodies.len();
+            let rig = rig::rig(
+                &mut world,
+                &Drawing {
+                    info,
+                    shapes: &shapes,
+                    mechanics,
+                    placement: placed.placement.affine(),
+                    separate: &separate,
+                    absent,
+                    instance: source,
+                },
+            )
+            .map_err(|error| self.mechanics_error(source, error))?;
+            let pivot = placed.placement.to_scene(info.pivot);
+            let posed: Vec<(Affine, f64)> = (0..=frames)
+                .map(|frame| {
+                    let pose = Self::slot_pose(&tracks, &Slot::Root(source), boundary(frame));
+                    (pose.affine(pivot), pose.rotate.to_radians())
+                })
+                .collect();
+            for body in &mut world.bodies[first..] {
+                let (affine, angle) = posed[0];
+                body.placing = Placing {
+                    position: affine.apply(body.drawn),
+                    angle,
+                };
+                if body.keyed.is_some() {
+                    let drawn = body.drawn;
+                    body.keyed = Some(
+                        posed
+                            .iter()
+                            .map(|&(affine, angle)| Placing {
+                                position: affine.apply(drawn),
+                                angle,
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            if let Some(bodies) = &placed.spec.bodies {
+                pose_bodies(&mut world, &rig, bodies)
+                    .map_err(|error| self.mechanics_error(source, error))?;
+            }
+            if let (Some(inside), Some(mouth), Some(mount)) = (
+                &info.inside,
+                info.anchors.get("mouth"),
+                Mount::on(info, source, "inside", true),
+            ) {
+                let hull = shape_hull(inside, info.view_box);
+                let outline = shape_outline(inside, info.view_box);
+                let body = mount
+                    .part
+                    .as_ref()
+                    .map_or_else(|| rig.root(), |part| rig.carriers[part]);
+                let drawn = world.bodies[body].drawn;
+                let offset = |point: Point| {
+                    let placed = rig.drawing.apply(point);
+                    Point::new(placed.x - drawn.x, placed.y - drawn.y)
+                };
+                if let Some((held, opening, open)) = below_mouth(&hull, &outline, *mouth) {
+                    for body in &mut world.bodies[first..] {
+                        body.hollow = true;
+                    }
+                    world.containers.push(Container {
+                        body,
+                        corners: held.into_iter().map(offset).collect(),
+                        opening,
+                        mouth: open.map(offset),
+                    });
+                    containers.push((source, mount));
+                }
+            }
+            overloaded.extend(rig.overloaded.iter().map(|joint| (source, joint.clone())));
+            rigs.insert(source, rig);
+        }
+        for (source, joint) in overloaded {
+            let location = self.location(Some(&self.instances[source].spec.id), Some((0.0, 0.0)));
+            self.diagnose(
+                DiagnosticCode::Overloaded,
+                Severity::Warning,
+                format!("joint `{joint}` cannot hold what is drawn on it and starts yielding"),
+                location,
+            );
+        }
+        world.gusts.clone_from(&self.model.winds);
+
+        let mut cuts: Vec<&Cut> = self.model.cuts.iter().collect();
+        cuts.sort_by(|first, second| first.time.total_cmp(&second.time));
+        let mut drops = self.model.drops.clone();
+        drops.sort_by(|first, second| first.1.total_cmp(&second.1));
+        let (mut cut, mut dropped) = (0, 0);
+        let mut showing: BTreeMap<usize, usize> =
+            sources.iter().map(|&index| (index, index)).collect();
+        let placings = |world: &World| -> Vec<Placing> {
+            world.bodies.iter().map(|body| body.placing).collect()
+        };
+        let mut snapshots: Vec<(f64, Vec<Placing>)> = vec![(0.0, placings(&world))];
+        let mut entries: Vec<(usize, usize, f64, Vec<Placing>)> = Vec::new();
+        let mut entered = BTreeSet::new();
+        for frame in 0..frames {
+            let time = boundary(frame);
+            while let Some(next) = cuts.get(cut).filter(|next| next.time <= time + 1e-9) {
+                let rig = &rigs[&next.source];
+                let info = self.instances[next.source].asset.info();
+                if let Some(joint) = rig.regions[&Some(next.part.clone())].base {
+                    world.joints[joint].active = false;
+                }
+                for (key, region) in &rig.regions {
+                    if key
+                        .as_deref()
+                        .is_some_and(|name| nested(info, name, &next.part))
+                    {
+                        for &body in &region.bodies {
+                            world.bodies[body].group = next.piece;
+                            world.bodies[body].instance = next.piece;
+                        }
+                    }
+                }
+                showing.insert(next.piece, next.piece);
+                world.exclude_overlapping(&[next.piece]);
+                cut += 1;
+            }
+            while let Some(&(target, _)) = drops.get(dropped).filter(|next| next.1 <= time + 1e-9) {
+                if let Some(rig) = rigs.get(&target) {
+                    match rig.anchor {
+                        Some(anchor) => {
+                            for joint in &mut world.joints {
+                                if joint.parent == anchor {
+                                    joint.active = false;
+                                }
+                            }
+                        }
+                        None => world.bodies[rig.root()].keyed = None,
+                    }
+                }
+                dropped += 1;
+            }
+            let end = boundary(frame + 1);
+            world.frame(time, end - time, frame);
+            let arrived: Vec<(usize, usize)> = world
+                .bodies
+                .iter()
+                .filter_map(|body| Some((body.group, body.contained?)))
+                .filter(|(group, _)| entered.insert(*group))
+                .collect();
+            for (group, container) in arrived {
+                entries.push((group, container, end, placings(&world)));
+            }
+            if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {
+                snapshots.push((end, placings(&world)));
+            }
+        }
+
+        let mut shown: BTreeMap<usize, Shown> = BTreeMap::new();
+        for &source in &sources {
+            let rig = &rigs[&source];
+            let free = self.model.drops.iter().any(|(target, _)| *target == source);
+            shown.insert(
+                source,
+                Shown {
+                    rig: source,
+                    regions: rig
+                        .regions
+                        .keys()
+                        .map(|key| (key.clone(), key.clone()))
+                        .collect(),
+                    holder: None,
+                    keyed: rig.anchor.is_none() && !free,
+                    free,
+                    cut: self
+                        .model
+                        .cuts
+                        .iter()
+                        .filter(|cut| cut.source == source)
+                        .map(|cut| (cut.part.clone(), cut.time))
+                        .collect(),
+                },
+            );
+        }
+        for cut in &self.model.cuts {
+            let info = self.instances[cut.source].asset.info();
+            let regions = rigs[&cut.source]
+                .regions
+                .keys()
+                .filter_map(|key| {
+                    let name = key.as_deref()?;
+                    nested(info, name, &cut.part)
+                        .then(|| ((name != cut.part).then(|| name.to_owned()), key.clone()))
+                })
+                .collect();
+            shown.insert(
+                cut.piece,
+                Shown {
+                    rig: cut.source,
+                    regions,
+                    holder: None,
+                    keyed: false,
+                    free: true,
+                    cut: BTreeMap::new(),
+                },
+            );
+        }
+        for (group, container, time, placings) in entries {
+            let Some(&item) = showing.get(&group) else {
+                continue;
+            };
+            let (owner, mount) = &containers[container];
+            let mount = Mount {
+                parent: *owner,
+                part: mount.part.clone(),
+                anchor: mount.anchor,
+                contained: true,
+            };
+            let item_shown = shown[&item].clone();
+            let rig = &rigs[&item_shown.rig];
+            let holder_body = world.containers[container].body;
+            let holder = carried(
+                world.bodies[holder_body].drawn,
+                placings[holder_body],
+                rigs[owner].drawing,
+            );
+            let root = rig.regions[&item_shown.regions[&None]].bodies[0];
+            let body = carried(world.bodies[root].drawn, placings[root], rig.drawing);
+            let Some(inverse) = holder.inverse() else {
+                continue;
+            };
+            let relative = Frame {
+                affine: inverse.then(&body),
+                ..Frame::SCENE
+            };
+            let (placement, root_pose) = free_pose(&relative, self.instances[item].asset.info());
+            let spec = InstanceSpec {
+                at: [
+                    placement.at.x - mount.anchor.x,
+                    placement.at.y - mount.anchor.y,
+                ],
+                scale: placement.scale,
+                attach: None,
+                inside: Some(self.instances[*owner].spec.id.clone()),
+                ..self.instances[item].spec.clone()
+            };
+            let copy = self.copy(item, spec, placement, Some(mount), &root_pose, time);
+            self.swap(item, time, false);
+            self.swap(copy, time, true);
+            self.copy_attachments(item, copy, &|part| Some(part.map(str::to_owned)), time);
+            showing.insert(group, copy);
+            shown.insert(
+                copy,
+                Shown {
+                    holder: Some((*owner, holder_body)),
+                    keyed: false,
+                    ..item_shown
+                },
+            );
+        }
+
+        let times: Vec<f64> = snapshots.iter().map(|(time, _)| *time).collect();
+        for (&index, view) in &shown {
+            let rig = &rigs[&view.rig];
+            let map = |body: usize, placings: &[Placing]| {
+                carried(world.bodies[body].drawn, placings[body], rig.drawing)
+            };
+            let holder = |placings: &[Placing]| {
+                view.holder.map_or(Affine::default(), |(owner, body)| {
+                    carried(
+                        world.bodies[body].drawn,
+                        placings[body],
+                        rigs[&owner].drawing,
+                    )
+                })
+            };
+            let placed = &self.instances[index];
+            let info = placed.asset.info();
+            let placement = placed.placement.affine();
+            let Some(unplaced) = placement.inverse() else {
+                continue;
+            };
+            let root = rig.regions[&view.regions[&None]].bodies[0];
+            let cut_at = |name: &str| {
+                view.cut
+                    .iter()
+                    .filter(|(part, _)| nested(info, name, part))
+                    .map(|(_, time)| *time)
+                    .reduce(f64::min)
+            };
+            let after_cut = |cut: Option<f64>, time: f64| cut.is_some_and(|cut| time > cut + 1e-9);
+            let mut written: Vec<(Slot, Channel)> = Vec::new();
+            if !view.keyed {
+                let pivot = placement.apply(info.pivot);
+                let poses: Vec<(Point, f64, f64)> = snapshots
+                    .iter()
+                    .map(|(_, placings)| {
+                        let parent = holder(placings).inverse().unwrap_or_default();
+                        decomposed(parent.then(&map(root, placings)).then(&unplaced), pivot)
+                    })
+                    .collect();
+                written.extend(
+                    pose_channels(
+                        &times,
+                        &poses,
+                        Self::slot_pose(&tracks, &Slot::Root(index), 0.0).rotate,
+                    )
+                    .into_iter()
+                    .map(|channel| (Slot::Root(index), channel)),
+                );
+            }
+            for part in &info.parts {
+                if placed
+                    .spec
+                    .released
+                    .iter()
+                    .any(|gone| nested(info, &part.name, gone))
+                {
+                    continue;
+                }
+                let Some(&carrier) = rig.carriers.get(&part.name) else {
+                    continue;
+                };
+                let parent = part
+                    .within
+                    .as_ref()
+                    .map_or(root, |within| rig.carriers[within]);
+                if carrier == parent {
+                    continue;
+                }
+                let cut = cut_at(&part.name);
+                let poses: Vec<(Point, f64, f64)> = snapshots
+                    .iter()
+                    .map(|(time, placings)| {
+                        if after_cut(cut, *time) {
+                            return (Point::default(), 0.0, 1.0);
+                        }
+                        let parent = map(parent, placings).inverse().unwrap_or_default();
+                        decomposed(parent.then(&map(carrier, placings)), part.pivot)
+                    })
+                    .collect();
+                let still = poses.iter().all(|(offset, rotate, _)| {
+                    offset.x.abs() < KEY_TOLERANCE
+                        && offset.y.abs() < KEY_TOLERANCE
+                        && rotate.abs() < KEY_TOLERANCE
+                });
+                if !still {
+                    let (_, placings) = &snapshots[0];
+                    let start = (placings[carrier].angle - placings[parent].angle).to_degrees();
+                    written.extend(
+                        pose_channels(&times, &poses, start)
+                            .into_iter()
+                            .map(|channel| (Slot::Part(index, part.name.clone()), channel)),
+                    );
+                }
+            }
+            let keyed = view.keyed;
+            self.channels.retain(|(slot, channel)| {
+                let ours = match slot {
+                    Slot::Root(owner) => *owner == index && !keyed,
+                    Slot::Part(owner, _) => *owner == index,
+                    Slot::Overlay(_) => false,
+                };
+                !(ours && transforms(channel.prop))
+            });
+            self.channels.extend(written);
+
+            let mut bends = Vec::new();
+            for shape in drawn_shapes(&placed.asset.render()) {
+                let Some(region) = view.regions.get(&shape.part).map(|key| &rig.regions[key])
+                else {
+                    continue;
+                };
+                let (Some(spine), Some(unshaped)) = (&region.spine, shape.transform.inverse())
+                else {
+                    continue;
+                };
+                if region.bodies.len() < 2 {
+                    continue;
+                }
+                let longest = spine.step() / 4.0 / transform_scale(shape.transform).max(1e-9);
+                let runs: Vec<(Vec<Point>, bool)> = shape
+                    .runs
+                    .iter()
+                    .map(|(run, closed)| (densified(run, *closed, longest), *closed))
+                    .collect();
+                let corners: Vec<_> = runs
+                    .iter()
+                    .flat_map(|(run, _)| run.iter())
+                    .map(|corner| {
+                        let point = shape.transform.apply(*corner);
+                        (*corner, point, spine.weights(spine.arc(point)))
+                    })
+                    .collect();
+                let cut = shape.part.as_deref().and_then(cut_at);
+                let outlines = snapshots.iter().map(|(time, placings)| {
+                    if after_cut(cut, *time) {
+                        return Outline {
+                            time: *time,
+                            corners: corners.iter().map(|(drawn, ..)| *drawn).collect(),
+                        };
+                    }
+                    let maps: Vec<Affine> = region
+                        .bodies
+                        .iter()
+                        .map(|&body| map(body, placings))
+                        .collect();
+                    let local = maps[0].inverse().unwrap_or_default();
+                    Outline {
+                        time: *time,
+                        corners: corners
+                            .iter()
+                            .map(|(_, point, weights)| {
+                                let scene = weights.iter().fold(
+                                    Point::default(),
+                                    |sum, &(segment, weight)| {
+                                        let moved = maps[segment].apply(*point);
+                                        Point::new(
+                                            sum.x + weight * moved.x,
+                                            sum.y + weight * moved.y,
+                                        )
+                                    },
+                                );
+                                unshaped.apply(local.apply(scene))
+                            })
+                            .collect(),
+                    }
+                });
+                bends.push(Bend {
+                    order: shape.order,
+                    outlines: thinned(outlines),
+                    contours: runs
+                        .iter()
+                        .map(|(run, closed)| Contour {
+                            corners: run.len(),
+                            closed: *closed,
+                        })
+                        .collect(),
+                });
+            }
+            if !bends.is_empty() {
+                self.model.bends.insert(index, bends);
+            }
+
+            let mut joints = BTreeMap::new();
+            for (own, key) in &view.regions {
+                if own.as_deref().and_then(cut_at).is_some() {
+                    continue;
+                }
+                let region = &rig.regions[key];
+                let state = |joint: usize| {
+                    let joint = &world.joints[joint];
+                    JointState {
+                        angle: joint.angle(&world.bodies).to_degrees(),
+                        speed: joint.speed(&world.bodies).to_degrees(),
+                        set: joint.set.to_degrees(),
+                    }
+                };
+                if let (Some(name), Some(base)) = (own, region.base) {
+                    joints.insert(name.clone(), state(base));
+                }
+                for segment in 1..region.bodies.len() {
+                    let rig_name = format!("{}:{segment}", key.as_deref().unwrap_or_default());
+                    if let Some(&joint) = rig.joints.get(&rig_name) {
+                        joints.insert(
+                            format!("{}:{segment}", own.as_deref().unwrap_or_default()),
+                            state(joint),
+                        );
+                    }
+                }
+            }
+            let root_body = &world.bodies[root];
+            let hold = rig
+                .anchor
+                .filter(|_| index == view.rig && !view.free)
+                .and_then(|anchor| {
+                    world
+                        .joints
+                        .iter()
+                        .find(|joint| joint.parent == anchor && joint.active)
+                });
+            let (offset, turn) = hold.map_or(([0.0; 2], 0.0), |joint| {
+                let pin = world.bodies[joint.child].placing.apply(joint.child_anchor);
+                let keyed = world.bodies[joint.parent]
+                    .placing
+                    .apply(joint.parent_anchor);
+                (
+                    [pin.x - keyed.x, pin.y - keyed.y],
+                    joint.angle(&world.bodies).to_degrees(),
+                )
+            });
+            let moving = !view.keyed;
+            let end = Bodies {
+                joints,
+                velocity: if moving {
+                    [root_body.velocity.x, root_body.velocity.y]
+                } else {
+                    [0.0; 2]
+                },
+                spin: if moving {
+                    root_body.spin.to_degrees()
+                } else {
+                    0.0
+                },
+                offset,
+                turn,
+                free: view.free,
+            };
+            let start = placed
+                .spec
+                .bodies
+                .clone()
+                .filter(|_| index < entry)
+                .map(|mut bodies| {
+                    if view.keyed {
+                        bodies.velocity = [0.0; 2];
+                        bodies.spin = 0.0;
+                    }
+                    bodies
+                });
+            self.model.states.insert(index, (start, Some(end)));
+            let settling = match &snapshots[snapshots.len().saturating_sub(2)..] {
+                [(before, earlier), (after, later)] if after > before => {
+                    let lapse = after - before;
+                    view.regions
+                        .iter()
+                        .filter(|(own, _)| own.as_deref().and_then(cut_at).is_none())
+                        .any(|(_, key)| {
+                            rig.regions[key].bodies.iter().any(|&body| {
+                                let (from, to) = (earlier[body], later[body]);
+                                world.bodies[body].keyed.is_none()
+                                    && (from.position.distance(to.position) / lapse > AT_REST
+                                        || (to.angle - from.angle).to_degrees().abs() / lapse
+                                            > AT_REST)
+                            })
+                        })
+                }
+                _ => false,
+            };
+            if settling && self.instances[index].key == self.instances[index].spec.id {
+                let location = self.location(
+                    Some(&self.instances[index].spec.id),
+                    Some((duration, duration)),
+                );
+                self.diagnose(
+                    DiagnosticCode::Settling,
+                    Severity::Warning,
+                    "its bodies still move when the scene ends".to_owned(),
+                    location,
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Turns the joints of `rig` to the angles, speeds and sets `bodies` gives, from its root out,
+/// and sets the root moving as it says when it starts free of its keys or held by its hold.
+fn pose_bodies(world: &mut World, rig: &Rig, bodies: &Bodies) -> Result<(), MechanicsError> {
+    for name in bodies.joints.keys() {
+        if !rig.joints.contains_key(name) {
+            return Err(MechanicsError::UnknownJoint(name.clone()));
+        }
+    }
+    let root = rig.root();
+    if bodies.free || rig.anchor.is_some() {
+        let body = &mut world.bodies[root];
+        body.velocity = Point::new(bodies.velocity[0], bodies.velocity[1]);
+        body.spin = bodies.spin.to_radians();
+    }
+    if let Some(anchor) = rig.anchor {
+        let pin = world.bodies[anchor].placing.position;
+        let turn = bodies.turn.to_radians();
+        let body = &mut world.bodies[root];
+        let arm = turned(
+            Point::new(
+                body.placing.position.x - pin.x,
+                body.placing.position.y - pin.y,
+            ),
+            turn,
+        );
+        body.placing = Placing {
+            position: Point::new(
+                pin.x + arm.x + bodies.offset[0],
+                pin.y + arm.y + bodies.offset[1],
+            ),
+            angle: body.placing.angle + turn,
+        };
+    }
+    let named: BTreeMap<usize, &JointState> = bodies
+        .joints
+        .iter()
+        .map(|(name, state)| (rig.joints[name], state))
+        .collect();
+    let joints: Vec<usize> = rig.joints.values().copied().collect();
+    let mut reached = vec![root];
+    let mut next = 0;
+    while let Some(&parent) = reached.get(next) {
+        for &index in &joints {
+            let joint = &world.joints[index];
+            if joint.parent != parent {
+                continue;
+            }
+            let state = named.get(&index).copied().copied().unwrap_or_default();
+            let (child, parent_anchor, child_anchor, offset) = (
+                joint.child,
+                joint.parent_anchor,
+                joint.child_anchor,
+                joint.offset,
+            );
+            if named.contains_key(&index) {
+                world.joints[index].set = state.set.to_radians();
+            }
+            let from = world.bodies[parent].clone();
+            let angle = from.placing.angle + state.angle.to_radians();
+            let pin = from.placing.apply(parent_anchor);
+            let pin = Point::new(pin.x + offset.x, pin.y + offset.y);
+            let reach = turned(child_anchor, angle);
+            let position = Point::new(pin.x - reach.x, pin.y - reach.y);
+            let spin = from.spin + state.speed.to_radians();
+            let lever = Point::new(
+                pin.x - from.placing.position.x,
+                pin.y - from.placing.position.y,
+            );
+            let arm = Point::new(position.x - pin.x, position.y - pin.y);
+            let body = &mut world.bodies[child];
+            body.placing = Placing { position, angle };
+            body.spin = spin;
+            body.velocity = Point::new(
+                from.velocity.x - from.spin * lever.y - spin * arm.y,
+                from.velocity.y + from.spin * lever.x + spin * arm.x,
+            );
+            reached.push(child);
+        }
+        next += 1;
+    }
+    Ok(())
+}

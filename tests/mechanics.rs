@@ -1,0 +1,757 @@
+//! The model of bodies, through a plant that springs and rings when its load is cut, a load that
+//! falls and lands in a held tray, and a disc that falls into a beaker.
+
+use core::time::Duration;
+use std::collections::BTreeMap;
+
+use svgoat::geom::Affine;
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::timeline::Timeline;
+use svgoat::{
+    BuildError, Built, DiagnosticCode, Hinge, Hold, InstanceSpec, Mechanics, MechanicsError,
+    Params, Point, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+};
+
+/// A stem on its foot that bears a branch, and the branch a round load of the given radius
+/// hanging from its tip. Stem and branch draw the spines they bend along.
+fn plant(radius: f64) -> SvgAsset {
+    let drawing = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+<circle id="anchor-origin" cx="120" cy="220" r="1"/>
+<circle id="anchor-pivot-load" cx="190" cy="110" r="1"/>
+<g id="part-stem"><path d="M117 220L117 80L123 80L123 220Z" fill="role:ink"/>
+<path id="spine-stem" d="M120 220L120 80" fill="none"/>
+<g id="part-branch"><path d="M120 117L190 107L190 113L120 123Z" fill="role:ink"/>
+<path id="spine-branch" d="M120 120L190 110" fill="none"/>
+<g id="part-load"><circle cx="190" cy="{}" r="{radius}" fill="role:ink"/></g></g></g>
+</svg>"#,
+        110.0 + radius
+    );
+    SvgAsset::parse(&drawing).expect("The plant parses.")
+}
+
+/// A disc of radius 12 about its origin.
+fn disc() -> SvgAsset {
+    SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="12" fill="role:ink"/></svg>"#,
+    )
+    .expect("The disc parses.")
+}
+
+/// A flat tray 100 units wide whose top lies 6 units above its origin.
+fn tray() -> SvgAsset {
+    SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20">
+<circle id="anchor-origin" cx="50" cy="10" r="1"/><rect x="0" y="4" width="100" height="12" fill="role:ink"/></svg>"#,
+    )
+    .expect("The tray parses.")
+}
+
+fn theme() -> Theme {
+    let roles = [("ink", "#0F172B"), ("paper", "#FFFFFF")]
+        .into_iter()
+        .map(|(name, color)| {
+            (
+                name.to_owned(),
+                Role {
+                    color: color.parse().expect("A color parses."),
+                    pattern: None,
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    Theme::new(ThemeSpec {
+        min_delta_e: 8.0,
+        roles,
+    })
+    .expect("The theme holds.")
+}
+
+/// The plant with a load of `radius` under `mechanics`, playing `steps` over `seconds`.
+fn planted(
+    radius: f64,
+    mechanics: Mechanics,
+    seconds: u64,
+    steps: &[(&str, f64, f64, Params)],
+) -> Result<Built<StandardScene>, BuildError> {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("plant".to_owned(), plant(radius));
+    let mut builder = SceneBuilder::new(
+        "spring",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(seconds),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(mechanics));
+    for (animation, start, end, params) in steps {
+        builder = builder.step(*animation, &["plant"], *start, *end, params.clone());
+    }
+    builder.build()
+}
+
+/// The plant with its load swinging on a hinge.
+fn hinged() -> Mechanics {
+    Mechanics::default().hinge("load", Hinge::new(1.5))
+}
+
+/// Cuts the load free at 1 s as `berry`.
+fn cut_at_one() -> (&'static str, f64, f64, Params) {
+    (
+        "release",
+        1.0,
+        1.0,
+        Params::new().with("part", "load").with("as", "berry"),
+    )
+}
+
+/// Map from the units of the element `chain` ends in to the scene at `time`, through the tracks
+/// of `chain`, outermost first.
+fn posed(timeline: &Timeline, chain: &[&str], time: f64) -> Affine {
+    chain.iter().fold(Affine::default(), |map, id| {
+        timeline.tracks.get(*id).map_or(map, |track| {
+            map.then(&track.to_parent)
+                .then(&track.pose_at(time).affine(track.pivot))
+        })
+    })
+}
+
+/// Where the corner of the bent outline `shape` of the part at the end of `chain` that lies
+/// furthest along `direction` at the start lies in the scene at `time`.
+fn corner(timeline: &Timeline, chain: &[&str], shape: &str, direction: Point, time: f64) -> Point {
+    let track = &timeline.tracks[shape];
+    let start = track.outline_at(0.0).expect("The shape bends.");
+    let furthest = (0..start.len())
+        .max_by(|first, second| {
+            let along = |index: usize| start[index].x * direction.x + start[index].y * direction.y;
+            along(*first).total_cmp(&along(*second))
+        })
+        .expect("The outline has corners.");
+    let outline = track.outline_at(time).expect("The shape bends.");
+    posed(timeline, chain, time).apply(outline[furthest])
+}
+
+const BRANCH: [&str; 3] = ["plant", "plant--part-stem", "plant--part-branch"];
+const STEM: [&str; 2] = ["plant", "plant--part-stem"];
+
+/// Where the tip of the branch lies at `time`.
+fn tip(timeline: &Timeline, time: f64) -> Point {
+    corner(
+        timeline,
+        &BRANCH,
+        "plant--bend-1",
+        Point::new(1.0, -0.01),
+        time,
+    )
+}
+
+/// Where the top of the stem lies at `time`.
+fn top(timeline: &Timeline, time: f64) -> Point {
+    corner(
+        timeline,
+        &STEM,
+        "plant--bend-0",
+        Point::new(0.01, -1.0),
+        time,
+    )
+}
+
+/// Instants from `from` to `to` every hundredth of a second.
+fn instants(from: f64, to: f64) -> impl Iterator<Item = f64> {
+    (0..)
+        .map(move |step| from + 0.01 * f64::from(step))
+        .take_while(move |instant| *instant <= to + 1e-9)
+}
+
+/// Instant after `from` by which the tip of the branch first turns back, and how far from where
+/// it was at `from` it has gone by then.
+fn first_swing(timeline: &Timeline, from: f64) -> (f64, f64) {
+    let start = tip(timeline, from);
+    let mut farthest = (from, 0.0);
+    for instant in instants(from, from + 1.5) {
+        let reached = tip(timeline, instant).distance(start);
+        if reached < farthest.1 - 0.01 {
+            break;
+        }
+        farthest = (instant, reached);
+    }
+    farthest
+}
+
+#[test]
+fn a_heavier_load_cut_free_leaves_a_larger_spring_back() {
+    let [light, heavy] = [4.0, 24.0].map(|radius| {
+        let built = planted(radius, hinged(), 3, &[cut_at_one()]).expect("The scene builds.");
+        first_swing(built.output.timeline(), 1.0).1
+    });
+    assert!(heavy > 5.0 * light, "light {light} heavy {heavy}");
+}
+
+/// Seconds between the first two instants after `from` at which the tip of the branch is
+/// furthest right.
+fn period(timeline: &Timeline, from: f64) -> f64 {
+    let across: Vec<(f64, f64)> = instants(from, from + 2.0)
+        .map(|instant| (instant, tip(timeline, instant).x))
+        .collect();
+    let peaks: Vec<f64> = across
+        .windows(3)
+        .filter(|three| three[1].1 > three[0].1 && three[1].1 >= three[2].1)
+        .map(|three| three[1].0)
+        .collect();
+    peaks[1] - peaks[0]
+}
+
+#[test]
+fn a_plant_bearing_a_heavier_load_rings_slower_after_a_gust() {
+    let gust = ("wind", 0.5, 0.8, Params::new().with("strength", 400.0));
+    let [light, heavy] = [4.0, 24.0].map(|radius| {
+        let built =
+            planted(radius, hinged(), 3, std::slice::from_ref(&gust)).expect("The scene builds.");
+        period(built.output.timeline(), 0.8)
+    });
+    assert!(heavy > 1.5 * light, "light {light} heavy {heavy}");
+}
+
+#[test]
+fn the_plant_stands_still_as_drawn_until_something_happens_to_it() {
+    for radius in [4.0, 24.0] {
+        let built = planted(radius, hinged(), 3, &[cut_at_one()]).expect("The scene builds.");
+        let timeline = built.output.timeline();
+        for instant in instants(0.0, 1.0) {
+            let drift = tip(timeline, instant).distance(Point::new(190.0, 107.0));
+            assert!(drift < 1.0, "radius {radius} drifts {drift} by {instant}");
+        }
+    }
+}
+
+#[test]
+fn the_stem_rocks_as_the_branch_springs_back_and_the_piece_cut_free_falls() {
+    let built = planted(24.0, hinged(), 3, &[cut_at_one()]).expect("The scene builds.");
+    let timeline = built.output.timeline();
+    let before = top(timeline, 1.0);
+    let rocked = instants(1.0, 2.0)
+        .map(|instant| top(timeline, instant).distance(before))
+        .fold(0.0, f64::max);
+    assert!(rocked > 5.0, "the stem rocks by {rocked}");
+    assert!(timeline.tracks["plant--bend-0"].reshapes());
+    assert!(timeline.tracks["plant--bend-1"].reshapes());
+    let berry = &timeline.tracks["berry"];
+    let fallen: Vec<f64> = [1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3]
+        .map(|instant| berry.pose_at(instant).translate_y)
+        .to_vec();
+    assert!(
+        fallen
+            .windows(3)
+            .all(|three| three[2] - three[1] > three[1] - three[0]),
+        "the berry falls faster and faster {fallen:?}"
+    );
+}
+
+#[test]
+fn wind_swings_the_load_on_its_hinge_and_a_yielding_branch_keeps_its_new_set() {
+    let gust = (
+        "wind",
+        0.5,
+        1.5,
+        Params::new().with("strength", 2000.0).with("heading", 0.0),
+    );
+    let settled = |mechanics: Mechanics| {
+        let built = planted(24.0, mechanics.damping(0.6), 5, std::slice::from_ref(&gust))
+            .expect("The scene builds.");
+        let timeline = built.output.timeline();
+        let swung = instants(0.5, 2.0)
+            .map(|instant| {
+                timeline.tracks["plant--part-load"]
+                    .pose_at(instant)
+                    .rotate
+                    .abs()
+            })
+            .fold(0.0, f64::max);
+        let pushed = instants(0.5, 2.0)
+            .map(|instant| tip(timeline, instant).distance(Point::new(190.0, 107.0)))
+            .fold(0.0, f64::max);
+        let kept = tip(timeline, 5.0).distance(Point::new(190.0, 107.0));
+        let codes: Vec<DiagnosticCode> = built
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect();
+        (swung, pushed, kept, codes)
+    };
+    let elastic = settled(hinged());
+    let yielding = settled(hinged().yield_strain(0.01));
+    assert!(elastic.0 > 1.0, "the load swings by {} degrees", elastic.0);
+    assert!(elastic.1 > 3.0, "the wind pushes the tip by {}", elastic.1);
+    assert!(
+        elastic.2 < 0.5,
+        "the elastic plant comes back to {}",
+        elastic.2
+    );
+    assert!(yielding.2 > 3.0, "the yielding plant keeps {}", yielding.2);
+    assert!(!elastic.3.contains(&DiagnosticCode::Settling));
+}
+
+#[test]
+fn a_plant_still_ringing_when_the_scene_ends_warns_that_it_settles() {
+    let built = planted(4.0, hinged(), 2, &[cut_at_one()]).expect("The scene builds.");
+    assert!(
+        built
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::Settling
+                && diagnostic.location.instance.as_deref() == Some("plant"))
+    );
+}
+
+/// When the tray first gives under a disc dropped from `fall` units above it, and how far it
+/// gives at most.
+fn landing(fall: f64) -> (f64, f64) {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("load".to_owned(), disc());
+    registry.register_asset("tray".to_owned(), tray());
+    let built = SceneBuilder::new(
+        "fall",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("tray", "tray", [120.0, 38.0 + fall])
+            .mechanics(Mechanics::default().hold(Hold::new(4.0, 0.3))),
+    )
+    .instance_spec(InstanceSpec::new("load", "load", [120.0, 20.0]).mechanics(Mechanics::default()))
+    .step("release", &["load"], 0.0, 0.0, Params::new())
+    .build()
+    .expect("The scene builds.");
+    let tray = &built.output.timeline().tracks["tray"];
+    let landed = instants(0.0, 1.0)
+        .find(|instant| tray.pose_at(*instant).translate_y > 0.05)
+        .expect("The disc lands.");
+    let give = instants(0.0, 1.0)
+        .map(|instant| tray.pose_at(instant).translate_y)
+        .fold(0.0, f64::max);
+    (landed, give)
+}
+
+#[test]
+fn a_fall_four_times_higher_takes_twice_the_time_and_the_held_tray_gives_more() {
+    let (low, high) = (landing(40.0), landing(160.0));
+    assert!(
+        (high.0 / low.0 - 2.0).abs() < 0.1,
+        "low {low:?} high {high:?}"
+    );
+    assert!(high.1 > 1.5 * low.1, "low {low:?} high {high:?}");
+}
+
+#[test]
+fn mechanics_out_of_range_fail_the_build() {
+    assert!(matches!(
+        planted(4.0, Mechanics::default().modulus(-1.0), 1, &[]),
+        Err(BuildError::Mechanics {
+            error: MechanicsError::OutOfRange("modulus"),
+            ..
+        })
+    ));
+}
+
+/// The outline of the branch of a plant in the scene at `time`.
+fn branch(timeline: &Timeline, time: f64) -> Vec<Point> {
+    let map = posed(timeline, &BRANCH, time);
+    timeline.tracks["plant--bend-1"]
+        .outline_at(time)
+        .expect("The branch bends.")
+        .into_iter()
+        .map(|point| map.apply(point))
+        .collect()
+}
+
+/// How far the berry has moved from `from` to `time`.
+fn berry_moved(timeline: &Timeline, from: f64, time: f64) -> Point {
+    let (start, end) = (
+        timeline.tracks["berry"].pose_at(from),
+        timeline.tracks["berry"].pose_at(time),
+    );
+    Point::new(
+        end.translate_x - start.translate_x,
+        end.translate_y - start.translate_y,
+    )
+}
+
+/// Largest distance between corners of the same index of `first` and `second`.
+fn apart(first: &[Point], second: &[Point]) -> f64 {
+    assert_eq!(first.len(), second.len());
+    first
+        .iter()
+        .zip(second)
+        .map(|(one, other)| one.distance(*other))
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_scene_continuing_a_cut_moves_as_one_longer_scene_would() {
+    let theme = theme();
+    for mechanics in [hinged(), Mechanics::default()] {
+        let mechanics = mechanics.damping(0.6);
+        let first = planted(24.0, mechanics.clone(), 3, &[cut_at_one()])
+            .expect("The scene builds.")
+            .output;
+        let longer = planted(24.0, mechanics, 5, &[cut_at_one()])
+            .expect("The longer scene builds.")
+            .output;
+        let mut registry = Registry::standard();
+        registry.register_asset("plant".to_owned(), plant(24.0));
+        let next = SceneBuilder::new(
+            "next",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(2),
+            &registry,
+            &theme,
+        )
+        .continues(&first)
+        .build()
+        .expect("The continued scene builds.")
+        .output;
+        assert_eq!(first.exit_state().diff(next.entry_state(), 0.01), []);
+        for instant in instants(0.0, 2.0) {
+            let whole = branch(longer.timeline(), 3.0 + instant);
+            let bent = apart(&branch(next.timeline(), instant), &whole);
+            let fell = berry_moved(next.timeline(), 0.0, instant).distance(berry_moved(
+                longer.timeline(),
+                3.0,
+                3.0 + instant,
+            ));
+            assert!(bent < 1.0, "the branch at {instant} s lies {bent} off");
+            assert!(fell < 0.5, "the berry at {instant} s lies {fell} off");
+        }
+        assert!(berry_moved(next.timeline(), 0.0, 0.1).y > 30.0);
+    }
+}
+
+#[test]
+fn a_bent_stem_draws_a_curve_not_a_sheared_quad() {
+    let built = planted(24.0, hinged(), 3, &[cut_at_one()]).expect("The scene builds.");
+    let track = &built.output.timeline().tracks["plant--bend-0"];
+    let drawn = track.outline_at(0.0).expect("The stem bends.");
+    let mut left: Vec<usize> = (0..drawn.len())
+        .filter(|&index| drawn[index].x < 118.0)
+        .collect();
+    left.sort_by(|first, second| drawn[*first].y.total_cmp(&drawn[*second].y));
+    assert!(
+        left.len() >= 5,
+        "the stem's side has {} corners",
+        left.len()
+    );
+    let (top, middle, foot) = (left[0], left[left.len() / 2], left[left.len() - 1]);
+    let bow = instants(1.0, 2.0)
+        .map(|instant| {
+            let outline = track.outline_at(instant).expect("The stem bends.");
+            let (start, end, point) = (outline[top], outline[foot], outline[middle]);
+            let (across, down) = (end.x - start.x, end.y - start.y);
+            ((point.x - start.x) * down - (point.y - start.y) * across).abs() / across.hypot(down)
+        })
+        .fold(0.0, f64::max);
+    assert!(
+        bow > 0.5,
+        "the middle of the stem leaves the chord by {bow}"
+    );
+}
+
+/// Where the berry cut free at 1 s lies at 1.45 s under a gust from 1.05 s to 1.45 s blowing on
+/// `blown`, or under none.
+fn blown_berry(blown: Option<&str>) -> f64 {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("plant".to_owned(), plant(24.0));
+    let (_, start, end, params) = cut_at_one();
+    let mut builder = SceneBuilder::new(
+        "gust",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
+    .step("release", &["plant"], start, end, params);
+    if let Some(target) = blown {
+        builder = builder.step(
+            "wind",
+            &[target],
+            1.05,
+            1.45,
+            Params::new().with("strength", 20_000.0),
+        );
+    }
+    let built = builder.build().expect("The scene builds.");
+    built.output.timeline().tracks["berry"]
+        .pose_at(1.45)
+        .translate_x
+}
+
+#[test]
+fn wind_pushes_the_piece_it_names_and_not_a_piece_cut_off_what_it_names() {
+    let still = blown_berry(None);
+    let on_berry = blown_berry(Some("berry"));
+    let on_plant = blown_berry(Some("plant"));
+    assert!(on_berry - still > 5.0, "still {still} blown {on_berry}");
+    assert!(
+        (on_plant - still).abs() < 0.5,
+        "still {still} blown {on_plant}"
+    );
+}
+
+#[test]
+fn a_disc_released_above_a_beaker_falls_in_and_rests_on_its_bottom() {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("load".to_owned(), disc());
+    let built = SceneBuilder::new(
+        "beaker",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("beaker", "beaker", [200.0, 280.0])
+            .scale(2.0)
+            .mechanics(Mechanics::default()),
+    )
+    .instance_spec(
+        InstanceSpec::new("load", "load", [197.0, 100.0]).mechanics(Mechanics::default()),
+    )
+    .step("release", &["load"], 0.0, 0.0, Params::new())
+    .build()
+    .expect("The scene builds.");
+    let exit = &built.output.exit_state().instances["load"];
+    assert_eq!(exit.inside.as_deref(), Some("beaker"));
+    let bottom = exit.bounds.bottom() - 8.0;
+    assert!(
+        (250.0..=277.0).contains(&bottom),
+        "the circle rests with its bottom at {bottom}"
+    );
+}
+
+#[test]
+fn a_disc_released_in_one_scene_keeps_falling_in_the_scene_continuing_it() {
+    let theme = theme();
+    let frame = Rect::new(0.0, 0.0, 400.0, 2000.0);
+    let mut registry = Registry::standard();
+    registry.register_asset("load".to_owned(), disc());
+    let first = SceneBuilder::new("fall", frame, Duration::from_millis(300), &registry, &theme)
+        .instance_spec(
+            InstanceSpec::new("load", "load", [200.0, 100.0]).mechanics(Mechanics::default()),
+        )
+        .step("release", &["load"], 0.0, 0.0, Params::new())
+        .build()
+        .expect("The scene builds.")
+        .output;
+    let next = SceneBuilder::new("more", frame, Duration::from_millis(300), &registry, &theme)
+        .continues(&first)
+        .build()
+        .expect("The continued scene builds.")
+        .output;
+    let height = |scene: &StandardScene| scene.exit_state().instances["load"].bounds.y;
+    let (before, after) = (height(&first), height(&next));
+    let (dropped, falls) = (before - 100.0, after - before);
+    assert!(
+        falls > 2.0 * dropped,
+        "the disc drops {dropped} then {falls}"
+    );
+}
+
+/// A scene of `seconds` in which a disc drops 160 units onto a tray on a soft hold, `aside` units
+/// right of its middle, both rough.
+fn soft_landing(seconds: f64, aside: f64) -> StandardScene {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("load".to_owned(), disc());
+    registry.register_asset("tray".to_owned(), tray());
+    SceneBuilder::new(
+        "landing",
+        Rect::new(0.0, 0.0, 240.0, 400.0),
+        Duration::from_secs_f64(seconds),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("tray", "tray", [120.0, 198.0]).mechanics(
+            Mechanics::default()
+                .hold(Hold::new(2.0, 0.05))
+                .friction(1.0),
+        ),
+    )
+    .instance_spec(
+        InstanceSpec::new("load", "load", [120.0 + aside, 20.0])
+            .mechanics(Mechanics::default().friction(1.0)),
+    )
+    .step("release", &["load"], 0.0, 0.0, Params::new())
+    .build()
+    .expect("The scene builds.")
+    .output
+}
+
+#[test]
+fn a_held_tray_continued_at_its_deepest_give_settles_where_one_longer_scene_does() {
+    let theme = theme();
+    let longer = soft_landing(4.0, 0.0);
+    let held = &longer.timeline().tracks["tray"];
+    let deepest = instants(0.0, 2.0)
+        .max_by(|first, second| {
+            let give = |instant: f64| held.pose_at(instant).translate_y;
+            give(*first).total_cmp(&give(*second))
+        })
+        .expect("The scene has instants.");
+    assert!(held.pose_at(deepest).translate_y > 10.0);
+    let first = soft_landing(deepest, 0.0);
+    let mut registry = Registry::standard();
+    registry.register_asset("load".to_owned(), disc());
+    registry.register_asset("tray".to_owned(), tray());
+    let next = SceneBuilder::new(
+        "rest",
+        Rect::new(0.0, 0.0, 240.0, 400.0),
+        Duration::from_secs_f64(4.0 - deepest),
+        &registry,
+        &theme,
+    )
+    .continues(&first)
+    .build()
+    .expect("The continued scene builds.")
+    .output;
+    assert_eq!(first.exit_state().diff(next.entry_state(), 0.01), []);
+    for id in ["tray", "load"] {
+        let (whole, joined) = (
+            longer.exit_state().instances[id].bounds,
+            next.exit_state().instances[id].bounds,
+        );
+        assert!(
+            (whole.y - joined.y).abs() < 0.5 && (whole.x - joined.x).abs() < 0.5,
+            "the {id} ends at {joined:?} where one scene leaves it at {whole:?}"
+        );
+    }
+}
+
+/// Whether a disc released at `x` over a `bottle` at scale 2 whose neck spans 176 to 224 ends
+/// inside it.
+fn bottled(x: f64) -> bool {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("load".to_owned(), disc());
+    let built = SceneBuilder::new(
+        "bottle",
+        Rect::new(0.0, 0.0, 400.0, 400.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("bottle", "bottle", [200.0, 380.0])
+            .scale(2.0)
+            .mechanics(Mechanics::default()),
+    )
+    .instance_spec(InstanceSpec::new("load", "load", [x, 60.0]).mechanics(Mechanics::default()))
+    .step("release", &["load"], 0.0, 0.0, Params::new())
+    .build()
+    .expect("The scene builds.");
+    built.output.exit_state().instances["load"]
+        .inside
+        .as_deref()
+        == Some("bottle")
+}
+
+#[test]
+fn a_disc_enters_a_bottle_through_its_neck_and_not_through_its_shoulder() {
+    assert!(bottled(200.0));
+    assert!(!bottled(230.0));
+}
+
+#[test]
+fn a_disc_tumbling_past_half_a_turn_turns_on_across_the_seam() {
+    let theme = theme();
+    let longer = soft_landing(4.0, 30.0);
+    let load = &longer.timeline().tracks["load"];
+    let split = instants(0.0, 3.0)
+        .find(|instant| load.pose_at(*instant).rotate.abs() > 200.0)
+        .expect("The disc tumbles past half a turn.");
+    let first = soft_landing(split, 30.0);
+    let mut registry = Registry::standard();
+    registry.register_asset("load".to_owned(), disc());
+    registry.register_asset("tray".to_owned(), tray());
+    let next = SceneBuilder::new(
+        "rest",
+        Rect::new(0.0, 0.0, 240.0, 400.0),
+        Duration::from_secs_f64(4.0 - split),
+        &registry,
+        &theme,
+    )
+    .continues(&first)
+    .build()
+    .expect("The continued scene builds.")
+    .output;
+    assert_eq!(first.exit_state().diff(next.entry_state(), 0.01), []);
+    let (whole, joined) = (
+        longer.exit_state().instances["load"].rotate,
+        next.exit_state().instances["load"].rotate,
+    );
+    assert!(
+        (whole - joined).abs() < 1.0,
+        "the disc ends turned {joined} where one scene leaves it at {whole}"
+    );
+}
+
+/// A scene of `seconds` in which a gust from 0.2 s to 0.6 s whirls the load of radius 24 round
+/// its loose hinge.
+fn whirled(seconds: f64) -> StandardScene {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("plant".to_owned(), plant(24.0));
+    SceneBuilder::new(
+        "whirl",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs_f64(seconds),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("plant", "plant", [120.0, 220.0])
+            .mechanics(Mechanics::default().hinge("load", Hinge::new(0.5))),
+    )
+    .step(
+        "wind",
+        &["plant"],
+        0.2,
+        0.6,
+        Params::new().with("strength", 80_000.0),
+    )
+    .build()
+    .expect("The scene builds.")
+    .output
+}
+
+#[test]
+fn a_part_whirled_past_half_a_turn_turns_on_across_the_seam() {
+    let theme = theme();
+    let longer = whirled(2.0);
+    let load = &longer.timeline().tracks["plant--part-load"];
+    let split = instants(0.6, 1.5)
+        .find(|instant| load.pose_at(*instant).rotate.abs() > 200.0)
+        .expect("The load whirls past half a turn after the gust.");
+    let first = whirled(split);
+    let mut registry = Registry::standard();
+    registry.register_asset("plant".to_owned(), plant(24.0));
+    let next = SceneBuilder::new(
+        "on",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs_f64(2.0 - split),
+        &registry,
+        &theme,
+    )
+    .continues(&first)
+    .build()
+    .expect("The continued scene builds.")
+    .output;
+    assert_eq!(first.exit_state().diff(next.entry_state(), 0.5), []);
+}

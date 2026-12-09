@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
 use crate::liquid::Swing;
+use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
 
 /// Pose of an animated part, recorded only when it differs from the drawing.
@@ -119,6 +120,9 @@ pub struct InstanceState {
     /// How the liquid of its `liquid` part moves, absent when it lies still.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swing: Option<Swing>,
+    /// How its bodies move, absent when it states no mechanics or rests in its drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bodies: Option<Bodies>,
 }
 
 /// An indicator, placeholder display or other overlay on screen.
@@ -264,6 +268,8 @@ pub enum DifferenceKind {
     Camera,
     /// How the liquid in a container moves.
     Liquid,
+    /// How the bodies of an instance move.
+    Bodies,
 }
 
 /// One difference between an exit state and the next entry state.
@@ -469,6 +475,18 @@ impl SceneState {
             if let Some(detail) = liquid_difference(before, after, tolerance) {
                 push(id, DifferenceKind::Liquid, detail);
             }
+            let at_rest = Bodies::default();
+            let (before_bodies, after_bodies) = (
+                before.bodies.as_ref().unwrap_or(&at_rest),
+                after.bodies.as_ref().unwrap_or(&at_rest),
+            );
+            if !before_bodies.close(after_bodies, tolerance) {
+                push(
+                    id,
+                    DifferenceKind::Bodies,
+                    "bodies move differently".to_owned(),
+                );
+            }
         }
         for (id, after) in &next.instances {
             if !self.instances.contains_key(id) {
@@ -605,6 +623,7 @@ mod tests {
             part_roles: BTreeMap::new(),
             parts: BTreeMap::new(),
             swing: None,
+            bodies: None,
         }
     }
 

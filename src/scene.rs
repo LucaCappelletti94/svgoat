@@ -19,18 +19,23 @@ use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite;
 use crate::diagnostic::{
-    BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, PlaceError, ReleaseError,
-    Severity,
+    BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, MechanicsError,
+    PlaceError, ReleaseError, Severity,
 };
 use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull, misses};
 use crate::liquid::{LIQUID_PART, Liquid, Sloshed, Swing, Vessel};
+use crate::mechanics::{Bodies, Mechanics};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
 use crate::registry::Registry;
 use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneState};
 use crate::theme::{INK, Paint, PaintError, Theme};
 use crate::time::{Easing, fmt_num};
-use crate::timeline::{Basis, Channel, Key, Outline, Pose, Prop, Timeline, Track};
+use crate::timeline::{Basis, Channel, Contour, Key, Outline, Pose, Prop, Timeline, Track};
 use crate::xml::{Element, Node, Svg};
+
+mod bodies;
+
+use bodies::{Model, WIND, bend};
 
 /// A playable, chainable unit.
 pub trait Scene: Send + Sync {
@@ -220,6 +225,14 @@ pub struct InstanceSpec {
     /// absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swing: Option<Swing>,
+    /// How its parts answer gravity, wind, contacts and the motion the scene keys, its parts
+    /// moving only as steps key them when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanics: Option<Mechanics>,
+    /// How its bodies move at the start, as the scene it continues leaves them, at rest in the
+    /// drawing when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bodies: Option<Bodies>,
 }
 
 /// Where an instance is attached.
@@ -261,6 +274,8 @@ impl InstanceSpec {
             exits: false,
             liquid: None,
             swing: None,
+            mechanics: None,
+            bodies: None,
         }
     }
 
@@ -317,6 +332,20 @@ impl InstanceSpec {
     #[must_use]
     pub fn liquid(mut self, liquid: Liquid) -> Self {
         self.liquid = Some(liquid);
+        self
+    }
+
+    /// Moves its parts as bodies on sprung joints under gravity, wind and contacts.
+    #[must_use]
+    pub fn mechanics(mut self, mechanics: Mechanics) -> Self {
+        self.mechanics = Some(mechanics);
+        self
+    }
+
+    /// Starts its bodies moving as `bodies` says.
+    #[must_use]
+    pub fn bodies(mut self, bodies: Bodies) -> Self {
+        self.bodies = Some(bodies);
         self
     }
 
@@ -1011,6 +1040,8 @@ struct Compositor<'a> {
     camera_end: f64,
     /// How the liquid of each instance it simulates moves at the start and at the end.
     swings: BTreeMap<usize, (Option<Swing>, Option<Swing>)>,
+    /// What the steps ask of the model of bodies and what it gives back.
+    model: Model,
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -1406,9 +1437,20 @@ fn pour(drawing: &mut Element, key: &str, outlines: &[Outline]) {
         }
     }
     if let Some(first) = outlines.first() {
-        surface.set("d", crate::timeline::path_data(&first.corners));
+        surface.set(
+            "d",
+            crate::timeline::path_data(&[closed(first)], &first.corners),
+        );
     }
     wrapper.children = vec![Node::Element(surface)];
+}
+
+/// The one closed run through every corner of `outline`.
+fn closed(outline: &Outline) -> Contour {
+    Contour {
+        corners: outline.corners.len(),
+        closed: true,
+    }
 }
 
 /// Gives the liquid of each instance keyed in `surfaces` a track through its outlines, leaving
@@ -1421,6 +1463,7 @@ fn add_surface_tracks(surfaces: Vec<(String, Vec<Outline>)>, tracks: &mut BTreeM
             .channels
             .retain(|channel| matches!(channel.prop, Prop::Opacity | Prop::Draw | Prop::Stroke));
         let mut track = Track::new(Point::default());
+        track.contours = outlines.first().map(closed).into_iter().collect();
         track.outlines = outlines;
         tracks.insert(surface_id(&key), track);
     }
@@ -1432,7 +1475,7 @@ const OUTLINE_TOLERANCE: f64 = 0.01;
 /// `outlines` without those the straight move between the outlines kept around them reproduces
 /// within [`OUTLINE_TOLERANCE`], the first and the last kept.
 fn thinned(outlines: impl IntoIterator<Item = Outline>) -> Vec<Outline> {
-    let reproduced = |from: &Outline, to: &Outline, between: &[Outline]| {
+    thinned_by(outlines, |from, to, between| {
         between.iter().all(|outline| {
             let progress = (outline.time - from.time) / (to.time - from.time);
             outline
@@ -1446,18 +1489,26 @@ fn thinned(outlines: impl IntoIterator<Item = Outline>) -> Vec<Outline> {
                     )) <= OUTLINE_TOLERANCE
                 })
         })
-    };
-    let mut outlines = outlines.into_iter();
-    let mut kept: Vec<Outline> = outlines.next().into_iter().collect();
-    let mut pending: Vec<Outline> = Vec::new();
-    for outline in outlines {
+    })
+}
+
+/// `items` without those that `reproduced` finds the straight move between the items kept around
+/// them reproduces, the first and the last kept.
+fn thinned_by<T>(
+    items: impl IntoIterator<Item = T>,
+    reproduced: impl Fn(&T, &T, &[T]) -> bool,
+) -> Vec<T> {
+    let mut items = items.into_iter();
+    let mut kept: Vec<T> = items.next().into_iter().collect();
+    let mut pending: Vec<T> = Vec::new();
+    for item in items {
         if let (Some(from), Some(_)) = (kept.last(), pending.last())
-            && !reproduced(from, &outline, &pending)
+            && !reproduced(from, &item, &pending)
         {
             kept.extend(pending.pop());
             pending.clear();
         }
-        pending.push(outline);
+        pending.push(item);
     }
     kept.extend(pending.pop());
     kept
@@ -1581,6 +1632,12 @@ fn themed_style(
         }
     }
     Ok(rebuilt.join(";"))
+}
+
+/// The state an instance starts a scene in while it plays, from `ends`, and the one it ends it in
+/// once it is over.
+fn end_state<T: Clone>(ends: Option<&(Option<T>, Option<T>)>, playing: bool) -> Option<T> {
+    ends.and_then(|(start, end)| if playing { start } else { end }.clone())
 }
 
 /// Opacity of one state group: 1 while it is the shown state, cross-fading at each change.
@@ -1723,6 +1780,7 @@ impl<'a> Compositor<'a> {
             camera_steps: Vec::new(),
             swings: BTreeMap::new(),
             camera_end: 0.0,
+            model: Model::default(),
         })
     }
 
@@ -1972,6 +2030,7 @@ impl<'a> Compositor<'a> {
             self.apply_step(position, *index, step)?;
         }
         self.check_transfers()?;
+        self.simulate(entry_instances)?;
         self.frame_entry(spec.camera.as_ref(), inherited, entry_instances)?;
         for (index, target, step) in std::mem::take(&mut self.camera_steps) {
             self.camera_step(index, target, &step)?;
@@ -2060,9 +2119,15 @@ impl<'a> Compositor<'a> {
                     .get(&root_id(&placed.key))
                     .map(|track| track.pose_at(self.duration))
                     .unwrap_or_default();
+                let modelled = placed.spec.mechanics.is_some() && placed.mount.is_none();
+                let (offset, turn) = state
+                    .bodies
+                    .as_ref()
+                    .filter(|_| modelled)
+                    .map_or(([0.0; 2], 0.0), |bodies| (bodies.offset, bodies.turn));
                 let (x, y) = (
-                    placed.placement.at.x + pose.translate_x,
-                    placed.placement.at.y + pose.translate_y,
+                    placed.placement.at.x + pose.translate_x - offset[0],
+                    placed.placement.at.y + pose.translate_y - offset[1],
                 );
                 let at = match &placed.mount {
                     Some(mount) => [x - mount.anchor.x, y - mount.anchor.y],
@@ -2075,17 +2140,37 @@ impl<'a> Compositor<'a> {
                         .filter(|(owner, _, _)| *owner == index)
                         .map(|(_, part, _)| part.clone()),
                 );
+                let parts = if modelled {
+                    state
+                        .parts
+                        .iter()
+                        .map(|(name, pose)| {
+                            let shown = PartState {
+                                opacity: pose.opacity,
+                                draw: pose.draw,
+                                ..PartState::default()
+                            };
+                            (name.clone(), shown)
+                        })
+                        .filter(|(_, pose)| *pose != PartState::default())
+                        .collect()
+                } else {
+                    state.parts.clone()
+                };
                 Some(InstanceSpec {
                     at,
                     state: state.state.clone(),
-                    parts: state.parts.clone(),
+                    parts,
                     pose: PartState {
                         translate_x: 0.0,
                         translate_y: 0.0,
+                        rotate: pose.rotate - turn,
                         ..pose.into()
                     },
                     released,
                     swing: state.swing.clone(),
+                    mechanics: placed.spec.mechanics.clone().filter(|_| modelled),
+                    bodies: state.bodies.clone().filter(|_| modelled),
                     ..placed.spec.clone()
                 })
             })
@@ -2166,6 +2251,9 @@ impl<'a> Compositor<'a> {
         step: &StepSpec,
     ) -> Result<(), BuildError> {
         let scene = self.scene.clone();
+        if step.animation == WIND {
+            return self.wind(index, step);
+        }
         if step.animation == RELEASE {
             return self.release(index, step);
         }
@@ -2756,6 +2844,7 @@ impl<'a> Compositor<'a> {
                 channels: Vec::new(),
                 poster: Vec::new(),
                 outlines: Vec::new(),
+                contours: Vec::new(),
             });
             tracks.insert(part_id(&placed.key, name), track);
         }
@@ -2861,6 +2950,7 @@ impl<'a> Compositor<'a> {
             pieces.push(Some((placed, front, drawing_index)));
             tracks.insert(root_id(&id), Track::new(placement.to_scene(info.pivot)));
             self.add_part_tracks(index, &animated_parts, &mut tracks);
+            self.add_bend_tracks(index, &id, &mut tracks);
             self.add_state_tracks(index, &mut tracks);
         }
         self.attach_channels(&mut tracks);
@@ -2890,6 +2980,9 @@ impl<'a> Compositor<'a> {
     fn drawing(&self, index: usize, animated_parts: &BTreeSet<String>) -> Element {
         let placed = &self.instances[index];
         let mut raw = placed.asset.render();
+        if let Some(bends) = self.model.bends.get(&index) {
+            bend(&mut raw, bends);
+        }
         rebind(
             &mut raw,
             self.bound_role(index),
@@ -3269,6 +3362,9 @@ impl<'a> Compositor<'a> {
                 let new_id = text("as")?.ok_or_else(|| fail(ReleaseError::NotAName("as")))?;
                 self.release_part(index, target, part, new_id, step.start)
             }
+            None if self.modelled(target) && self.instances[target].mount.is_none() => {
+                self.drop_bodies(target, step.start)
+            }
             None if self.instances[target].mount.is_none() => Err(fail(ReleaseError::Free)),
             None => self.release_attached(index, target, step.start),
         }
@@ -3347,6 +3443,13 @@ impl<'a> Compositor<'a> {
             return Err(BuildError::AttachmentCycle {
                 scene,
                 instance: item_name.clone(),
+            });
+        }
+        if self.modelled(item) {
+            return Err(BuildError::Mechanics {
+                scene,
+                instance: item_name.clone(),
+                error: MechanicsError::Transferred,
             });
         }
         if self.instances[item].mount.is_some() {
@@ -3634,7 +3737,9 @@ impl<'a> Compositor<'a> {
                 .map(|name| Slot::Part(target, name)),
         );
         slots.extend(self.slots_of(&riders));
-        self.check_still(step, &id, &slots, &riders, time)?;
+        if !self.modelled(target) {
+            self.check_still(step, &id, &slots, &riders, time)?;
+        }
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
         let world = self.part_frame(target, part, time, &pose);
         let (placement, root_pose) = free_pose(&world, asset.info());
@@ -3671,6 +3776,9 @@ impl<'a> Compositor<'a> {
             mount: None,
         });
         self.assets_used.insert(asset_name);
+        if self.modelled(target) {
+            self.cut_bodies(target, part, index, time);
+        }
         self.channels.push((
             Slot::Part(target, part.to_owned()),
             swap_channel(time, false),
@@ -4443,9 +4551,8 @@ impl<'a> Compositor<'a> {
                     role: self.bound_role(index).map(str::to_owned),
                     part_roles: instance.part_roles.clone(),
                     parts,
-                    swing: self.swings.get(&index).and_then(|(start, end)| {
-                        if time < self.duration { start } else { end }.clone()
-                    }),
+                    swing: end_state(self.swings.get(&index), time < self.duration),
+                    bodies: end_state(self.model.states.get(&index), time < self.duration),
                 },
             );
         }

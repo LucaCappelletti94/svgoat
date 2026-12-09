@@ -1,0 +1,794 @@
+//! Bodies and joints of a drawing, worked out from what it paints and from its [`Mechanics`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+
+use super::Mechanics;
+use super::world::{Body, Joint, Placing, World};
+use crate::asset::{AssetInfo, DrawnShape, transform_scale};
+use crate::diagnostic::MechanicsError;
+use crate::geom::{Affine, Point, convex_hull};
+
+/// Scene units of spine a segment spans when the spine is long enough to share them evenly.
+const SEGMENT_LENGTH: f64 = 10.0;
+
+/// Segments a spine is cut into at most.
+const MOST_SEGMENTS: usize = 12;
+
+/// Fraction of a segment over which the drawing near a joint follows both segments it joins.
+const BLEND: f64 = 0.25;
+
+/// Grid cells across the narrower side of a shape when sampling what it paints.
+const CELLS_ACROSS: f64 = 12.0;
+
+/// Grid cells a shape is sampled by at most.
+const MOST_CELLS: f64 = 40_000.0;
+
+/// `count` as a real number.
+pub(crate) fn real(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// The centre line of a drawing that bends, in asset units, cut into equal segments.
+#[derive(Debug, Clone)]
+pub(crate) struct Spine {
+    points: Vec<Point>,
+    /// Length along the line at each point.
+    arcs: Vec<f64>,
+    segments: usize,
+}
+
+impl Spine {
+    /// `points` cut into segments of about [`SEGMENT_LENGTH`] scene units at scale `scale`.
+    fn new(points: Vec<Point>, scale: f64) -> Self {
+        let mut arcs = Vec::with_capacity(points.len());
+        let mut total = 0.0;
+        arcs.push(total);
+        for pair in points.windows(2) {
+            total += pair[0].distance(pair[1]);
+            arcs.push(total);
+        }
+        let wanted = total * scale / SEGMENT_LENGTH;
+        let mut segments = 1;
+        while segments < MOST_SEGMENTS && real(segments) + 0.5 <= wanted {
+            segments += 1;
+        }
+        Self {
+            points,
+            arcs,
+            segments,
+        }
+    }
+
+    fn length(&self) -> f64 {
+        self.arcs.last().copied().unwrap_or(0.0)
+    }
+
+    /// Length of each segment in asset units.
+    pub(crate) fn step(&self) -> f64 {
+        self.length() / real(self.segments)
+    }
+
+    /// Length along the line of the point of it nearest `point`.
+    pub(crate) fn arc(&self, point: Point) -> f64 {
+        let mut best = (f64::INFINITY, 0.0);
+        for (index, pair) in self.points.windows(2).enumerate() {
+            let (start, end) = (pair[0], pair[1]);
+            let (along_x, along_y) = (end.x - start.x, end.y - start.y);
+            let span = along_x * along_x + along_y * along_y;
+            let fraction = if span > 0.0 {
+                (((point.x - start.x) * along_x + (point.y - start.y) * along_y) / span)
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let nearest = Point::new(start.x + along_x * fraction, start.y + along_y * fraction);
+            let distance = nearest.distance(point);
+            if distance < best.0 {
+                best = (distance, self.arcs[index] + fraction * span.sqrt());
+            }
+        }
+        best.1
+    }
+
+    /// The point of the line `arc` along it.
+    fn at(&self, arc: f64) -> Point {
+        for (index, pair) in self.points.windows(2).enumerate() {
+            let (from, to) = (self.arcs[index], self.arcs[index + 1]);
+            if arc <= to || index + 2 == self.points.len() {
+                let fraction = if to > from {
+                    ((arc - from) / (to - from)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                return Point::new(
+                    pair[0].x + (pair[1].x - pair[0].x) * fraction,
+                    pair[0].y + (pair[1].y - pair[0].y) * fraction,
+                );
+            }
+        }
+        self.points[0]
+    }
+
+    /// Segment holding the place `arc` along the line.
+    fn segment(&self, arc: f64) -> usize {
+        let step = self.step();
+        (1..self.segments)
+            .take_while(|&boundary| real(boundary) * step <= arc)
+            .count()
+    }
+
+    /// Segments the drawing `arc` along the line follows, with how much, blending the two a joint
+    /// joins near it so the drawing stays smooth.
+    pub(crate) fn weights(&self, arc: f64) -> [(usize, f64); 2] {
+        let step = self.step();
+        let segment = self.segment(arc);
+        let within = arc - real(segment) * step;
+        let reach = BLEND * step;
+        if segment > 0 && within < reach {
+            let own = 0.5 + 0.5 * within.max(0.0) / reach;
+            return [(segment, own), (segment - 1, 1.0 - own)];
+        }
+        if segment + 1 < self.segments && step - within < reach {
+            let own = 0.5 + 0.5 * (step - within) / reach;
+            return [(segment, own), (segment + 1, 1.0 - own)];
+        }
+        [(segment, 1.0), (segment, 0.0)]
+    }
+}
+
+/// A part of a drawing that moves as bodies of its own, or the drawing outside parts.
+#[derive(Debug, Clone)]
+pub(crate) struct Region {
+    /// Line it bends along, absent when it moves as one body.
+    pub(crate) spine: Option<Spine>,
+    /// Its bodies, one for each segment of its spine.
+    pub(crate) bodies: Vec<usize>,
+    /// Joint holding its first body to the body it is drawn in, absent outside parts.
+    pub(crate) base: Option<usize>,
+}
+
+/// Bodies and joints the model gives one drawing.
+#[derive(Debug, Clone)]
+pub(crate) struct Rig {
+    /// Asset units to scene units as the drawing is placed, before any motion.
+    pub(crate) drawing: Affine,
+    /// Regions by part, the drawing outside parts under `None`.
+    pub(crate) regions: BTreeMap<Option<String>, Region>,
+    /// Body carrying what each part draws outside its own parts.
+    pub(crate) carriers: BTreeMap<String, usize>,
+    /// Keyed body the drawing hangs from by its hold, absent when its first body follows the keys.
+    pub(crate) anchor: Option<usize>,
+    /// Joints by the names [`super::Bodies`] gives them.
+    pub(crate) joints: BTreeMap<String, usize>,
+    /// Joints whose drawn load passes their yield limit, by name.
+    pub(crate) overloaded: Vec<String>,
+}
+
+impl Region {
+    /// Body drawing the point `point` in asset units.
+    pub(crate) fn body_at(&self, point: Point) -> usize {
+        self.spine.as_ref().map_or(self.bodies[0], |spine| {
+            self.bodies[spine.segment(spine.arc(point))]
+        })
+    }
+}
+
+impl Rig {
+    /// The body the drawing outside parts follows, which the keys or the hold move.
+    pub(crate) fn root(&self) -> usize {
+        self.regions[&None].bodies[0]
+    }
+}
+
+/// Map from asset units to the scene of what a body drawn with its centre of mass at `drawn`
+/// carries when it lies at `placing`, the drawing placed by `drawing`.
+pub(crate) fn carried(drawn: Point, placing: Placing, drawing: Affine) -> Affine {
+    Affine::translate(placing.position.x, placing.position.y)
+        .then(&Affine::rotate(placing.angle.to_degrees()))
+        .then(&Affine::translate(-drawn.x, -drawn.y))
+        .then(&drawing)
+}
+
+/// How a joint is sprung against turning.
+enum Spring {
+    /// As a beam of drawn width `width` and segment length `step` in scene units.
+    Beam {
+        width: f64,
+        step: f64,
+        modulus: f64,
+        strain: f64,
+    },
+    /// As a hinge swinging what it carries `ring` times a second.
+    Ring { ring: f64, yield_angle: f64 },
+    /// Not at all.
+    Rigid,
+}
+
+/// What the rig of one drawing is worked out from.
+pub(crate) struct Drawing<'a> {
+    pub(crate) info: &'a AssetInfo,
+    pub(crate) shapes: &'a [DrawnShape],
+    pub(crate) mechanics: &'a Mechanics,
+    /// Asset units to scene units as the drawing is placed.
+    pub(crate) placement: Affine,
+    /// Parts some step cuts free, each made a body of its own.
+    pub(crate) separate: &'a BTreeSet<String>,
+    /// Parts cut free in an earlier scene, which the drawing no longer bears.
+    pub(crate) absent: &'a BTreeSet<String>,
+    /// Instance the drawing is of, for wind and contacts.
+    pub(crate) instance: usize,
+}
+
+/// Sums over the painted samples of one body.
+#[derive(Debug, Clone, Copy, Default)]
+struct Samples {
+    mass: f64,
+    /// Mass times position.
+    moment: Point,
+    /// Mass times squared distance from the scene origin, own spread of each sample included.
+    spread: f64,
+    area: f64,
+}
+
+/// Checks that `value` passes `valid`, naming it `name` otherwise.
+fn checked(value: f64, name: &'static str, valid: fn(f64) -> bool) -> Result<(), MechanicsError> {
+    if value.is_finite() && valid(value) {
+        Ok(())
+    } else {
+        Err(MechanicsError::OutOfRange(name))
+    }
+}
+
+/// Fails on a setting of `mechanics` out of range or naming a part `info` lacks.
+fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsError> {
+    let positive = |value: f64| value > 0.0;
+    let unsigned = |value: f64| value >= 0.0;
+    checked(mechanics.gravity, "gravity", |_| true)?;
+    checked(mechanics.damping, "damping", unsigned)?;
+    checked(mechanics.density, "density", positive)?;
+    checked(mechanics.modulus, "modulus", positive)?;
+    checked(mechanics.yield_strain, "yield_strain", positive)?;
+    checked(mechanics.friction, "friction", unsigned)?;
+    if let Some(hold) = mechanics.hold {
+        checked(hold.ring, "hold.ring", positive)?;
+        checked(hold.damping, "hold.damping", unsigned)?;
+    }
+    for (name, part) in &mechanics.parts {
+        if info.part(name).is_none() {
+            return Err(MechanicsError::UnknownPart(name.clone()));
+        }
+        for (value, label) in [
+            (part.density, "density"),
+            (part.modulus, "modulus"),
+            (part.yield_strain, "yield_strain"),
+        ] {
+            if let Some(value) = value {
+                checked(value, label, positive)?;
+            }
+        }
+        if let Some(hinge) = part.hinge {
+            checked(hinge.ring, "hinge.ring", positive)?;
+            if let Some(angle) = hinge.yield_angle {
+                checked(angle, "hinge.yield_angle", positive)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `point` lies inside the runs `runs` by the even-odd rule, each closed.
+fn inside(runs: &[Vec<Point>], point: Point) -> bool {
+    let mut crossings = false;
+    for run in runs {
+        for (index, start) in run.iter().enumerate() {
+            let end = run[(index + 1) % run.len()];
+            if (start.y > point.y) != (end.y > point.y)
+                && point.x < start.x + (point.y - start.y) / (end.y - start.y) * (end.x - start.x)
+            {
+                crossings = !crossings;
+            }
+        }
+    }
+    crossings
+}
+
+/// Distance from `point` to the segment from `start` to `end`.
+pub(crate) fn distance_to(point: Point, start: Point, end: Point) -> f64 {
+    let (along_x, along_y) = (end.x - start.x, end.y - start.y);
+    let span = along_x * along_x + along_y * along_y;
+    let fraction = if span > 0.0 {
+        (((point.x - start.x) * along_x + (point.y - start.y) * along_y) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    point.distance(Point::new(
+        start.x + along_x * fraction,
+        start.y + along_y * fraction,
+    ))
+}
+
+/// Whether `point` lies within `reach` of the outline `runs`, each closing when it says so.
+fn near(runs: &[(Vec<Point>, bool)], point: Point, reach: f64) -> bool {
+    runs.iter().any(|(run, closed)| {
+        let closing = (*closed && run.len() > 2).then(|| (run[run.len() - 1], run[0]));
+        run.windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .chain(closing)
+            .any(|(start, end)| distance_to(point, start, end) <= reach)
+    })
+}
+
+/// `run` with corners added so no side is longer than `longest`.
+pub(crate) fn densified(run: &[Point], closed: bool, longest: f64) -> Vec<Point> {
+    let mut points = Vec::with_capacity(run.len());
+    let closing = closed.then(|| (run[run.len() - 1], run[0]));
+    for (start, end) in run.windows(2).map(|pair| (pair[0], pair[1])).chain(closing) {
+        let pieces = (start.distance(end) / longest).ceil().clamp(1.0, 64.0);
+        let mut piece = 0.0;
+        while piece < pieces {
+            let fraction = piece / pieces;
+            points.push(Point::new(
+                start.x + (end.x - start.x) * fraction,
+                start.y + (end.y - start.y) * fraction,
+            ));
+            piece += 1.0;
+        }
+    }
+    if !closed && let Some(last) = run.last() {
+        points.push(*last);
+    }
+    points
+}
+
+/// Whether part `name` of `info` is drawn in part `ancestor`, or is it.
+pub(crate) fn nested(info: &AssetInfo, name: &str, ancestor: &str) -> bool {
+    let mut current = Some(name);
+    while let Some(part) = current {
+        if part == ancestor {
+            return true;
+        }
+        current = info.part(part).and_then(|part| part.within.as_deref());
+    }
+    false
+}
+
+/// Builds the bodies and joints of `drawing` into `world`.
+///
+/// Each part with a spine becomes a chain of segments, each hinged part or part some step cuts
+/// free a body on its pivot, and the drawing outside parts the root, its own spine cut alike. Every
+/// other part is welded to the body it is drawn in.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass from painted samples to set joints"
+)]
+pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, MechanicsError> {
+    let Drawing {
+        info,
+        shapes,
+        mechanics,
+        placement,
+        separate,
+        absent,
+        instance,
+    } = *drawing;
+    validate(mechanics, info)?;
+    for name in separate {
+        if info.part(name).is_none() {
+            return Err(MechanicsError::UnknownPart(name.clone()));
+        }
+    }
+    let scale = transform_scale(placement);
+    let base = world.bodies.len();
+    let mut regions: BTreeMap<Option<String>, Region> = BTreeMap::new();
+    let mut next = base;
+    let mut region = |spine: Option<Vec<Point>>| {
+        let spine = spine.map(|points| Spine::new(points, scale));
+        let count = spine.as_ref().map_or(1, |spine| spine.segments);
+        let bodies = (next..next + count).collect();
+        next += count;
+        Region {
+            spine,
+            bodies,
+            base: None,
+        }
+    };
+    regions.insert(None, region(info.spine.clone()));
+    for part in &info.parts {
+        if (part.spine.is_some()
+            || mechanics.hinge_of(&part.name).is_some()
+            || separate.contains(&part.name))
+            && !absent.iter().any(|gone| nested(info, &part.name, gone))
+        {
+            regions.insert(Some(part.name.clone()), region(part.spine.clone()));
+        }
+    }
+    let count = next - base;
+    let mut rig = Rig {
+        drawing: placement,
+        regions,
+        carriers: BTreeMap::new(),
+        anchor: None,
+        joints: BTreeMap::new(),
+        overloaded: Vec::new(),
+    };
+    // Body each part is drawn in, at its pivot.
+    let holder = |rig: &Rig, carriers: &BTreeMap<String, usize>, part: &str| {
+        let pivot = info.part(part).map_or(info.pivot, |part| part.pivot);
+        match info.part(part).and_then(|part| part.within.clone()) {
+            Some(within) if rig.regions.contains_key(&Some(within.clone())) => {
+                rig.regions[&Some(within)].body_at(pivot)
+            }
+            Some(within) => carriers[&within],
+            None => rig.regions[&None].body_at(pivot),
+        }
+    };
+    let mut carriers = BTreeMap::new();
+    for part in &info.parts {
+        let carrier = match rig.regions.get(&Some(part.name.clone())) {
+            Some(region) => region.bodies[0],
+            None => holder(&rig, &carriers, &part.name),
+        };
+        carriers.insert(part.name.clone(), carrier);
+    }
+    rig.carriers = carriers;
+    let owner = |rig: &Rig, part: &Option<String>, point: Point| match part {
+        Some(name) if !rig.regions.contains_key(part) => rig.carriers[name],
+        _ => rig.regions[part].body_at(point),
+    };
+
+    let mut masses = vec![Samples::default(); count];
+    let mut widths: BTreeMap<Option<String>, Vec<(f64, f64)>> = BTreeMap::new();
+    let mut hulls: Vec<Vec<Vec<Point>>> = vec![Vec::new(); count];
+    for shape in shapes {
+        let runs: Vec<(Vec<Point>, bool)> = shape
+            .runs
+            .iter()
+            .map(|(run, closed)| {
+                (
+                    run.iter()
+                        .map(|point| shape.transform.apply(*point))
+                        .collect(),
+                    *closed,
+                )
+            })
+            .collect();
+        let half = shape.stroke * transform_scale(shape.transform) / 2.0;
+        let corners: Vec<Vec<Point>> = runs.iter().map(|(run, _)| run.clone()).collect();
+        let Some(bounds) = crate::geom::Rect::from_points(corners.iter().flatten().copied()) else {
+            continue;
+        };
+        let (width, height) = (bounds.width + 2.0 * half, bounds.height + 2.0 * half);
+        let mut spacing = (width.min(height) / CELLS_ACROSS).max(width.max(height) / 400.0);
+        if spacing <= 0.0 {
+            continue;
+        }
+        spacing = spacing.max((width * height / MOST_CELLS).sqrt());
+        let density = mechanics.density_of(shape.part.as_deref());
+        let own_region = rig.regions.contains_key(&shape.part);
+        let cell = spacing * spacing;
+        let mut y = bounds.y - half + spacing / 2.0;
+        while y < bounds.bottom() + half {
+            let mut x = bounds.x - half + spacing / 2.0;
+            while x < bounds.right() + half {
+                let point = Point::new(x, y);
+                if (shape.filled && inside(&corners, point))
+                    || (half > 0.0 && near(&runs, point, half))
+                {
+                    let body = owner(&rig, &shape.part, point) - base;
+                    let area = cell * scale * scale;
+                    let mass = density * area;
+                    let placed = placement.apply(point);
+                    let entry = &mut masses[body];
+                    entry.mass += mass;
+                    entry.moment = Point::new(
+                        entry.moment.x + mass * placed.x,
+                        entry.moment.y + mass * placed.y,
+                    );
+                    entry.spread += mass * (placed.x * placed.x + placed.y * placed.y + area / 6.0);
+                    entry.area += area;
+                    if own_region && let Some(spine) = &rig.regions[&shape.part].spine {
+                        widths
+                            .entry(shape.part.clone())
+                            .or_default()
+                            .push((spine.arc(point), cell));
+                    }
+                }
+                x += spacing;
+            }
+            y += spacing;
+        }
+        let longest = rig.regions[&shape.part.clone().filter(|_| own_region)]
+            .spine
+            .as_ref()
+            .map_or(f64::INFINITY, |spine| spine.step() / 4.0);
+        for (run, closed) in &runs {
+            let mut grouped: BTreeMap<usize, Vec<Point>> = BTreeMap::new();
+            for point in densified(run, *closed, longest) {
+                grouped
+                    .entry(owner(&rig, &shape.part, point) - base)
+                    .or_default()
+                    .push(placement.apply(point));
+            }
+            for (body, mut points) in grouped {
+                convex_hull(&mut points);
+                if points.len() >= 3 {
+                    hulls[body].push(points);
+                }
+            }
+        }
+    }
+
+    // Where each body sits when nothing is painted on it.
+    let mut fallback = vec![placement.apply(info.pivot); count];
+    for (key, region) in &rig.regions {
+        let pivot = key
+            .as_deref()
+            .and_then(|name| info.part(name))
+            .map_or(info.pivot, |part| part.pivot);
+        for (segment, body) in region.bodies.iter().enumerate() {
+            fallback[body - base] = placement.apply(region.spine.as_ref().map_or(pivot, |spine| {
+                spine.at((real(segment) + 0.5) * spine.step())
+            }));
+        }
+    }
+    let floor = mechanics.density * scale * scale * 1e-3;
+    for (local, mass) in masses.iter().enumerate() {
+        let (total, centre, inertia) = if mass.mass > floor {
+            let centre = Point::new(mass.moment.x / mass.mass, mass.moment.y / mass.mass);
+            let inertia = mass.spread - mass.mass * (centre.x * centre.x + centre.y * centre.y);
+            (mass.mass, centre, inertia.max(mass.mass * 1e-6))
+        } else {
+            (floor, fallback[local], floor)
+        };
+        let hulls = std::mem::take(&mut hulls[local])
+            .into_iter()
+            .map(|hull| {
+                hull.into_iter()
+                    .map(|point| Point::new(point.x - centre.x, point.y - centre.y))
+                    .collect()
+            })
+            .collect();
+        let mut body = Body::new(
+            total,
+            inertia,
+            centre,
+            Placing {
+                position: centre,
+                angle: 0.0,
+            },
+            hulls,
+        );
+        body.group = instance;
+        body.instance = instance;
+        body.gravity = mechanics.gravity;
+        body.friction = mechanics.friction;
+        body.area = mass.area;
+        world.bodies.push(body);
+    }
+
+    // Mean width in scene units of what region `key` paints around `arc` along its spine of
+    // length `length`, cut into segments of `step`.
+    let width_at = |key: &Option<String>, arc: f64, step: f64, length: f64| {
+        let band = (step / 2.0).max(1e-9);
+        let samples = widths.get(key).map_or(&[][..], Vec::as_slice);
+        let area: f64 = samples
+            .iter()
+            .filter(|(at, _)| (at - arc).abs() <= band)
+            .map(|(_, area)| area)
+            .sum();
+        let span = (arc + band).min(length) - (arc - band).max(0.0);
+        let width = if area > 0.0 && span > 0.0 {
+            area / span
+        } else {
+            let total: f64 = samples.iter().map(|(_, area)| area).sum();
+            if total > 0.0 && length > 0.0 {
+                total / length
+            } else {
+                1.0
+            }
+        };
+        width * scale
+    };
+
+    let pinned = |parent: usize, child: usize, at: Point, bodies: &[Body]| Joint {
+        parent,
+        child,
+        parent_anchor: Point::new(at.x - bodies[parent].drawn.x, at.y - bodies[parent].drawn.y),
+        child_anchor: Point::new(at.x - bodies[child].drawn.x, at.y - bodies[child].drawn.y),
+        offset: Point::default(),
+        linear_compliance: 0.0,
+        linear_damping: 0.0,
+        compliance: 0.0,
+        damping: 0.0,
+        set: 0.0,
+        yield_angle: f64::INFINITY,
+        active: true,
+    };
+    let mut springs: Vec<(usize, Point, Spring)> = Vec::new();
+    let keys: Vec<Option<String>> = rig.regions.keys().cloned().collect();
+    for key in keys {
+        let part = key.as_deref();
+        let spine_step = rig.regions[&key].spine.as_ref().map(Spine::step);
+        let length = rig.regions[&key].spine.as_ref().map_or(0.0, Spine::length);
+        let modulus = mechanics.modulus_of(part);
+        let strain = mechanics.yield_strain_of(part);
+        let bodies = rig.regions[&key].bodies.clone();
+        if let Some(name) = part {
+            let pivot = info.part(name).map_or(info.pivot, |part| part.pivot);
+            let parent = holder(&rig, &rig.carriers, name);
+            let at = placement.apply(pivot);
+            let spring = match (mechanics.hinge_of(name), spine_step) {
+                (Some(hinge), _) => Spring::Ring {
+                    ring: hinge.ring,
+                    yield_angle: hinge.yield_angle.map_or(f64::INFINITY, f64::to_radians),
+                },
+                (None, Some(step)) => Spring::Beam {
+                    width: width_at(&key, 0.0, step, length),
+                    step: step * scale,
+                    modulus,
+                    strain,
+                },
+                (None, None) => Spring::Rigid,
+            };
+            let joint = world.joints.len();
+            world
+                .joints
+                .push(pinned(parent, bodies[0], at, &world.bodies));
+            springs.push((joint, at, spring));
+            rig.joints.insert(name.to_owned(), joint);
+            if let Some(region) = rig.regions.get_mut(&key) {
+                region.base = Some(joint);
+            }
+        }
+        if let (Some(step), Some(spine)) = (spine_step, rig.regions[&key].spine.clone()) {
+            for (segment, pair) in bodies.windows(2).enumerate() {
+                let arc = real(segment + 1) * step;
+                let at = placement.apply(spine.at(arc));
+                let joint = world.joints.len();
+                world
+                    .joints
+                    .push(pinned(pair[0], pair[1], at, &world.bodies));
+                springs.push((
+                    joint,
+                    at,
+                    Spring::Beam {
+                        width: width_at(&key, arc, step, length),
+                        step: step * scale,
+                        modulus,
+                        strain,
+                    },
+                ));
+                rig.joints.insert(
+                    format!("{}:{}", part.unwrap_or_default(), segment + 1),
+                    joint,
+                );
+            }
+        }
+    }
+
+    let parents: Vec<(usize, usize)> = springs
+        .iter()
+        .map(|(joint, _, _)| (world.joints[*joint].parent, world.joints[*joint].child))
+        .collect();
+    // Bodies each body carries through the joints below it, itself first.
+    let below: Vec<Vec<usize>> = (base..base + count)
+        .map(|body| {
+            let mut found = vec![body];
+            let mut next = 0;
+            while let Some(&current) = found.get(next) {
+                found.extend(
+                    parents
+                        .iter()
+                        .filter(|(parent, _)| *parent == current)
+                        .map(|(_, child)| *child),
+                );
+                next += 1;
+            }
+            found
+        })
+        .collect();
+    let gravity = mechanics.gravity;
+    // Torque gravity turns the bodies `carried` by about `at`, clockwise on screen, and their
+    // moment of inertia about it.
+    let load = |carried: &[usize], at: Point, bodies: &[Body]| {
+        carried.iter().fold((0.0, 0.0), |(torque, inertia), &body| {
+            let body = &bodies[body];
+            let (across, down) = (body.drawn.x - at.x, body.drawn.y - at.y);
+            (
+                torque + body.mass * gravity * across,
+                inertia + body.inertia + body.mass * (across * across + down * down),
+            )
+        })
+    };
+    let damping = mechanics.damping;
+    let names: BTreeMap<usize, String> = rig
+        .joints
+        .iter()
+        .map(|(name, joint)| (*joint, name.clone()))
+        .collect();
+    if mechanics.hold.is_none() {
+        let root = rig.root();
+        world.bodies[root].keyed = Some(Vec::new());
+    }
+    for (joint, at, spring) in springs {
+        let child = world.joints[joint].child;
+        let (torque, inertia) = load(&below[child - base], at, &world.bodies);
+        let (stiffness, yield_angle) = match spring {
+            Spring::Beam {
+                width,
+                step,
+                modulus,
+                strain,
+            } => (
+                modulus * width.powi(3) / 12.0 / step.max(1e-9),
+                2.0 * strain * step / width.max(1e-9),
+            ),
+            Spring::Ring { ring, yield_angle } => (inertia * (TAU * ring).powi(2), yield_angle),
+            Spring::Rigid => continue,
+        };
+        let entry = &mut world.joints[joint];
+        entry.compliance = 1.0 / stiffness;
+        entry.damping = 2.0 * damping * (stiffness * inertia).sqrt();
+        entry.yield_angle = yield_angle;
+        let elastic = torque / stiffness;
+        entry.set = if elastic.abs() > yield_angle {
+            rig.overloaded.push(names[&joint].clone());
+            -elastic.signum() * yield_angle
+        } else {
+            -elastic
+        };
+    }
+
+    let pivot = placement.apply(info.pivot);
+    if let Some(hold) = mechanics.hold {
+        let everything: Vec<usize> = (base..base + count).collect();
+        let total: f64 = everything.iter().map(|&body| world.bodies[body].mass).sum();
+        let (torque, inertia) = load(&everything, pivot, &world.bodies);
+        let anchor = world.bodies.len();
+        let mut body = Body::new(
+            1.0,
+            1.0,
+            pivot,
+            Placing {
+                position: pivot,
+                angle: 0.0,
+            },
+            Vec::new(),
+        );
+        body.group = instance;
+        body.instance = instance;
+        body.keyed = Some(Vec::new());
+        world.bodies.push(body);
+        let root = rig.root();
+        let mut joint = pinned(anchor, root, pivot, &world.bodies);
+        let rate = (TAU * hold.ring).powi(2);
+        let (linear, angular) = (total * rate, inertia * rate);
+        joint.linear_compliance = 1.0 / linear;
+        joint.linear_damping = 2.0 * hold.damping * (linear * total).sqrt();
+        joint.offset = Point::new(0.0, -total * gravity / linear);
+        joint.compliance = 1.0 / angular;
+        joint.damping = 2.0 * hold.damping * (angular * inertia).sqrt();
+        joint.set = -torque / angular;
+        world.joints.push(joint);
+        rig.anchor = Some(anchor);
+    }
+    Ok(rig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spine_blends_the_two_segments_a_joint_joins_and_only_near_it() {
+        let spine = Spine::new(vec![Point::new(0.0, 0.0), Point::new(40.0, 0.0)], 1.0);
+        assert_eq!(spine.segments, 4);
+        assert_eq!(spine.weights(5.0), [(0, 1.0), (0, 0.0)]);
+        let [(own, share), (other, rest)] = spine.weights(10.0);
+        assert_eq!((own, other), (1, 0));
+        assert!((share - 0.5).abs() < 1e-9 && (rest - 0.5).abs() < 1e-9);
+        assert_eq!(spine.segment(39.0), 3);
+        assert!((spine.arc(Point::new(25.0, 3.0)) - 25.0).abs() < 1e-9);
+    }
+}

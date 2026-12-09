@@ -43,6 +43,10 @@ pub enum DiagnosticCode {
     Sloshing,
     /// Most of the surface of a moving liquid stays behind what its container draws over it.
     HiddenSurface,
+    /// Bodies of the model still move when the scene ends.
+    Settling,
+    /// A joint of the model cannot hold what its drawing hangs on it and starts yielding.
+    Overloaded,
 }
 
 /// Where a diagnostic points.
@@ -276,6 +280,16 @@ pub enum BuildError {
         instance: String,
         /// Why.
         error: ReleaseError,
+    },
+    /// An instance cannot take the model of bodies it states.
+    #[error("scene `{scene}`: instance `{instance}` cannot take its mechanics, {error}")]
+    Mechanics {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Why.
+        error: MechanicsError,
     },
     /// An animation needs a part or anchor the target lacks.
     #[error("scene `{scene}`: `{animation}` needs {kind} `{name}` on `{instance}`")]
@@ -522,4 +536,30 @@ pub enum ReleaseError {
     /// An element of the carried pieces or of what carries them is moving at the release.
     #[error("`{0}` is moving at the release")]
     Moving(String),
+}
+
+/// Why an instance cannot take the model of bodies it states.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MechanicsError {
+    /// The instance rides another, which the model cannot push back.
+    #[error("it is attached to or drawn inside another instance")]
+    Mounted,
+    /// A step or the instance keys how a part moves, which the model works out itself.
+    #[error("part `{0}` is keyed, though the model moves it")]
+    KeyedPart(String),
+    /// The mechanics name a part the drawing lacks.
+    #[error("its mechanics name part `{0}`, which its drawing lacks")]
+    UnknownPart(String),
+    /// The state it starts in names a joint its drawing lacks.
+    #[error("the state it starts in names joint `{0}`, which its drawing lacks")]
+    UnknownJoint(String),
+    /// A setting that must be a positive finite number, or a finite one, is not.
+    #[error("its `{0}` is out of range")]
+    OutOfRange(&'static str),
+    /// A step puts it into a container, which the model does by letting it fall in.
+    #[error("a step puts it into a container, which the model does by letting it fall")]
+    Transferred,
+    /// A `release` step drops it once it is already free of its keys.
+    #[error("it is already free of its keys")]
+    Dropped,
 }
