@@ -1858,10 +1858,10 @@ fn infinite_renders_hold_the_last_frame_then_fade_through_the_loop() {
     assert!(svg.contains("animation-duration:4s"), "{svg}");
     let fade = keyframes_of(&svg, "svgoat-looped--scene--seam");
     for expected in [
-        "0%{opacity:0;",
-        "12.5%{opacity:1;",
-        "87.5%{opacity:1;",
-        "100%{opacity:0;",
+        "0%{opacity:0}",
+        "12.5%{opacity:1}",
+        "87.5%{opacity:1}",
+        "100%{opacity:0}",
     ] {
         assert!(fade.contains(expected), "{expected} missing from {fade}");
     }
@@ -2047,7 +2047,7 @@ fn keyframe_transforms(svg: &str, id: &str) -> Vec<String> {
         .split("transform:")
         .skip(1)
         .map(|frame| {
-            frame[..frame.find(';').unwrap()]
+            frame[..frame.find([';', '}']).unwrap()]
                 .replace("px", "")
                 .replace("deg", "")
         })

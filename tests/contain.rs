@@ -987,18 +987,12 @@ fn contain_visibility_switches_at_the_authored_instant_in_frames_and_css() {
         .nth(1)
         .unwrap();
     let keyframes = &keyframes[..keyframes.find("}}").unwrap()];
-    assert!(
-        keyframes.contains("0%{opacity:0;animation-timing-function:linear}"),
-        "{keyframes}"
-    );
+    assert!(keyframes.contains("0%{opacity:0}"), "{keyframes}");
     assert!(
         keyframes.contains("24.975%{opacity:0;animation-timing-function:steps(1,end)}"),
         "{keyframes}"
     );
-    assert!(
-        keyframes.contains("25%{opacity:1;animation-timing-function:linear"),
-        "{keyframes}"
-    );
+    assert!(keyframes.contains("25%{opacity:1}"), "{keyframes}");
     let offsets: Vec<_> = keyframes
         .split('}')
         .filter_map(|frame| frame.split_once("%{").map(|(offset, _)| offset))
@@ -1321,10 +1315,10 @@ fn contain_and_release_keep_a_preceding_fade_until_the_hard_swap() {
             .unwrap();
         let frames = &frames[..frames.find("}}").unwrap()];
         assert!(
-            frames.contains("24.975%{opacity:0.9999;animation-timing-function:linear}"),
+            frames.contains("24.975%{opacity:1}"),
             "{animation} {frames}"
         );
-        assert!(frames.contains("25%{opacity:0;"), "{frames}");
+        assert!(frames.contains("25%{opacity:0}"), "{frames}");
         let time = 0.9833;
         let sampled = scene.timeline().tracks[original].pose_at(time).opacity;
         assert!(sampled > 0.99);
@@ -1343,7 +1337,7 @@ fn contain_and_release_keep_a_preceding_fade_until_the_hard_swap() {
         let fraction = (time - pair[0].0) / (pair[1].0 - pair[0].0);
         let css_opacity = pair[0].1 + fraction * (pair[1].1 - pair[0].1);
         assert!(
-            (sampled - css_opacity).abs() < 0.001,
+            (sampled - css_opacity).abs() < 1.0 / 256.0,
             "{animation} {sampled} {css_opacity}"
         );
     }

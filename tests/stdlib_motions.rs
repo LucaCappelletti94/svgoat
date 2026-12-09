@@ -949,8 +949,8 @@ fn draw_on_reveals_a_stroke_from_its_start() {
         "a finished draw-on leaves the drawing as drawn"
     );
     let svg = scene.render(&svgoat::RenderCtx::default()).into_string();
-    assert!(svg.contains("stroke-dashoffset:1;"), "{svg}");
-    assert!(svg.contains("stroke-dashoffset:0;"), "{svg}");
+    assert!(svg.contains("stroke-dashoffset:1}"), "{svg}");
+    assert!(svg.contains("stroke-dashoffset:0}"), "{svg}");
     assert!(matches!(
         packet(&[("draw-on", 1.0, 3.0, Params::new())]),
         Err(BuildError::Animation { .. })

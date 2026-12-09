@@ -598,6 +598,7 @@ fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
         sample_rate: 2.0,
         size: Some((200.0, 100.0)),
         prefix: "p-".into(),
+        tolerance: 0.0,
     };
     let svg = compile::animated(&timeline, &options);
     let root = Element::parse(svg.as_str()).unwrap();
@@ -653,7 +654,9 @@ fn styled_width(svg: &str, style: &str, frame: &str) -> f64 {
             {
                 Some(property) => {
                     let value = svg.split(&format!("{frame}{{{property}:")).nth(1).unwrap();
-                    value[..value.find(';').unwrap()].parse::<f64>().unwrap()
+                    value[..value.find([';', '}']).unwrap()]
+                        .parse::<f64>()
+                        .unwrap()
                 }
                 None => term.parse::<f64>().unwrap(),
             }
