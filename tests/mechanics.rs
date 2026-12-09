@@ -908,6 +908,14 @@ fn a_pull_naming_no_anchor_no_place_or_a_point_already_pulled_fails_the_build() 
             PullError::Param("ring"),
         ),
         (
+            vec![pull("top", 0.5, 1.0, Params::new().with("by", 10.0))],
+            PullError::Param("by"),
+        ),
+        (
+            vec![pull("top", 0.5, 1.0, by().with("easing", "wobbly"))],
+            PullError::Param("easing"),
+        ),
+        (
             vec![pull("top", 0.5, 1.0, by()), pull("top", 0.8, 1.2, by())],
             PullError::Overlapping {
                 start: 0.5,
@@ -920,4 +928,51 @@ fn a_pull_naming_no_anchor_no_place_or_a_point_already_pulled_fails_the_build() 
             other => panic!("{expected:?} builds as {:?}", other.map(|_| ())),
         }
     }
+}
+
+#[test]
+fn a_pull_on_a_plant_without_mechanics_a_piece_or_a_part_cut_off_before_fails_the_build() {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("plant".to_owned(), plant(24.0));
+    let grip = || Params::new().with("point", "grip").with("by", [10.0, 0.0]);
+    let scene = |seconds: u64| {
+        SceneBuilder::new(
+            "pulled",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(seconds),
+            &registry,
+            &theme,
+        )
+    };
+    let refused = |built: Result<Built<StandardScene>, BuildError>| match built {
+        Err(BuildError::Pull { error, .. }) => error,
+        other => panic!("the pull builds as {:?}", other.map(|_| ())),
+    };
+    let unmodelled = scene(2)
+        .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]))
+        .step("pull", &["plant"], 0.5, 1.0, grip())
+        .build();
+    assert_eq!(refused(unmodelled), PullError::Unmodelled);
+    let (_, start, end, params) = cut_at_one();
+    let piece = scene(2)
+        .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
+        .step("release", &["plant"], start, end, params)
+        .step("pull", &["berry"], 1.2, 1.5, grip())
+        .build();
+    assert_eq!(refused(piece), PullError::Piece);
+    let first = planted(24.0, hinged(), 2, &[cut_at_one()])
+        .expect("The scene builds.")
+        .output;
+    let after = scene(1)
+        .continues(&first)
+        .step("pull", &["plant"], 0.0, 0.5, grip())
+        .build();
+    assert_eq!(
+        refused(after),
+        PullError::CutOff {
+            point: "grip".to_owned(),
+            part: "load".to_owned(),
+        }
+    );
 }
