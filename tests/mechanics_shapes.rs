@@ -483,15 +483,43 @@ fn a_bar_longer_than_its_cup_is_deep_stands_on_the_floor_out_of_the_mouth() {
 }
 
 #[test]
-fn a_disc_straddling_the_rim_is_pushed_in_and_rests_against_the_wall() {
+fn a_disc_landing_on_the_inner_edge_of_the_rim_falls_in_and_rests_on_the_floor() {
     let scene = dropped(pocket(52.0), disc(), 236.0, false, None, 2.0);
     let load = &scene.exit_state().instances["load"];
     assert_eq!(load.inside.as_deref(), Some("cup"));
-    let (bottom, right) = (load.bounds.bottom() - 8.0, load.bounds.right() - 8.0);
-    assert!(
-        (bottom - 268.0).abs() < 1.5 && (right - 244.0).abs() < 1.5,
-        "the disc rests with its bottom at {bottom} and its right at {right}"
+    let (middle, centre) = (
+        f64::midpoint(load.bounds.x, load.bounds.right()),
+        f64::midpoint(load.bounds.y, load.bounds.bottom()),
     );
+    assert!(
+        (centre + 12.0 - 268.0).abs() < 1.5 && (168.0 - 1.5..=232.0 + 1.5).contains(&middle),
+        "the disc rests with its centre at {middle}, {centre}"
+    );
+}
+
+#[test]
+fn a_disc_landing_on_the_rim_of_a_cup_rolls_off_outside_its_wall() {
+    let mut beside = 0;
+    for step in 0..=30 {
+        let scene = dropped(
+            pocket(52.0),
+            disc(),
+            262.0,
+            false,
+            None,
+            0.2 + 0.02 * f64::from(step),
+        );
+        let load = &scene.exit_state().instances["load"];
+        let (left, middle) = (load.bounds.x + 8.0, load.bounds.y + 20.0);
+        if (168.0..280.0).contains(&middle) {
+            beside += 1;
+            assert!(
+                left > 255.0,
+                "the disc reaches {left} beside the wall at {middle}"
+            );
+        }
+    }
+    assert!(beside > 0, "the disc never falls beside the wall");
 }
 
 #[test]

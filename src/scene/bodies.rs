@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     Compositor, Frame, InstanceSpec, Mount, Slot, StepSpec, free_pose, thinned, thinned_by,
 };
-use crate::asset::{drawn_shapes, shape_hull, shape_outline, transform_scale};
+use crate::asset::{drawn_shapes, shape_outline, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, Severity};
 use crate::geom::{Affine, Point};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
-use crate::mechanics::world::{Container, Gust, Placing, World, turned};
+use crate::mechanics::world::{Container, Gust, Placing, World, turned, walls};
 use crate::mechanics::{Bodies, JointState, Mechanics};
 use crate::params::ParamValue;
 use crate::timeline::{Basis, Channel, Contour, Key, Outline, Prop, Track};
@@ -66,18 +66,13 @@ fn at_level(start: Point, end: Point, level: f64) -> Point {
     Point::new(start.x + (end.x - start.x) * fraction, level)
 }
 
-/// The part of convex `hull`, in asset units where up runs towards smaller `y`, at or below the
-/// level of `mouth`, with the index of its side along that level through which things enter, or
-/// of its side nearest `mouth` when the hull lies wholly below it, and the ends of the stretch of
-/// that side open between the walls of `outline` either side of `mouth`.
-fn below_mouth(
-    hull: &[Point],
-    outline: &[Point],
-    mouth: Point,
-) -> Option<(Vec<Point>, usize, [Point; 2])> {
+/// The part of `outline`, in asset units where up runs towards smaller `y`, at or below the level
+/// of `mouth`, with the index of its side along that level nearest `mouth` through which things
+/// enter, or of its side nearest `mouth` when the outline lies wholly below it.
+fn below_mouth(outline: &[Point], mouth: Point) -> Option<(Vec<Point>, usize)> {
     let level = mouth.y;
-    let mut corners: Vec<Point> = Vec::with_capacity(hull.len() + 2);
-    let mut opening = None;
+    let mut corners: Vec<Point> = Vec::with_capacity(outline.len() + 2);
+    let mut openings = Vec::new();
     let keep = |corners: &mut Vec<Point>, point: Point| {
         if corners
             .last()
@@ -87,56 +82,40 @@ fn below_mouth(
         }
         corners.len() - 1
     };
-    for (index, &start) in hull.iter().enumerate() {
-        let end = hull[(index + 1) % hull.len()];
+    for (index, &start) in outline.iter().enumerate() {
+        let end = outline[(index + 1) % outline.len()];
         let (start_below, end_below) = (start.y >= level, end.y >= level);
         if start_below {
             keep(&mut corners, start);
         }
         if start_below != end_below {
-            let crossing = at_level(start, end, level);
-            let at = keep(&mut corners, crossing);
+            let at = keep(&mut corners, at_level(start, end, level));
             if start_below {
-                opening = Some(at);
+                openings.push(at);
             }
         }
+    }
+    if corners.len() > 1 && corners[0].distance(corners[corners.len() - 1]) <= 1e-9 {
+        corners.pop();
     }
     if corners.len() < 3 {
         return None;
     }
-    let Some(opening) = opening else {
-        let nearest = (0..corners.len())
-            .min_by(|&first, &second| {
-                let side = |index: usize| {
-                    distance_to(mouth, corners[index], corners[(index + 1) % corners.len()])
-                };
-                side(first).total_cmp(&side(second))
-            })
-            .unwrap_or(0);
-        let whole = [corners[nearest], corners[(nearest + 1) % corners.len()]];
-        return Some((corners, nearest, whole));
+    let count = corners.len();
+    let candidates: Vec<usize> = if openings.is_empty() {
+        (0..count).collect()
+    } else {
+        openings.into_iter().map(|at| at % count).collect()
     };
-    let (start, end) = (corners[opening], corners[(opening + 1) % corners.len()]);
-    let walls: Vec<f64> = outline
-        .iter()
-        .enumerate()
-        .filter_map(|(index, &from)| {
-            let to = outline[(index + 1) % outline.len()];
-            ((from.y >= level) != (to.y >= level)).then(|| at_level(from, to, level).x)
+    let opening = candidates
+        .into_iter()
+        .min_by(|&first, &second| {
+            let side =
+                |index: usize| distance_to(mouth, corners[index], corners[(index + 1) % count]);
+            side(first).total_cmp(&side(second))
         })
-        .collect();
-    let left = walls
-        .iter()
-        .copied()
-        .filter(|wall| *wall <= mouth.x)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let right = walls
-        .iter()
-        .copied()
-        .filter(|wall| *wall >= mouth.x)
-        .fold(f64::INFINITY, f64::min);
-    let span = |wall: f64| Point::new(wall.max(start.x).min(end.x), level);
-    Some((corners, opening, [span(left), span(right)]))
+        .unwrap_or(0);
+    Some((corners, opening))
 }
 
 /// Element id of the path drawing shape `order` of instance `key` as it bends.
@@ -531,7 +510,6 @@ impl Compositor<'_> {
                 info.anchors.get("mouth"),
                 Mount::on(info, source, "inside", true),
             ) {
-                let hull = shape_hull(inside, info.view_box);
                 let outline = shape_outline(inside, info.view_box);
                 let body = mount
                     .part
@@ -542,15 +520,28 @@ impl Compositor<'_> {
                     let placed = rig.drawing.apply(point);
                     Point::new(placed.x - drawn.x, placed.y - drawn.y)
                 };
-                if let Some((held, opening, open)) = below_mouth(&hull, &outline, *mouth) {
-                    for body in &mut world.bodies[first..] {
-                        body.hollow = true;
+                if let Some((held, opening)) = below_mouth(&outline, *mouth) {
+                    let corners: Vec<Point> = held.into_iter().map(offset).collect();
+                    for carrier in &mut world.bodies[first..] {
+                        let around: Vec<Point> = corners
+                            .iter()
+                            .map(|corner| {
+                                Point::new(
+                                    corner.x + drawn.x - carrier.drawn.x,
+                                    corner.y + drawn.y - carrier.drawn.y,
+                                )
+                            })
+                            .collect();
+                        carrier.hulls = carrier
+                            .hulls
+                            .iter()
+                            .flat_map(|hull| walls(hull, &around, opening))
+                            .collect();
                     }
                     world.containers.push(Container {
                         body,
-                        corners: held.into_iter().map(offset).collect(),
+                        corners,
                         opening,
-                        mouth: open.map(offset),
                     });
                     containers.push((source, mount));
                 }
@@ -1139,4 +1130,21 @@ fn pose_bodies(world: &mut World, rig: &Rig, bodies: &Bodies) -> Result<(), Mech
         next += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inside_drawn_back_to_its_start_below_the_mouth_holds_no_empty_side() {
+        let open =
+            [(0.0, 10.0), (10.0, 10.0), (10.0, -5.0), (0.0, -5.0)].map(|(x, y)| Point::new(x, y));
+        let mut closed = open.to_vec();
+        closed.push(open[0]);
+        let mouth = Point::new(5.0, 0.0);
+        let expected = below_mouth(&open, mouth).expect("The inside reaches below the mouth.");
+        assert_eq!(expected.0.len(), 4, "{expected:?}");
+        assert_eq!(below_mouth(&closed, mouth), Some(expected));
+    }
 }
