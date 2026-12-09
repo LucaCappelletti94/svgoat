@@ -372,6 +372,22 @@ fn a_critically_damped_spine_comes_back_without_swinging_past_its_rest() {
 }
 
 #[test]
+fn an_undamped_spine_keeps_its_swing() {
+    let across = swaying(0.0);
+    let swing = |from: usize| {
+        let (low, high) = across[from..from + 50]
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(low, high), &place| {
+                (low.min(place), high.max(place))
+            });
+        high - low
+    };
+    let (first, last) = (swing(50), swing(450));
+    assert!(first > 0.5, "the head swings by {first}");
+    assert!(last > 0.9 * first, "the swing falls from {first} to {last}");
+}
+
+#[test]
 fn a_spine_damped_by_an_eighth_loses_over_half_its_swing_in_one_swing() {
     let across = swaying(0.12);
     let mut turns = Vec::new();

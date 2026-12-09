@@ -1089,7 +1089,7 @@ impl Damper {
         for (index, way) in ways.iter().enumerate() {
             matrix[index * count + index] += step * way.damping;
         }
-        let factor = cholesky(matrix, count)?;
+        let factor = cholesky(matrix, count);
         Some(Self {
             ways,
             bodies: moved,
@@ -1149,9 +1149,9 @@ impl Damper {
     }
 }
 
-/// Lower Cholesky factor, row by row, of the symmetric `count` by `count` matrix `matrix`, none
-/// when it is not positive definite.
-fn cholesky(mut matrix: Vec<f64>, count: usize) -> Option<Vec<f64>> {
+/// Lower Cholesky factor, row by row, of the symmetric positive definite `count` by `count`
+/// matrix `matrix`.
+fn cholesky(mut matrix: Vec<f64>, count: usize) -> Vec<f64> {
     for row in 0..count {
         for column in 0..=row {
             let known: f64 = (0..column)
@@ -1159,9 +1159,6 @@ fn cholesky(mut matrix: Vec<f64>, count: usize) -> Option<Vec<f64>> {
                 .sum();
             let value = matrix[row * count + column] - known;
             matrix[row * count + column] = if row == column {
-                if value <= 0.0 || !value.is_finite() {
-                    return None;
-                }
                 value.sqrt()
             } else {
                 value / matrix[column * count + column]
@@ -1171,7 +1168,7 @@ fn cholesky(mut matrix: Vec<f64>, count: usize) -> Option<Vec<f64>> {
             matrix[row * count + column] = 0.0;
         }
     }
-    Some(matrix)
+    matrix
 }
 
 /// Whether the segment from `from` to `to` meets the segment from `start` to `end`.
