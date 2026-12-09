@@ -42,7 +42,7 @@ pub use diagnostic::{
 };
 pub use geom::{Point, Rect, ViewBox};
 pub use grains::{GrainState, Grains, Heap};
-pub use mechanics::{Bodies, Hinge, Hold, JointState, Mechanics, PartMechanics};
+pub use mechanics::{Bodies, Fracture, Hinge, Hold, JointState, Mechanics, PartMechanics};
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;
 pub use scene::{

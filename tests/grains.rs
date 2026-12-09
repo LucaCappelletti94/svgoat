@@ -8,7 +8,7 @@ use svgoat::state::{DifferenceKind, PartState};
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Prop;
 use svgoat::{
-    BuildError, Built, DiagnosticCode, GrainState, Grains, Heap, InstanceSpec, Mechanics,
+    BuildError, Built, DiagnosticCode, Fracture, GrainState, Grains, Heap, InstanceSpec, Mechanics,
     MechanicsError, Params, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
@@ -1497,4 +1497,76 @@ fn add_grains_without_one_mass_a_whole_count_a_point_or_a_start_in_the_scene_fai
         ),
         "two masses are taken"
     );
+}
+
+#[test]
+fn a_body_breaking_between_keys_leaves_the_grains_moving_as_they_would() {
+    let course = |steps: &[(&str, &[&str], f64, f64, Params)]| {
+        let built = scene(
+            1.0,
+            vec![
+                InstanceSpec::new("sand", "grain", [300.0, 20.0])
+                    .grains(Grains::new(20))
+                    .mechanics(Mechanics::default()),
+                InstanceSpec::new("bead", "bead", [40.0, 40.0])
+                    .mechanics(Mechanics::default().fracture(Fracture::new(1.0e5, 2.0))),
+            ],
+            steps,
+        )
+        .expect("The scene builds.");
+        let track = &built.output.timeline().tracks["sand--grain-0"];
+        (1..=20)
+            .map(|tenth| {
+                let time = f64::from(tenth) / 20.0;
+                [Prop::TranslateX, Prop::TranslateY].map(|prop| {
+                    track
+                        .channels
+                        .iter()
+                        .find(|channel| channel.prop == prop)
+                        .map_or(0.0, |channel| channel.value_at(time))
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let unbroken = course(&[]);
+    let broken = course(&[(
+        "fragment",
+        &["bead"],
+        0.503,
+        0.503,
+        Params::new().with("energy", 1.0e7),
+    )]);
+    for (time, (one, other)) in unbroken.iter().zip(&broken).enumerate() {
+        assert!(
+            (one[0] - other[0]).abs() < 0.2 && (one[1] - other[1]).abs() < 0.2,
+            "at key {time} the grain lies at {other:?}, not {one:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mass_stating_a_fracture_is_refused() {
+    let fractured = sand(10).mechanics(Mechanics::default().fracture(Fracture::new(1.0e5, 2.0)));
+    for steps in [
+        Vec::new(),
+        vec![(
+            "fragment",
+            &["sand"][..],
+            0.5,
+            0.5,
+            Params::new().with("energy", 1.0e7),
+        )],
+    ] {
+        let refused = failure(vec![fractured.clone()], &steps);
+        assert!(
+            matches!(
+                refused,
+                BuildError::Mechanics {
+                    error: MechanicsError::FracturedGrains,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+    }
 }

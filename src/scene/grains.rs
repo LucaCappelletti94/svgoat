@@ -574,6 +574,9 @@ fn checked(mechanics: &Mechanics) -> Result<(), MechanicsError> {
         friction,
         ..
     } = *mechanics;
+    if mechanics.fracture_of(None).is_some() {
+        return Err(MechanicsError::FracturedGrains);
+    }
     for (name, holds) in [
         ("gravity", gravity.is_finite()),
         ("density", density.is_finite() && density > 0.0),

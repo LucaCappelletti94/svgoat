@@ -6,16 +6,19 @@ use std::f64::consts::TAU;
 
 use super::grains::Masses;
 use super::{
-    Compositor, Frame, InstanceSpec, Mount, OUTLINE_TOLERANCE, Slot, StepSpec, free_pose, thinned,
-    thinned_by,
+    Compositor, Frame, InstanceSpec, Mount, OUTLINE_TOLERANCE, Placed, Slot, StepSpec, free_pose,
+    swap_channel, thinned, thinned_by,
 };
-use crate::animation::parse_easing;
-use crate::asset::{DrawnShape, drawn_shapes, shape_outline, transform_scale};
+use crate::animation::{Placement, parse_easing};
+use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
 use crate::liquid::{Instant, LIQUID_PART, Sediment, Sloshing, Swing};
+use crate::mechanics::fracture::{self, Break};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
-use crate::mechanics::world::{Container, Gust, Holder, Placing, Pool, World, turned, walls};
+use crate::mechanics::world::{
+    Blow, Body, Container, Gust, Holder, Placing, Pool, World, turned, walls,
+};
 use crate::mechanics::{Bodies, JointState, Mechanics};
 use crate::params::{ParamValue, Params};
 use crate::time::Easing;
@@ -27,6 +30,9 @@ pub(super) const WIND: &str = "wind";
 
 /// Step that pulls a point of its target to a place and lets go.
 pub(super) const PULL: &str = "pull";
+
+/// Step that breaks the bodies of its targets as a blow of a stated energy would.
+pub(super) const FRAGMENT: &str = "fragment";
 
 /// World frames between two keys written.
 const FRAMES_PER_KEY: usize = 10;
@@ -105,6 +111,57 @@ fn pull_motion(params: &Params) -> Result<(Place, Easing, Option<f64>, f64), Pul
     Ok((place, easing, ring, damping))
 }
 
+/// A `fragment` step breaking a body of a modelled instance.
+struct Cue {
+    /// Step index.
+    step: usize,
+    target: usize,
+    /// Part whose body breaks, the drawing outside parts when absent.
+    part: Option<String>,
+    time: f64,
+    energy: f64,
+    /// Where the blow lands in asset units, the centre of mass of the body when absent.
+    at: Option<Point>,
+}
+
+/// A piece a body broke into, an instance of its own once the model is stepped.
+struct Made<'a> {
+    spec: InstanceSpec,
+    asset: &'a dyn Asset,
+    placement: Placement,
+    /// When it breaks off.
+    time: f64,
+}
+
+/// What every piece of one broken body has in common.
+struct Template<'a> {
+    spec: InstanceSpec,
+    asset: &'a dyn Asset,
+    /// Asset units to scene units as the broken body was drawn.
+    placement: Placement,
+    /// Id each piece's own number is appended to.
+    prefix: String,
+}
+
+/// A body broken in the scene.
+struct Broke {
+    /// Instance whose body broke.
+    owner: usize,
+    /// Part the body drew, absent for the drawing outside parts.
+    part: Option<String>,
+    time: f64,
+}
+
+/// What breaking bodies leave while the model is stepped.
+#[derive(Default)]
+struct Shards<'a> {
+    /// Pieces made, the first the instance after the last the scene holds.
+    made: Vec<Made<'a>>,
+    /// Instance and part each body that can still break is of, by body.
+    breakers: BTreeMap<usize, (usize, Option<String>)>,
+    broke: Vec<Broke>,
+}
+
 /// What the steps of a scene ask of the model, and what it gives back for drawing.
 #[derive(Default)]
 pub(super) struct Model {
@@ -114,6 +171,7 @@ pub(super) struct Model {
     winds: Vec<Gust>,
     /// Pulls in the order they start.
     pulls: Vec<Pull>,
+    cues: Vec<Cue>,
     /// Outlines each bent shape of an instance takes, by instance.
     pub(super) bends: BTreeMap<usize, Vec<Bend>>,
     /// How the bodies of each modelled instance move at the start and at the end.
@@ -133,6 +191,23 @@ pub(super) struct Modelled {
     pub(super) sloshing: Sloshing,
     /// How it moves and where what it carries lies at each key.
     pub(super) states: Vec<(Option<Swing>, Option<Sediment>)>,
+}
+
+/// The mechanics of `mechanics` that bear on part `part` drawn alone as `info`, the part's own
+/// settings taking the place of the instance's and no hold keeping it.
+fn part_mechanics(mechanics: &Mechanics, part: &str, info: &AssetInfo) -> Mechanics {
+    let mut mechanics = mechanics.clone();
+    let own = mechanics.parts.remove(part);
+    mechanics.parts.retain(|name, _| info.part(name).is_some());
+    mechanics.fracture = own.and_then(|own| own.fracture);
+    if let Some(own) = own {
+        mechanics.density = own.density.unwrap_or(mechanics.density);
+        mechanics.modulus = own.modulus.unwrap_or(mechanics.modulus);
+        mechanics.yield_strain = own.yield_strain.unwrap_or(mechanics.yield_strain);
+        mechanics.hardening = own.hardening.unwrap_or(mechanics.hardening);
+    }
+    mechanics.hold = None;
+    mechanics
 }
 
 /// Outlines of one shape of a drawing that bends with its spine.
@@ -379,21 +454,15 @@ impl Compositor<'_> {
     /// Records that `part` of modelled instance `source` goes on as instance `piece` from `time`,
     /// with the mechanics of the source that bear on what it draws.
     pub(super) fn cut_bodies(&mut self, source: usize, part: &str, piece: usize, time: f64) {
-        let mut mechanics = self.instances[source]
-            .spec
-            .mechanics
-            .clone()
-            .expect("a cut source states mechanics");
-        let own = mechanics.parts.remove(part);
-        let info = self.instances[piece].asset.info();
-        mechanics.parts.retain(|name, _| info.part(name).is_some());
-        if let Some(own) = own {
-            mechanics.density = own.density.unwrap_or(mechanics.density);
-            mechanics.modulus = own.modulus.unwrap_or(mechanics.modulus);
-            mechanics.yield_strain = own.yield_strain.unwrap_or(mechanics.yield_strain);
-            mechanics.hardening = own.hardening.unwrap_or(mechanics.hardening);
-        }
-        mechanics.hold = None;
+        let mechanics = part_mechanics(
+            self.instances[source]
+                .spec
+                .mechanics
+                .as_ref()
+                .expect("a cut source states mechanics"),
+            part,
+            self.instances[piece].asset.info(),
+        );
         self.instances[piece].spec.mechanics = Some(mechanics);
         self.model.cuts.push(Cut {
             source,
@@ -401,6 +470,58 @@ impl Compositor<'_> {
             piece,
             time,
         });
+    }
+
+    /// Records the break of a `fragment` step.
+    pub(super) fn fragment(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+        let fail = |message: String| BuildError::Animation {
+            scene: self.scene.clone(),
+            step: index,
+            animation: FRAGMENT.to_owned(),
+            message,
+        };
+        let energy = match step.params.get("energy") {
+            Some(ParamValue::Number(value)) if value.is_finite() && *value > 0.0 => *value,
+            _ => return Err(fail("`energy` needs a positive number".to_owned())),
+        };
+        let at = match step.params.get("at") {
+            None => None,
+            Some(ParamValue::Pair([x, y])) if x.is_finite() && y.is_finite() => {
+                Some(Point::new(*x, *y))
+            }
+            Some(_) => return Err(fail("`at` needs a point".to_owned())),
+        };
+        let part = match step.params.get("part") {
+            None => None,
+            Some(ParamValue::Text(part)) => Some(part.clone()),
+            Some(_) => return Err(fail("`part` needs a name".to_owned())),
+        };
+        if step.targets.is_empty() {
+            return Err(fail("it names no instance".to_owned()));
+        }
+        for name in &step.targets {
+            let target = self.find_instance(index, name)?;
+            let breaks = self.instances[target]
+                .spec
+                .mechanics
+                .as_ref()
+                .and_then(|mechanics| mechanics.fracture_of(part.as_deref()));
+            if breaks.is_none() {
+                return Err(fail(match &part {
+                    Some(part) => format!("part `{part}` of `{name}` states no fracture"),
+                    None => format!("`{name}` states no fracture"),
+                }));
+            }
+            self.model.cues.push(Cue {
+                step: index,
+                target,
+                part: part.clone(),
+                time: step.start,
+                energy,
+                at,
+            });
+        }
+        Ok(())
     }
 
     /// Records the wind of a `wind` step.
@@ -666,6 +787,11 @@ impl Compositor<'_> {
                 .map(|cut| cut.part.clone())
                 .collect();
             let first = world.bodies.len();
+            let piece: Option<Vec<Point>> = placed
+                .spec
+                .piece
+                .as_ref()
+                .map(|piece| piece.iter().map(|&[x, y]| Point::new(x, y)).collect());
             let rig = rig::rig(
                 &mut world,
                 &Drawing {
@@ -676,6 +802,7 @@ impl Compositor<'_> {
                     separate: &separate,
                     absent,
                     instance: source,
+                    piece: piece.as_deref(),
                 },
             )
             .map_err(|error| self.mechanics_error(source, error))?;
@@ -837,6 +964,24 @@ impl Compositor<'_> {
                 .collect()
         };
         let mut grain_snapshots = vec![grain_places(&world)];
+        let mut shards = Shards::default();
+        for (&owner, rig) in &rigs {
+            let mechanics = self.instances[owner]
+                .spec
+                .mechanics
+                .as_ref()
+                .expect("a source states mechanics");
+            for (key, region) in &rig.regions {
+                if mechanics.fracture_of(key.as_deref()).is_some() {
+                    for &body in &region.bodies {
+                        shards.breakers.insert(body, (owner, key.clone()));
+                    }
+                }
+            }
+        }
+        let mut fragments: Vec<&Cue> = self.model.cues.iter().collect();
+        fragments.sort_by(|first, second| first.time.total_cmp(&second.time));
+        let mut struck = 0;
 
         let mut cuts: Vec<&Cut> = self.model.cuts.iter().collect();
         cuts.sort_by(|first, second| first.time.total_cmp(&second.time));
@@ -871,8 +1016,18 @@ impl Compositor<'_> {
                         .is_some_and(|name| nested(info, name, &next.part))
                     {
                         for &body in &region.bodies {
+                            if world.bodies[body].retired {
+                                return Err(self.mechanics_error(
+                                    next.source,
+                                    MechanicsError::ReleasedBroken(next.part.clone()),
+                                ));
+                            }
                             world.bodies[body].group = next.piece;
                             world.bodies[body].instance = next.piece;
+                            if let Some(breaker) = shards.breakers.get_mut(&body) {
+                                *breaker =
+                                    (next.piece, key.clone().filter(|name| *name != next.part));
+                            }
                         }
                     }
                 }
@@ -929,19 +1084,124 @@ impl Compositor<'_> {
                     let anchor = world.joints[joint].parent;
                     world.bodies[anchor].keyed = Some(keyed);
                 }
-                world.joints[joint].active =
-                    destinations[index].is_some() && time + 1e-9 < pull.end;
+                world.joints[joint].active = destinations[index].is_some()
+                    && time + 1e-9 < pull.end
+                    && !world.bodies[body].retired;
+            }
+            let mut shot = None;
+            while let Some(next) = fragments
+                .get(struck)
+                .filter(|next| next.time <= time + 1e-9)
+            {
+                let fail = |message: &str| BuildError::Animation {
+                    scene: self.scene.clone(),
+                    step: next.step,
+                    animation: FRAGMENT.to_owned(),
+                    message: format!("`{}` {message}", self.instances[next.target].spec.id),
+                };
+                let (rigged, part) = self
+                    .model
+                    .cuts
+                    .iter()
+                    .find(|cut| cut.piece == next.target)
+                    .map_or((next.target, next.part.clone()), |cut| {
+                        (
+                            cut.source,
+                            next.part.clone().or_else(|| Some(cut.part.clone())),
+                        )
+                    });
+                let rig = &rigs[&rigged];
+                let body = rig
+                    .regions
+                    .get(&part)
+                    .map(|region| region.bodies[0])
+                    .filter(|body| shards.breakers.contains_key(body))
+                    .ok_or_else(|| fail("has broken before the step"))?;
+                let impact = next.at.map_or_else(Point::default, |at| {
+                    let placed = rig.drawing.apply(at);
+                    let drawn = world.bodies[body].drawn;
+                    Point::new(placed.x - drawn.x, placed.y - drawn.y)
+                });
+                let broken = self
+                    .split_body(&world, &shards, body, impact, next.energy)
+                    .ok_or_else(|| fail("takes more energy to break"))?;
+                let pieces = self.shatter(
+                    &mut world,
+                    &mut rigs,
+                    &mut shards,
+                    body,
+                    &broken.cells,
+                    time,
+                )?;
+                showing.extend(pieces.into_iter().map(|piece| (piece, piece)));
+                shot = Some((placings(&world), grain_places(&world)));
+                struck += 1;
             }
             let end = boundary(frame + 1);
+            let mut saved = (!shards.breakers.is_empty()).then(|| world.clone());
             world.frame(time, end - time, frame);
+            while let Some(before) = saved.take() {
+                let mut settled: BTreeMap<(usize, usize), (usize, Blow, f64)> = BTreeMap::new();
+                let mut breaks: Vec<(usize, Break)> = Vec::new();
+                for (&body, blow) in &world.blows {
+                    let pair = (body.min(blow.other), body.max(blow.other));
+                    let spent = settled.get(&pair).map_or(0.0, |(.., spent)| *spent);
+                    let Some(broken) =
+                        self.split_body(&world, &shards, body, blow.at, blow.energy - spent)
+                    else {
+                        continue;
+                    };
+                    settled.entry(pair).or_insert((body, *blow, 0.0)).2 += broken.consumed;
+                    breaks.push((body, broken));
+                }
+                if breaks.is_empty() {
+                    break;
+                }
+                world = before;
+                for (body, blow, consumed) in settled.values() {
+                    world.absorb(*body, blow, *consumed);
+                }
+                for (body, broken) in breaks {
+                    let pieces = self.shatter(
+                        &mut world,
+                        &mut rigs,
+                        &mut shards,
+                        body,
+                        &broken.cells,
+                        time,
+                    )?;
+                    showing.extend(pieces.into_iter().map(|piece| (piece, piece)));
+                }
+                shot = Some((placings(&world), grain_places(&world)));
+                saved = Some(world.clone());
+                world.frame(time, end - time, frame);
+            }
+            if let Some((shot, grains)) = shot {
+                match (snapshots.last_mut(), grain_snapshots.last_mut()) {
+                    (Some(last), Some(last_grains)) if (last.0 - time).abs() < 1e-12 => {
+                        last.1 = shot;
+                        *last_grains = grains;
+                    }
+                    _ => {
+                        snapshots.push((time, shot));
+                        grain_snapshots.push(grains);
+                    }
+                }
+            }
             let inside_now: BTreeMap<usize, usize> = world
                 .bodies
                 .iter()
                 .filter_map(|body| Some((body.group, body.contained?)))
                 .collect();
+            let gone: BTreeSet<usize> = shards
+                .broke
+                .iter()
+                .filter(|broke| broke.part.is_none())
+                .map(|broke| broke.owner)
+                .collect();
             let moved: Vec<(usize, Option<usize>)> = inside_before
                 .keys()
-                .filter(|group| !inside_now.contains_key(group))
+                .filter(|group| !inside_now.contains_key(group) && !gone.contains(group))
                 .map(|&group| (group, None))
                 .chain(
                     inside_now
@@ -1036,6 +1296,55 @@ impl Compositor<'_> {
                 },
             );
         }
+        let base = self.instances.len();
+        for (offset, made) in shards.made.into_iter().enumerate() {
+            let index = base + offset;
+            shown.insert(
+                index,
+                Shown {
+                    rig: index,
+                    regions: rigs[&index]
+                        .regions
+                        .keys()
+                        .map(|key| (key.clone(), key.clone()))
+                        .collect(),
+                    holder: None,
+                    keyed: false,
+                    free: true,
+                    cut: BTreeMap::new(),
+                },
+            );
+            self.assets_used.insert(made.spec.asset.clone());
+            self.instances.push(Placed {
+                key: made.spec.id.clone(),
+                spec: made.spec,
+                asset: made.asset,
+                placement: made.placement,
+                mount: None,
+                from: None,
+            });
+            self.swap(index, made.time, true);
+        }
+        let mut broken_at: BTreeMap<usize, f64> = BTreeMap::new();
+        for broke in shards.broke {
+            match broke.part {
+                Some(part) => {
+                    self.channels.push((
+                        Slot::Part(broke.owner, part.clone()),
+                        swap_channel(broke.time, false),
+                    ));
+                    self.released.push((broke.owner, part.clone(), broke.time));
+                    shown
+                        .get_mut(&broke.owner)
+                        .expect("a part breaks off an instance shown")
+                        .cut
+                        .insert(part, broke.time);
+                }
+                None => {
+                    broken_at.insert(broke.owner, broke.time);
+                }
+            }
+        }
         let crossed = crossings.iter().flat_map(|crossing| {
             crossing
                 .moved
@@ -1099,6 +1408,9 @@ impl Compositor<'_> {
                 },
             );
         }
+        for (group, time) in broken_at {
+            self.swap(showing[&group], time, false);
+        }
 
         for (&index, view) in &shown {
             let rig = &rigs[&view.rig];
@@ -1121,6 +1433,11 @@ impl Compositor<'_> {
                 continue;
             };
             let root = rig.regions[&view.regions[&None]].bodies[0];
+            let snapshots: Vec<&(f64, Vec<Placing>)> = snapshots
+                .iter()
+                .filter(|(_, placings)| placings.len() > root)
+                .collect();
+            let times: Vec<f64> = snapshots.iter().map(|(time, _)| *time).collect();
             let cut_at = |name: &str| {
                 view.cut
                     .iter()
@@ -1394,6 +1711,273 @@ impl Compositor<'_> {
             }
         }
         Ok(())
+    }
+}
+
+impl<'a> Compositor<'a> {
+    /// How body `body` breaks under a blow of `energy` struck at `impact`, an offset from its
+    /// centre of mass as drawn, absent when it cannot break or the blow does not break it.
+    fn split_body(
+        &self,
+        world: &World,
+        shards: &Shards<'a>,
+        body: usize,
+        impact: Point,
+        energy: f64,
+    ) -> Option<Break> {
+        let (owner, part) = shards.breakers.get(&body)?;
+        let spec = match owner.checked_sub(self.instances.len()) {
+            Some(made) => &shards.made[made].spec,
+            None => &self.instances[*owner].spec,
+        };
+        let fracture = spec.mechanics.as_ref()?.fracture_of(part.as_deref())?;
+        let name = part
+            .as_ref()
+            .map_or_else(|| spec.id.clone(), |part| format!("{}-{part}", spec.id));
+        fracture::split(
+            &world.bodies[body].hulls,
+            impact,
+            energy,
+            fracture,
+            fracture::seed(&name),
+        )
+    }
+
+    /// What every piece of the body of instance `owner` drawing `part`, or what it draws outside
+    /// parts when absent, has in common when it breaks at `time`.
+    fn template(
+        &self,
+        shards: &Shards<'a>,
+        owner: usize,
+        part: Option<&str>,
+        time: f64,
+    ) -> Result<Template<'a>, BuildError> {
+        let base = self.instances.len();
+        let (spec, asset, placement) = if let Some(made) = owner.checked_sub(base) {
+            let made = &shards.made[made];
+            (&made.spec, made.asset, made.placement)
+        } else {
+            let rigged = self
+                .model
+                .cuts
+                .iter()
+                .find(|cut| cut.piece == owner)
+                .map_or(owner, |cut| cut.source);
+            let placed = &self.instances[owner];
+            (&placed.spec, placed.asset, self.instances[rigged].placement)
+        };
+        let mechanics = spec
+            .mechanics
+            .as_ref()
+            .expect("only a modelled instance breaks");
+        let mut piece = InstanceSpec {
+            attach: None,
+            inside: None,
+            bodies: None,
+            liquid: None,
+            swing: None,
+            parts: BTreeMap::new(),
+            enters: false,
+            exits: false,
+            mechanics: Some(Mechanics {
+                hold: None,
+                ..mechanics.clone()
+            }),
+            ..spec.clone()
+        };
+        if owner < base {
+            piece.state = self
+                .states
+                .iter()
+                .filter(|change| change.target == owner && change.time <= time)
+                .max_by(|first, second| first.time.total_cmp(&second.time))
+                .map(|change| change.state.clone())
+                .or(piece.state);
+        }
+        let (asset, prefix) = match part {
+            None => (asset, spec.id.clone()),
+            Some(part) => {
+                let name = format!("{}/{part}", spec.asset);
+                let cut = self.part_asset(&spec.asset, part)?;
+                let info = cut.info();
+                piece.mechanics = Some(part_mechanics(mechanics, part, info));
+                piece.released.retain(|gone| info.part(gone).is_some());
+                piece.role = self.part_role(owner, part).map(str::to_owned);
+                piece
+                    .part_roles
+                    .retain(|name, _| name != part && info.part(name).is_some());
+                piece.asset = name;
+                (cut, format!("{}-{part}", spec.id))
+            }
+        };
+        let origin = asset.info().origin;
+        let placement = Placement {
+            at: placement.affine().apply(origin),
+            scale: placement.scale,
+            origin,
+        };
+        piece.at = [placement.at.x, placement.at.y];
+        Ok(Template {
+            spec: piece,
+            asset,
+            placement,
+            prefix,
+        })
+    }
+
+    /// Breaks body `body` into the pieces whose outlines `cells` gives as offsets from its centre
+    /// of mass as drawn, each a free body moving as that point of the broken body moved, of an
+    /// instance after the last the scene holds, and leaves the body standing for nothing.
+    fn shatter(
+        &self,
+        world: &mut World,
+        rigs: &mut BTreeMap<usize, Rig>,
+        shards: &mut Shards<'a>,
+        body: usize,
+        cells: &[Vec<Point>],
+        time: f64,
+    ) -> Result<Vec<usize>, BuildError> {
+        let scene = || self.scene.clone();
+        let (owner, part) = shards
+            .breakers
+            .remove(&body)
+            .expect("only a breakable body breaks");
+        let base = self.instances.len();
+        let Template {
+            spec: mut piece_spec,
+            asset,
+            placement,
+            prefix,
+        } = self.template(shards, owner, part.as_deref(), time)?;
+        let info = asset.info();
+        let affine = placement.affine();
+        let unplaced = affine.inverse().unwrap_or_default();
+        let released = piece_spec.released.clone();
+        let mut shapes = drawn_shapes(&asset.render());
+        shapes.retain(|shape| {
+            !shape
+                .part
+                .as_deref()
+                .is_some_and(|part| released.iter().any(|gone| nested(info, part, gone)))
+        });
+        let breaking = Breaking::of(&world.bodies[body]);
+        world.retire(body);
+        let mechanics = piece_spec
+            .mechanics
+            .take()
+            .expect("a piece states mechanics");
+        let mut pieces = Vec::with_capacity(cells.len());
+        for (number, cell) in cells.iter().enumerate() {
+            let index = base + shards.made.len();
+            let id = format!("{prefix}-{}", number + 1);
+            if !super::usable_id(&id)
+                || self.instances.iter().any(|placed| placed.spec.id == id)
+                || shards.made.iter().any(|made| made.spec.id == id)
+            {
+                return Err(BuildError::PieceId {
+                    scene: scene(),
+                    instance: prefix,
+                    id,
+                });
+            }
+            let outline: Vec<Point> = cell
+                .iter()
+                .map(|offset| {
+                    unplaced.apply(Point::new(
+                        breaking.drawn.x + offset.x,
+                        breaking.drawn.y + offset.y,
+                    ))
+                })
+                .collect();
+            let rig = rig::rig(
+                world,
+                &Drawing {
+                    info,
+                    shapes: &shapes,
+                    mechanics: &mechanics,
+                    placement: affine,
+                    separate: &BTreeSet::new(),
+                    absent: &released,
+                    instance: index,
+                    piece: Some(&outline),
+                },
+            )
+            .expect("a piece rigs as the body it broke from did");
+            let root = rig.root();
+            breaking.carry(&mut world.bodies[root]);
+            shards.breakers.insert(root, (index, None));
+            for gust in &mut world.gusts {
+                if gust.instances.contains(&owner) {
+                    gust.instances.push(index);
+                }
+            }
+            rigs.insert(index, rig);
+            shards.made.push(Made {
+                spec: InstanceSpec {
+                    id,
+                    mechanics: Some(mechanics.clone()),
+                    piece: Some(outline.iter().map(|point| [point.x, point.y]).collect()),
+                    ..piece_spec.clone()
+                },
+                asset,
+                placement,
+                time,
+            });
+            pieces.push(index);
+        }
+        pieces.push(breaking.group);
+        world.exclude_among(&pieces);
+        pieces.pop();
+        shards.broke.push(Broke { owner, part, time });
+        Ok(pieces)
+    }
+}
+
+/// How a body moved as it broke, which each of its pieces carries on, and the group the pieces
+/// start out of contact with where they overlap it.
+#[derive(Clone, Copy)]
+struct Breaking {
+    drawn: Point,
+    placing: Placing,
+    velocity: Point,
+    spin: f64,
+    contained: Option<usize>,
+    group: usize,
+}
+
+impl Breaking {
+    fn of(body: &Body) -> Self {
+        Self {
+            drawn: body.drawn,
+            placing: body.placing,
+            velocity: body.velocity,
+            spin: body.spin,
+            contained: body.contained,
+            group: body.group,
+        }
+    }
+
+    /// Frees `piece` and sets it where and moving as the point of the broken body at its centre
+    /// of mass was and moved.
+    fn carry(self, piece: &mut Body) {
+        let arm = turned(
+            Point::new(piece.drawn.x - self.drawn.x, piece.drawn.y - self.drawn.y),
+            self.placing.angle,
+        );
+        piece.keyed = None;
+        piece.placing = Placing {
+            position: Point::new(
+                self.placing.position.x + arm.x,
+                self.placing.position.y + arm.y,
+            ),
+            angle: self.placing.angle,
+        };
+        piece.velocity = Point::new(
+            self.velocity.x - self.spin * arm.y,
+            self.velocity.y + self.spin * arm.x,
+        );
+        piece.spin = self.spin;
+        piece.contained = self.contained;
     }
 }
 

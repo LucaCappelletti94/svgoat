@@ -727,3 +727,24 @@ fn a_cut_of_an_absent_or_undrawn_part_is_none() {
     let undrawn = Undrawn(svgoat::Asset::info(&asset).clone());
     assert!(svgoat::asset::cut(&undrawn, "arm").unwrap().is_none());
 }
+
+#[test]
+fn releasing_a_part_its_asset_declares_but_never_draws_fails() {
+    let (mut registry, theme) = (registry(), theme());
+    let stand = SvgAsset::parse(STAND).unwrap();
+    registry.register_asset("ghost", Undrawn(svgoat::Asset::info(&stand).clone()));
+    let built = SceneBuilder::new("ghost", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(InstanceSpec::new("ghost", "ghost", [100.0, 200.0]))
+        .step(
+            "release",
+            &["ghost"],
+            0.5,
+            0.5,
+            Params::new().with("part", "arm").with("as", "arm"),
+        )
+        .build();
+    assert!(
+        matches!(&built, Err(BuildError::UnknownAsset { name, .. }) if name == "ghost/arm"),
+        "{built:?}"
+    );
+}

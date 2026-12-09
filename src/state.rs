@@ -130,6 +130,10 @@ pub struct InstanceState {
     /// Where its grains lie and how they move, absent when it is no mass of grains.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heap: Option<Heap>,
+    /// Convex outline in asset units of the piece of its drawing it shows, absent when it shows
+    /// the whole drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<Vec<[f64; 2]>>,
 }
 
 /// An indicator, placeholder display or other overlay on screen.
@@ -307,6 +311,20 @@ fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
         && close(before.draw, after.draw, 0.02)
 }
 
+/// How the bodies of `before` and of `after` move as text, when they move apart.
+fn bodies_difference(
+    before: &InstanceState,
+    after: &InstanceState,
+    tolerance: f64,
+) -> Option<String> {
+    let at_rest = Bodies::default();
+    let (before, after) = (
+        before.bodies.as_ref().unwrap_or(&at_rest),
+        after.bodies.as_ref().unwrap_or(&at_rest),
+    );
+    (!before.close(after, tolerance)).then(|| "bodies move differently".to_owned())
+}
+
 /// How the grains of `before` and of `after` lie and move as text, when they lie or move apart.
 fn grains_difference(
     before: &InstanceState,
@@ -460,12 +478,13 @@ impl SceneState {
                 );
                 continue;
             };
-            if before.asset != after.asset {
-                push(
-                    id,
-                    DifferenceKind::Asset,
-                    format!("{} → {}", before.asset, after.asset),
-                );
+            if before.asset != after.asset || before.piece != after.piece {
+                let change = if before.asset == after.asset {
+                    format!("another piece of {}", before.asset)
+                } else {
+                    format!("{} → {}", before.asset, after.asset)
+                };
+                push(id, DifferenceKind::Asset, change);
                 continue;
             }
             if !close(before.x, after.x, tolerance) || !close(before.y, after.y, tolerance) {
@@ -515,17 +534,8 @@ impl SceneState {
             if let Some(detail) = liquid_difference(before, after, tolerance) {
                 push(id, DifferenceKind::Liquid, detail);
             }
-            let at_rest = Bodies::default();
-            let (before_bodies, after_bodies) = (
-                before.bodies.as_ref().unwrap_or(&at_rest),
-                after.bodies.as_ref().unwrap_or(&at_rest),
-            );
-            if !before_bodies.close(after_bodies, tolerance) {
-                push(
-                    id,
-                    DifferenceKind::Bodies,
-                    "bodies move differently".to_owned(),
-                );
+            if let Some(detail) = bodies_difference(before, after, tolerance) {
+                push(id, DifferenceKind::Bodies, detail);
             }
             if let Some(detail) = grains_difference(before, after, tolerance) {
                 push(id, DifferenceKind::Grains, detail);
@@ -669,6 +679,7 @@ mod tests {
             sediment: None,
             bodies: None,
             heap: None,
+            piece: None,
         }
     }
 
