@@ -303,6 +303,16 @@ pub enum BuildError {
         /// Why.
         error: MechanicsError,
     },
+    /// An instance states a liquid that cannot carry its solid.
+    #[error("scene `{scene}`: instance `{instance}` cannot take its liquid, {error}")]
+    Liquid {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Why.
+        error: crate::liquid::LiquidError,
+    },
     /// An animation needs a part or anchor the target lacks.
     #[error("scene `{scene}`: `{animation}` needs {kind} `{name}` on `{instance}`")]
     MissingPart {

@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
-use crate::liquid::Swing;
+use crate::liquid::{Sediment, Swing};
 use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
 
@@ -120,6 +120,9 @@ pub struct InstanceState {
     /// How the liquid of its `liquid` part moves, absent when it lies still.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swing: Option<Swing>,
+    /// Where the solid the liquid of its `liquid` part carries lies, absent when it carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sediment: Option<Sediment>,
     /// How its bodies move, absent when it states no mechanics or rests in its drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Bodies>,
@@ -298,30 +301,37 @@ fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
         && close(before.draw, after.draw, 0.02)
 }
 
-/// How the liquid of `before` and of `after` move as text, when they move apart.
+/// How the liquid of `before` and of `after` move and where the solid they carry lies as text,
+/// when they differ.
 fn liquid_difference(
     before: &InstanceState,
     after: &InstanceState,
     tolerance: f64,
 ) -> Option<String> {
-    let matched = match (&before.swing, &after.swing) {
+    let moves = match (&before.swing, &after.swing) {
         (None, None) => true,
         (Some(before), Some(after)) => before.close(after, tolerance),
         _ => false,
     };
-    let text = |swing: Option<&Swing>| {
-        swing.map_or_else(
+    let lies = match (&before.sediment, &after.sediment) {
+        (None, None) => true,
+        (Some(before), Some(after)) => before.close(after),
+        _ => false,
+    };
+    let text = |state: &InstanceState| {
+        let moving = state.swing.as_ref().map_or_else(
             || "at rest".to_owned(),
             |swing| format!("tilted {:.1}°", swing.tilt.to_degrees()),
-        )
+        );
+        match &state.sediment {
+            Some(sediment) => format!(
+                "{moving} over a pellet of {:.2} under {:.2} turbid",
+                sediment.pellet, sediment.afloat
+            ),
+            None => moving,
+        }
     };
-    (!matched).then(|| {
-        format!(
-            "liquid {} → {}",
-            text(before.swing.as_ref()),
-            text(after.swing.as_ref())
-        )
-    })
+    (!(moves && lies)).then(|| format!("liquid {} → {}", text(before), text(after)))
 }
 
 /// State group, parent, slot and role bindings that differ, with before and after as text.
@@ -623,6 +633,7 @@ mod tests {
             part_roles: BTreeMap::new(),
             parts: BTreeMap::new(),
             swing: None,
+            sediment: None,
             bodies: None,
         }
     }

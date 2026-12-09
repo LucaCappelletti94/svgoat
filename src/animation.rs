@@ -396,6 +396,8 @@ pub(crate) struct StateChange {
 #[derive(Debug, Default)]
 pub(crate) struct StepOutput {
     pub(crate) channels: Vec<(TargetPath, Channel)>,
+    /// Turns in degrees about the upright axis through each path's pivot, out of the drawing.
+    pub(crate) whirls: Vec<(TargetPath, Channel)>,
     pub(crate) states: Vec<StateChange>,
     pub(crate) overlays: Vec<Overlay>,
     pub(crate) warnings: Vec<String>,
@@ -575,6 +577,15 @@ impl<'a> AnimationContext<'a> {
         self.out
             .channels
             .push((path, Channel::new(prop, Basis::Relative, keys)));
+    }
+
+    /// Turns `path` by the degrees `keys` give about the axis through its pivot along its own
+    /// upright, which lies in the drawing, as a rotor drawn in section turns. Nothing it draws
+    /// moves, while every liquid it carries feels the pull away from that axis.
+    pub fn whirl(&mut self, path: TargetPath, keys: Vec<Key>) {
+        self.out
+            .whirls
+            .push((path, Channel::new(Prop::Rotate, Basis::Relative, keys)));
     }
 
     /// Switches target `index` to `state` at `time`, cross-fading over `fade` seconds.
