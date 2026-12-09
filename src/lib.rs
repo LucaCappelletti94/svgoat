@@ -40,7 +40,7 @@ pub use diagnostic::{
     PlaceError, PullError, ReleaseError, Severity,
 };
 pub use geom::{Point, Rect, ViewBox};
-pub use mechanics::{Bodies, Hinge, Hold, JointState, Mechanics, PartMechanics};
+pub use mechanics::{Bodies, Fracture, Hinge, Hold, JointState, Mechanics, PartMechanics};
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;
 pub use scene::{

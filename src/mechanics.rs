@@ -5,12 +5,14 @@
 //! body weighs its drawn area times its density, a spine is as stiff as its drawn width cubed
 //! times the modulus, and each joint is set so the drawing is the balance of its bodies under
 //! their weights. A joint bent past its yield limit takes a new set and keeps it, stiffening by
-//! the hardening of its material as the set grows.
+//! the hardening of its material as the set grows. A body that states a [`Fracture`] breaks
+//! into pieces under a blow whose energy pays for the cracks between them.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod fracture;
 pub(crate) mod rig;
 pub(crate) mod world;
 
@@ -42,6 +44,9 @@ pub struct Mechanics {
     /// Spring holding the instance to the pose the scene keys for it, rigid when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,
+    /// How the drawing outside its parts breaks under a blow, never when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fracture: Option<Fracture>,
     /// What differs for a part, by part name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<String, PartMechanics>,
@@ -59,6 +64,7 @@ impl Default for Mechanics {
             friction: 0.6,
             restitution: 0.0,
             hold: None,
+            fracture: None,
             parts: BTreeMap::new(),
         }
     }
@@ -129,6 +135,13 @@ impl Mechanics {
         self
     }
 
+    /// Lets the drawing outside its parts break under a blow.
+    #[must_use]
+    pub fn fracture(mut self, fracture: Fracture) -> Self {
+        self.fracture = Some(fracture);
+        self
+    }
+
     /// Sets the mass per square scene unit of what `part` draws outside its own parts.
     #[must_use]
     pub fn part_density(mut self, part: impl Into<String>, density: f64) -> Self {
@@ -165,6 +178,13 @@ impl Mechanics {
         self
     }
 
+    /// Lets `part`, which draws no spine and swings on no hinge, break off under a blow.
+    #[must_use]
+    pub fn part_fracture(mut self, part: impl Into<String>, fracture: Fracture) -> Self {
+        self.parts.entry(part.into()).or_default().fracture = Some(fracture);
+        self
+    }
+
     /// Mass per square scene unit of what `part` draws outside its own parts.
     pub(crate) fn density_of(&self, part: Option<&str>) -> f64 {
         self.part(part)
@@ -198,6 +218,14 @@ impl Mechanics {
         self.parts.get(part).and_then(|own| own.hinge)
     }
 
+    /// How `part` breaks, or the drawing outside parts when `part` is absent.
+    pub(crate) fn fracture_of(&self, part: Option<&str>) -> Option<Fracture> {
+        match part {
+            Some(name) => self.parts.get(name).and_then(|own| own.fracture),
+            None => self.fracture,
+        }
+    }
+
     fn part(&self, part: Option<&str>) -> Option<&PartMechanics> {
         part.and_then(|name| self.parts.get(name))
     }
@@ -222,6 +250,33 @@ pub struct PartMechanics {
     /// Joint on its pivot, when it draws no spine and should swing rather than stay welded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hinge: Option<Hinge>,
+    /// How it breaks off and apart under a blow, never when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fracture: Option<Fracture>,
+}
+
+/// How a body breaks under a blow, into pieces whose cracks the energy of the blow pays for.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fracture {
+    /// Energy one scene unit of crack takes, the blow's energy being half the reduced mass of the
+    /// two bodies times the square of the speed at which they close.
+    pub toughness: f64,
+    /// Side in scene units of the square whose area is the least a piece paints, a body breaking
+    /// only into pieces at least that large and a piece too small to halve so breaking no more.
+    pub smallest: f64,
+}
+
+impl Fracture {
+    /// A body taking `toughness` per scene unit of crack, its pieces painting at least `smallest`
+    /// squared.
+    #[must_use]
+    pub fn new(toughness: f64, smallest: f64) -> Self {
+        Self {
+            toughness,
+            smallest,
+        }
+    }
 }
 
 /// A joint on a part's pivot letting it swing.

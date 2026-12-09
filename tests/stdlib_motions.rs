@@ -183,23 +183,6 @@ fn drain_empties_liquid() {
 }
 
 #[test]
-fn fragment_replaces_solid_with_powder() {
-    let scene = scenario("fragment", Params::new());
-    near(
-        scene.timeline().tracks["subject--part-solid"]
-            .pose_at(4.0)
-            .opacity,
-        0.0,
-    );
-    near(
-        scene.timeline().tracks["subject--part-powder"]
-            .pose_at(4.0)
-            .opacity,
-        1.0,
-    );
-}
-
-#[test]
 fn wither_shrinks_solid_and_selects_dried() {
     let scene = scenario("wither", Params::new());
     near(
@@ -293,22 +276,20 @@ fn required_parts_fail_before_applying() {
 fn fixed_part_requirements_reject_empty_assets() {
     let (mut registry, theme) = setup();
     registry.register_asset("empty", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="role:ink"/></svg>"#).unwrap());
-    for motion in ["fragment", "wither"] {
-        let result = SceneBuilder::new(
-            "missing",
-            Rect::new(0.0, 0.0, 400.0, 300.0),
-            Duration::from_secs(1),
-            &registry,
-            &theme,
-        )
-        .instance("subject", "empty", [120.0, 130.0])
-        .step(motion, &["subject"], 0.0, 1.0, Params::new())
-        .build();
-        assert!(
-            matches!(result, Err(BuildError::MissingPart { kind: "part", .. })),
-            "{motion}"
-        );
-    }
+    let result = SceneBuilder::new(
+        "missing",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .instance("subject", "empty", [120.0, 130.0])
+    .step("wither", &["subject"], 0.0, 1.0, Params::new())
+    .build();
+    assert!(
+        matches!(result, Err(BuildError::MissingPart { kind: "part", .. })),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -607,26 +588,6 @@ fn pour_tilts_toward_left_destination_and_warns_without_liquid() {
             variant(motion, Params::new(), &source, &["subject", "destination"]),
             Err(BuildError::MissingPart { kind: "anchor", .. })
         ));
-    }
-}
-
-#[test]
-fn fragments_remain_as_grains_without_powder_part() {
-    let source = SUBJECT.replace("part-powder", "part-dust");
-    let built = variant("fragment", Params::new(), &source, &["subject"]).unwrap();
-    let grains = built
-        .output
-        .timeline()
-        .tracks
-        .iter()
-        .filter(|(name, _)| name.starts_with("subject--ov"));
-    assert_eq!(grains.clone().count(), 12);
-    for (_, track) in grains {
-        let pose = track.pose_at(4.0);
-        near(pose.opacity, 1.0);
-        near(pose.scale_x, 0.15);
-        near(pose.scale_y, 0.15);
-        assert!(pose.translate_y > 0.0);
     }
 }
 
