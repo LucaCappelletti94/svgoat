@@ -620,25 +620,21 @@ impl Compositor<'_> {
                         .as_deref()
                         .is_some_and(|name| nested(info, name, LIQUID_PART))
                 };
-                if let Some(order) = shapes
+                let order = shapes
                     .iter()
                     .find(|shape| in_liquid(shape))
-                    .map(|shape| shape.order)
-                {
-                    shapes.retain(|shape| !in_liquid(shape));
-                    let slot = Slot::Part(source, LIQUID_PART.to_owned());
-                    let poured = vessel.within(&Self::liquid_bounds(&tracks, &slot, part, 0.0));
-                    if poured.len() >= 3 {
-                        shapes.push(DrawnShape {
-                            order,
-                            part: Some(LIQUID_PART.to_owned()),
-                            transform: Affine::default(),
-                            filled: true,
-                            stroke: 0.0,
-                            runs: vec![(poured, true)],
-                        });
-                    }
-                }
+                    .map_or(0, |shape| shape.order);
+                shapes.retain(|shape| !in_liquid(shape));
+                let slot = Slot::Part(source, LIQUID_PART.to_owned());
+                let poured = vessel.within(&Self::liquid_bounds(&tracks, &slot, part, 0.0));
+                shapes.push(DrawnShape {
+                    order,
+                    part: Some(LIQUID_PART.to_owned()),
+                    transform: Affine::default(),
+                    filled: true,
+                    stroke: 0.0,
+                    runs: vec![(poured, true)],
+                });
                 mechanics
                     .parts
                     .entry(LIQUID_PART.to_owned())

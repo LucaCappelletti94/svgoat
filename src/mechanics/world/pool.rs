@@ -51,9 +51,10 @@ pub(crate) struct Pool {
     impulses: Vec<(Point, Point)>,
 }
 
-/// Area, centroid, and second moment about the centroid of the polygon `polygon`.
-fn moments(polygon: &[Point]) -> (f64, Point, f64) {
-    let origin = polygon[0];
+/// Area, centroid, and second moment about the centroid of the polygon `polygon`, absent when it
+/// encloses no area.
+fn moments(polygon: &[Point]) -> Option<(f64, Point, f64)> {
+    let &origin = polygon.first()?;
     let (mut twice, mut x, mut y, mut spread) = (0.0, 0.0, 0.0, 0.0);
     for (&corner, &next) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
         let (start, end) = (sub(corner, origin), sub(next, origin));
@@ -70,16 +71,15 @@ fn moments(polygon: &[Point]) -> (f64, Point, f64) {
             * cross;
     }
     let area = twice / 2.0;
-    if area.abs() <= 1e-12 {
-        return (0.0, origin, 0.0);
-    }
-    let centre = Point::new(x / (6.0 * area), y / (6.0 * area));
-    let about = spread / 12.0 - area * (centre.x * centre.x + centre.y * centre.y);
-    (
-        area.abs(),
-        Point::new(origin.x + centre.x, origin.y + centre.y),
-        about.abs(),
-    )
+    (area.abs() > 1e-9).then(|| {
+        let centre = Point::new(x / (6.0 * area), y / (6.0 * area));
+        let about = spread / 12.0 - area * (centre.x * centre.x + centre.y * centre.y);
+        (
+            area.abs(),
+            Point::new(origin.x + centre.x, origin.y + centre.y),
+            about.abs(),
+        )
+    })
 }
 
 impl Pool {
@@ -116,39 +116,27 @@ impl Pool {
                 (after.y - 2.0 * now.y + before.y) / squared,
             )
         };
-        let (acceleration, turn) = match carrier.keyed.as_deref() {
-            Some(keyed) if !keyed.is_empty() => {
-                let keyed_at = |index: usize| keyed[index.min(keyed.len() - 1)];
-                let (before, now, after) = (
-                    keyed_at(frame.saturating_sub(1)),
-                    keyed_at(frame),
-                    keyed_at(frame + 1),
-                );
-                let span = World::FRAME * {
-                    let steps = (frame + 1).min(keyed.len() - 1) - frame.saturating_sub(1);
-                    f64::from(u32::try_from(steps).unwrap_or(u32::MAX))
-                };
-                (
-                    bent(at(before), at(now), at(after)),
-                    if span > 0.0 {
-                        (after.angle - before.angle) / span
-                    } else {
-                        0.0
-                    },
-                )
-            }
-            _ => {
-                let now = at(carrier.placing);
-                let [older, old] = self.trail.unwrap_or_else(|| {
-                    let speed = carrier.velocity_at(sub(now, carrier.placing.position));
-                    [
-                        sub(now, scaled(speed, 2.0 * World::FRAME)),
-                        sub(now, scaled(speed, World::FRAME)),
-                    ]
-                });
-                self.trail = Some([old, now]);
-                (bent(older, old, now), carrier.spin)
-            }
+        let (acceleration, turn) = if let Some(keyed) = &carrier.keyed {
+            debug_assert!(keyed.len() >= 2, "a placing per frame boundary");
+            let keyed_at = |index: usize| keyed[index.min(keyed.len() - 1)];
+            let (first, last) = (frame.saturating_sub(1), (frame + 1).min(keyed.len() - 1));
+            let (before, now, after) = (keyed_at(first), keyed_at(frame), keyed_at(last));
+            let span = World::FRAME * f64::from(u32::try_from(last - first).unwrap_or(u32::MAX));
+            (
+                bent(at(before), at(now), at(after)),
+                (after.angle - before.angle) / span,
+            )
+        } else {
+            let now = at(carrier.placing);
+            let [older, old] = self.trail.unwrap_or_else(|| {
+                let speed = carrier.velocity_at(sub(now, carrier.placing.position));
+                [
+                    sub(now, scaled(speed, 2.0 * World::FRAME)),
+                    sub(now, scaled(speed, World::FRAME)),
+                ]
+            });
+            self.trail = Some([old, now]);
+            (bent(older, old, now), carrier.spin)
         };
         let pull = Pull::new(self.liquid.gravity, acceleration, turn);
         let frame_map = map(carrier.placing);
@@ -210,13 +198,10 @@ impl Pool {
     /// Lifts and holds back each body lying in the liquid over a substep of `step` seconds, by
     /// what of it lies under the surface, and pushes the body carrying the liquid back.
     pub(crate) fn press(&mut self, bodies: &mut [Body], step: f64) {
-        let Some(readied) = self
+        let readied = self
             .readied
             .as_ref()
-            .filter(|readied| !readied.region.is_empty())
-        else {
-            return;
-        };
+            .expect("the world readies its pools before it steps");
         let carrier = self.holder.body;
         let placing = bodies[carrier].placing;
         let region: Vec<Point> = readied
@@ -234,14 +219,9 @@ impl Pool {
                 continue;
             }
             for hull in bodies[index].placed_hulls() {
-                let piece = clip_convex(&region, &hull);
-                if piece.len() < 3 {
+                let Some((area, centre, spread)) = moments(&clip_convex(&region, &hull)) else {
                     continue;
-                }
-                let (area, centre, spread) = moments(&piece);
-                if area <= 1e-9 {
-                    continue;
-                }
+                };
                 let offset = sub(centre, bodies[index].placing.position);
                 let held = sub(centre, bodies[carrier].placing.position);
                 let lifted = scaled(lift, area * step);
@@ -252,37 +232,31 @@ impl Pool {
                     bodies[carrier].velocity_at(held),
                 );
                 let speed = length(relative);
-                if speed > 1e-12 {
-                    let direction = scaled(relative, 1.0 / speed);
-                    let weight = bodies[index].weight(offset, direction)
-                        + bodies[carrier].weight(held, direction);
-                    let rate = drag * area;
-                    let impulse = if weight > 1e-12 {
-                        speed * -(-rate * weight * step).exp_m1() / weight
-                    } else {
-                        rate * speed * step
-                    };
-                    let slowed = scaled(direction, impulse);
-                    bodies[index].kick(offset, scaled(slowed, -1.0));
-                    bodies[carrier].kick(held, slowed);
-                    self.impulses.push((centre, slowed));
-                }
+                let direction = scaled(relative, 1.0 / speed.max(f64::MIN_POSITIVE));
+                let weight = bodies[index].weight(offset, direction)
+                    + bodies[carrier].weight(held, direction);
+                debug_assert!(weight > 0.0, "a body lying in a liquid moves free");
+                let impulse = speed * -(-drag * area * weight * step).exp_m1() / weight;
+                let slowed = scaled(direction, impulse);
+                bodies[index].kick(offset, scaled(slowed, -1.0));
+                bodies[carrier].kick(held, slowed);
+                self.impulses.push((centre, slowed));
                 let turning = bodies[index].spin - bodies[carrier].spin;
                 let inverse = bodies[index].inverse_inertia() + bodies[carrier].inverse_inertia();
-                if inverse > 0.0 {
-                    let held_back = turning * -(-drag * spread * inverse * step).exp_m1() / inverse;
-                    bodies[index].spin -= held_back * bodies[index].inverse_inertia();
-                    bodies[carrier].spin += held_back * bodies[carrier].inverse_inertia();
-                }
+                debug_assert!(inverse > 0.0, "a body lying in a liquid turns free");
+                let held_back = turning * -(-drag * spread * inverse * step).exp_m1() / inverse;
+                bodies[index].spin -= held_back * bodies[index].inverse_inertia();
+                bodies[carrier].spin += held_back * bodies[carrier].inverse_inertia();
             }
         }
     }
 
     /// Moves the swing on over a frame of `length` seconds under the pushes of the bodies.
     pub(crate) fn advance(&mut self, length: f64) {
-        let Some(readied) = &self.readied else {
-            return;
-        };
+        let readied = self
+            .readied
+            .as_ref()
+            .expect("the world readies its pools before it steps");
         let pushes: Vec<Push> = self
             .impulses
             .drain(..)
@@ -323,7 +297,7 @@ mod tests {
         let mut reversed = square;
         reversed.reverse();
         for polygon in [square, reversed] {
-            let (area, centre, spread) = moments(&polygon);
+            let (area, centre, spread) = moments(&polygon).expect("A square encloses area.");
             assert!((area - 16.0).abs() < 1e-9, "{area}");
             assert!(centre.distance(Point::new(4.0, 4.0)) < 1e-9, "{centre:?}");
             assert!((spread - 16.0 * 32.0 / 12.0).abs() < 1e-9, "{spread}");

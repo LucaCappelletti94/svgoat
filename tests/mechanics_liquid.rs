@@ -9,8 +9,8 @@ use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Track;
 use svgoat::{
-    Built, InstanceSpec, Mechanics, Params, Point, Rect, Registry, Scene, SceneBuilder,
-    StandardScene, SvgAsset, Theme,
+    BuildError, Built, Hold, InstanceSpec, Mechanics, MechanicsError, Params, Point, Rect,
+    Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
 const WIDTH: f64 = 41.0;
@@ -65,17 +65,16 @@ fn beaker(full: f64, liquid: Liquid) -> InstanceSpec {
         .mechanics(Mechanics::default())
 }
 
-/// A scene of `seconds` in which `beaker` stands still and, when `density` is given, a disc of
-/// that density is let go at `x`, 100 units down the frame.
-fn dropped(
+/// A scene of `seconds` in which `beaker` stands still and, when `disc` gives a density and
+/// where its centre starts, a disc of that density is let go there.
+fn scene(
     beaker: InstanceSpec,
-    density: Option<f64>,
-    x: f64,
+    disc: Option<(f64, [f64; 2])>,
     seconds: f64,
-) -> Built<StandardScene> {
+) -> Result<Built<StandardScene>, BuildError> {
     let theme = theme();
     let mut registry = Registry::standard();
-    registry.register_asset("disc", disc());
+    registry.register_asset("disc", self::disc());
     let mut builder = SceneBuilder::new(
         "sink",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -84,15 +83,31 @@ fn dropped(
         &theme,
     )
     .instance_spec(beaker);
-    if let Some(density) = density {
+    if let Some((density, at)) = disc {
         builder = builder
             .instance_spec(
-                InstanceSpec::new("disc", "disc", [x, 100.0])
+                InstanceSpec::new("disc", "disc", at)
                     .mechanics(Mechanics::default().density(density)),
             )
             .step("release", &["disc"], 0.0, 0.0, Params::new());
     }
-    builder.build().expect("The scene builds.")
+    builder.build()
+}
+
+/// A scene of `seconds` in which `beaker` stands still and, when `density` is given, a disc of
+/// that density is let go at `x`, 100 units down the frame.
+fn dropped(
+    beaker: InstanceSpec,
+    density: Option<f64>,
+    x: f64,
+    seconds: f64,
+) -> Built<StandardScene> {
+    scene(
+        beaker,
+        density.map(|density| (density, [x, 100.0])),
+        seconds,
+    )
+    .expect("The scene builds.")
 }
 
 /// The track of the copy of the disc that lies in the beaker.
@@ -169,21 +184,92 @@ fn a_heavy_disc_reaches_the_floor_later_through_a_liquid_than_through_an_empty_b
     }
 }
 
+/// Share of the area of the disc under the surface when `scene` ends at `seconds`.
+fn share_under(scene: &StandardScene, seconds: f64) -> f64 {
+    let surface = 280.0 + 2.0 * (level(scene, seconds) - 58.0);
+    let depth = (centre(scene).y + 12.0 - surface).clamp(0.0, 24.0);
+    let angle = 2.0 * ((12.0 - depth) / 12.0).acos();
+    (angle - angle.sin()) / (2.0 * PI)
+}
+
 #[test]
 fn a_light_disc_floats_with_its_share_of_area_under_the_surface() {
     let scene = dropped(beaker(0.6, Liquid::default()), Some(0.05), 197.0, 5.0).output;
-    let surface = 280.0 + 2.0 * (level(&scene, 5.0) - 58.0);
-    let depth = (centre(&scene).y + 12.0 - surface).clamp(0.0, 24.0);
-    let angle = 2.0 * ((12.0 - depth) / 12.0).acos();
-    let share = (angle - angle.sin()) / (2.0 * PI);
+    let share = share_under(&scene, 5.0);
     assert!(
         (0.04..=0.06).contains(&share),
-        "the disc lies {depth} units deep, {share} of it under the surface"
+        "{share} of the disc lies under the surface"
     );
     assert_eq!(
         scene.exit_state().instances["disc"].inside.as_deref(),
         Some("beaker")
     );
+}
+
+#[test]
+fn a_light_disc_let_go_under_the_surface_rises_to_float_on_it() {
+    let scene = scene(
+        beaker(0.6, Liquid::default()),
+        Some((0.05, [197.0, 255.0])),
+        5.0,
+    )
+    .expect("The scene builds.")
+    .output;
+    let share = share_under(&scene, 5.0);
+    assert!(
+        (0.04..=0.06).contains(&share),
+        "{share} of the disc lies under the surface"
+    );
+}
+
+#[test]
+fn a_held_beaker_gives_more_under_a_heavier_disc_floating_in_it() {
+    let give = |density: f64| {
+        let held = beaker(0.6, Liquid::default())
+            .mechanics(Mechanics::default().hold(Hold::new(2.0, 0.5)));
+        let scene = dropped(held, Some(density), 197.0, 4.0).output;
+        assert!(
+            share_under(&scene, 4.0) < 0.9,
+            "the disc of density {density} floats"
+        );
+        scene.timeline().tracks["beaker"].pose_at(4.0).translate_y
+    };
+    let (light, heavier) = (give(0.1), give(0.6));
+    assert!(
+        heavier > light + 0.1,
+        "the beaker gives {light} under the light disc and {heavier} under the heavier one"
+    );
+}
+
+#[test]
+fn a_liquid_out_of_range_fails_the_build() {
+    for (liquid, setting) in [
+        (
+            Liquid {
+                density: 0.0,
+                ..Liquid::default()
+            },
+            "liquid.density",
+        ),
+        (
+            Liquid {
+                drag: -1.0,
+                ..Liquid::default()
+            },
+            "liquid.drag",
+        ),
+    ] {
+        assert!(
+            matches!(
+                scene(beaker(0.6, liquid), None, 1.0),
+                Err(BuildError::Mechanics {
+                    error: MechanicsError::OutOfRange(failing),
+                    ..
+                }) if failing == setting
+            ),
+            "{setting}"
+        );
+    }
 }
 
 #[test]
