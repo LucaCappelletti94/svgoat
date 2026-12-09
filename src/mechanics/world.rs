@@ -209,6 +209,7 @@ pub(crate) struct Joint {
     pub(crate) linear_damping: f64,
     /// Inverse of the rotational stiffness.
     pub(crate) compliance: f64,
+    /// Damps how fast the child turns from its set, not how fast the set itself moves.
     pub(crate) damping: f64,
     /// Radians the child rests at from the parent, unloaded.
     pub(crate) set: f64,
@@ -216,6 +217,8 @@ pub(crate) struct Joint {
     pub(crate) rest: f64,
     /// Radians from its set past which it takes a new one.
     pub(crate) yield_angle: f64,
+    /// Radians per second its set moved over the last substep.
+    pub(crate) flow: f64,
     /// Turn against a new set as a fraction of the turn the set itself moves, from its hardening.
     pub(crate) hardening: f64,
     pub(crate) active: bool,
@@ -570,6 +573,8 @@ pub(crate) struct World {
     /// Pairs of bodies drawn overlapping, not touching until they come apart.
     excluded: BTreeSet<(usize, usize)>,
     candidates: Vec<(usize, usize)>,
+    /// Damping of each tree of bodies the active joints hold together, over this frame.
+    dampers: Vec<Damper>,
 }
 
 impl World {
@@ -647,12 +652,30 @@ impl World {
             .map(|body| body.placing.position)
             .collect();
         let step = length / f64::from(SUBSTEPS);
+        self.dampers = self.dampers(step);
         for substep in 0..SUBSTEPS {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
             self.substep(time + step * f64::from(substep), step, frame, progress);
         }
         self.leave_containers();
         self.enter_containers(&before);
+    }
+
+    /// Damping of each tree of bodies the active joints hold together, for substeps of `step`
+    /// seconds, built from where the bodies are now.
+    fn dampers(&self, step: f64) -> Vec<Damper> {
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.bodies.len()];
+        let mut held = vec![false; self.bodies.len()];
+        for (index, joint) in self.joints.iter().enumerate() {
+            if joint.active {
+                children[joint.parent].push(index);
+                held[joint.child] = true;
+            }
+        }
+        (0..self.bodies.len())
+            .filter(|&root| !held[root] && !children[root].is_empty())
+            .filter_map(|root| Damper::new(&self.bodies, &self.joints, &children, root, step))
+            .collect()
     }
 
     fn substep(&mut self, time: f64, step: f64, frame: usize, progress: f64) {
@@ -696,21 +719,24 @@ impl World {
             );
             body.spin = (body.placing.angle - body.previous.angle) / step;
         }
-        for index in 0..self.joints.len() {
-            self.damp_joint(index, step);
+        for damper in &self.dampers {
+            damper.damp(&mut self.bodies, &self.joints, step);
         }
         for contact in &contacts {
             self.rub(contact, step);
         }
         for joint in &mut self.joints {
+            joint.flow = 0.0;
             if !joint.active || !joint.yield_angle.is_finite() {
                 continue;
             }
             let excess =
                 joint.angle(&self.bodies) - joint.set - joint.hardening * (joint.set - joint.rest);
             if excess.abs() > joint.yield_angle {
-                joint.set +=
+                let moved =
                     (excess - excess.signum() * joint.yield_angle) / (1.0 + joint.hardening);
+                joint.set += moved;
+                joint.flow = moved / step;
             }
         }
     }
@@ -748,39 +774,6 @@ impl World {
         let turn = -(joint.angle(&self.bodies) - joint.set) / (weight + softness);
         self.bodies[child].placing.angle += turn * self.bodies[child].inverse_inertia();
         self.bodies[parent].placing.angle -= turn * self.bodies[parent].inverse_inertia();
-    }
-
-    fn damp_joint(&mut self, index: usize, step: f64) {
-        let joint = &self.joints[index];
-        if !joint.active {
-            return;
-        }
-        let (parent, child) = (joint.parent, joint.child);
-        let weight = self.bodies[parent].inverse_inertia() + self.bodies[child].inverse_inertia();
-        let relative = joint.speed(&self.bodies);
-        let impulse = -joint.damping * step * relative / (1.0 + joint.damping * step * weight);
-        self.bodies[child].spin += impulse * self.bodies[child].inverse_inertia();
-        self.bodies[parent].spin -= impulse * self.bodies[parent].inverse_inertia();
-        if joint.linear_damping > 0.0 {
-            let (parent_offset, child_offset) = (
-                turned(joint.parent_anchor, self.bodies[parent].placing.angle),
-                turned(joint.child_anchor, self.bodies[child].placing.angle),
-            );
-            let relative = sub(
-                self.bodies[child].velocity_at(child_offset),
-                self.bodies[parent].velocity_at(parent_offset),
-            );
-            let speed = length(relative);
-            if speed > 1e-12 {
-                let normal = scaled(relative, 1.0 / speed);
-                let weight = self.bodies[parent].weight(parent_offset, normal)
-                    + self.bodies[child].weight(child_offset, normal);
-                let rate = joint.linear_damping * step;
-                let impulse = scaled(normal, -rate * speed / (1.0 + rate * weight));
-                self.bodies[child].kick(child_offset, impulse);
-                self.bodies[parent].kick(parent_offset, scaled(impulse, -1.0));
-            }
-        }
     }
 
     /// Points where bodies press together now.
@@ -982,6 +975,203 @@ impl World {
             }
         }
     }
+}
+
+/// One way a tree of bodies held by joints moves.
+#[derive(Debug, Clone)]
+struct Way {
+    /// Joint that gives this way, none for a whole tree no keyed body holds.
+    joint: Option<usize>,
+    /// Unit direction it slides what it moves, or none where it turns it about `point`.
+    along: Option<Point>,
+    point: Point,
+    damping: f64,
+}
+
+impl Way {
+    /// Velocity and spin it gives a body at `position` moving one unit its way.
+    fn motion(&self, position: Point) -> (Point, f64) {
+        if let Some(along) = self.along {
+            (along, 0.0)
+        } else {
+            let arm = sub(position, self.point);
+            (Point::new(-arm.y, arm.x), 1.0)
+        }
+    }
+}
+
+/// Damping of the joints of one tree of bodies, the tree moving only the ways its joints let it,
+/// so each joint's damping meets the inertia it swings.
+#[derive(Debug, Clone)]
+struct Damper {
+    ways: Vec<Way>,
+    /// Each body of the tree, where it lay as the damper was built, and the ways that move it.
+    bodies: Vec<(usize, Point, Vec<usize>)>,
+    /// Lower triangle, row by row, of the Cholesky factor of the inertia of the tree over its ways
+    /// plus its damping over a substep.
+    factor: Vec<f64>,
+}
+
+impl Damper {
+    /// Damping of the tree of `bodies` held from `root` through the joints each body is the
+    /// parent of, `children`, over substeps of `step` seconds, none when nothing damps it.
+    fn new(
+        bodies: &[Body],
+        joints: &[Joint],
+        children: &[Vec<usize>],
+        root: usize,
+        step: f64,
+    ) -> Option<Self> {
+        let mut ways = Vec::new();
+        if bodies[root].keyed.is_none() {
+            let point = bodies[root].placing.position;
+            for along in [Some(Point::new(1.0, 0.0)), Some(Point::new(0.0, 1.0)), None] {
+                ways.push(Way {
+                    joint: None,
+                    along,
+                    point,
+                    damping: 0.0,
+                });
+            }
+        }
+        let mut moved: Vec<(usize, Point, Vec<usize>)> = vec![(
+            root,
+            bodies[root].placing.position,
+            (0..ways.len()).collect(),
+        )];
+        let mut next = 0;
+        while let Some((body, _, carried)) = moved.get(next) {
+            let (body, carried): (usize, Vec<usize>) = (*body, carried.clone());
+            for &index in &children[body] {
+                let joint = &joints[index];
+                let child = &bodies[joint.child];
+                let point = add(
+                    child.placing.position,
+                    turned(joint.child_anchor, child.placing.angle),
+                );
+                let mut own = carried.clone();
+                let mut give = |along: Option<Point>, damping: f64| {
+                    own.push(ways.len());
+                    ways.push(Way {
+                        joint: Some(index),
+                        along,
+                        point,
+                        damping,
+                    });
+                };
+                if joint.linear_compliance > 0.0 {
+                    give(Some(Point::new(1.0, 0.0)), joint.linear_damping);
+                    give(Some(Point::new(0.0, 1.0)), joint.linear_damping);
+                }
+                if joint.compliance > 0.0 {
+                    give(None, joint.damping);
+                }
+                moved.push((joint.child, child.placing.position, own));
+            }
+            next += 1;
+        }
+        if ways.iter().all(|way| way.damping <= 0.0) {
+            return None;
+        }
+        let count = ways.len();
+        let mut matrix = vec![0.0; count * count];
+        for (body, position, carried) in &moved {
+            let body = &bodies[*body];
+            for &first in carried {
+                let (velocity, spin) = ways[first].motion(*position);
+                for &second in carried {
+                    let (other, turn) = ways[second].motion(*position);
+                    matrix[first * count + second] +=
+                        body.mass * dot(velocity, other) + body.inertia * spin * turn;
+                }
+            }
+        }
+        for (index, way) in ways.iter().enumerate() {
+            matrix[index * count + index] += step * way.damping;
+        }
+        let factor = cholesky(matrix, count)?;
+        Some(Self {
+            ways,
+            bodies: moved,
+            factor,
+        })
+    }
+
+    /// Slows the ways the joints of the tree give by their damping over a substep of `step`
+    /// seconds, the whole tree answering.
+    fn damp(&self, bodies: &mut [Body], joints: &[Joint], step: f64) {
+        let mut change: Vec<f64> = self
+            .ways
+            .iter()
+            .map(|way| {
+                let Some(index) = way.joint.filter(|_| way.damping > 0.0) else {
+                    return 0.0;
+                };
+                let joint = &joints[index];
+                let rate = match way.along {
+                    Some(along) => {
+                        let (parent, child) = (&bodies[joint.parent], &bodies[joint.child]);
+                        dot(
+                            sub(
+                                child.velocity_at(turned(joint.child_anchor, child.placing.angle)),
+                                parent
+                                    .velocity_at(turned(joint.parent_anchor, parent.placing.angle)),
+                            ),
+                            along,
+                        )
+                    }
+                    None => joint.speed(bodies) - joint.flow,
+                };
+                -step * way.damping * rate
+            })
+            .collect();
+        let count = self.ways.len();
+        for row in 0..count {
+            let known: f64 = (0..row)
+                .map(|column| self.factor[row * count + column] * change[column])
+                .sum();
+            change[row] = (change[row] - known) / self.factor[row * count + row];
+        }
+        for row in (0..count).rev() {
+            let known: f64 = (row + 1..count)
+                .map(|below| self.factor[below * count + row] * change[below])
+                .sum();
+            change[row] = (change[row] - known) / self.factor[row * count + row];
+        }
+        for (body, position, carried) in &self.bodies {
+            let body = &mut bodies[*body];
+            for &way in carried {
+                let (velocity, spin) = self.ways[way].motion(*position);
+                body.velocity = add(body.velocity, scaled(velocity, change[way]));
+                body.spin += spin * change[way];
+            }
+        }
+    }
+}
+
+/// Lower Cholesky factor, row by row, of the symmetric `count` by `count` matrix `matrix`, none
+/// when it is not positive definite.
+fn cholesky(mut matrix: Vec<f64>, count: usize) -> Option<Vec<f64>> {
+    for row in 0..count {
+        for column in 0..=row {
+            let known: f64 = (0..column)
+                .map(|inner| matrix[row * count + inner] * matrix[column * count + inner])
+                .sum();
+            let value = matrix[row * count + column] - known;
+            matrix[row * count + column] = if row == column {
+                if value <= 0.0 || !value.is_finite() {
+                    return None;
+                }
+                value.sqrt()
+            } else {
+                value / matrix[column * count + column]
+            };
+        }
+        for column in row + 1..count {
+            matrix[row * count + column] = 0.0;
+        }
+    }
+    Some(matrix)
 }
 
 /// Whether the segment from `from` to `to` meets the segment from `start` to `end`.
