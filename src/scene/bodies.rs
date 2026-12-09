@@ -9,12 +9,15 @@ use super::{
     thinned, thinned_by,
 };
 use crate::animation::{Placement, parse_easing};
-use crate::asset::{Asset, AssetInfo, drawn_shapes, shape_outline, transform_scale};
+use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
+use crate::liquid::{LIQUID_PART, Sloshing, Surface};
 use crate::mechanics::fracture::{self, Break};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
-use crate::mechanics::world::{Blow, Body, Container, Gust, Placing, World, turned, walls};
+use crate::mechanics::world::{
+    Blow, Body, Container, Gust, Holder, Placing, Pool, World, turned, walls,
+};
 use crate::mechanics::{Bodies, JointState, Mechanics};
 use crate::params::{ParamValue, Params};
 use crate::time::Easing;
@@ -172,6 +175,9 @@ pub(super) struct Model {
     pub(super) bends: BTreeMap<usize, Vec<Bend>>,
     /// How the bodies of each modelled instance move at the start and at the end.
     pub(super) states: BTreeMap<usize, (Option<Bodies>, Option<Bodies>)>,
+    /// Times of the keys of the model, and the surfaces of the liquid of each modelled container
+    /// at them with how it moves at the end, by instance.
+    pub(super) liquids: BTreeMap<usize, (Vec<f64>, Sloshing)>,
 }
 
 /// The mechanics of `mechanics` that bear on part `part` drawn alone as `info`, the part's own
@@ -620,8 +626,14 @@ impl Compositor<'_> {
         Ok(())
     }
 
+    /// Whether `part` of instance `index` is the liquid of a container, which the model never
+    /// moves and whose pose states how much of it there is.
+    fn liquid_part(&self, index: usize, part: &str) -> bool {
+        part == LIQUID_PART && self.vessel(index).is_some()
+    }
+
     /// Fails when a modelled instance of `sources` rides another, is scaled by its pose or a step,
-    /// or has a part keyed.
+    /// or has a part keyed other than its liquid.
     fn check_model(&self, sources: &[usize]) -> Result<(), BuildError> {
         let scaled =
             |pose_x: f64, pose_y: f64| (pose_x - 1.0).abs() > 1e-9 || (pose_y - 1.0).abs() > 1e-9;
@@ -633,17 +645,18 @@ impl Compositor<'_> {
             if scaled(placed.spec.pose.scale_x, placed.spec.pose.scale_y) {
                 return Err(self.mechanics_error(source, MechanicsError::Scaled));
             }
-            if let Some((name, _)) = placed.spec.parts.iter().find(|(_, pose)| {
-                [
-                    pose.translate_x,
-                    pose.translate_y,
-                    pose.rotate,
-                    pose.skew_x,
-                    pose.scale_x - 1.0,
-                    pose.scale_y - 1.0,
-                ]
-                .iter()
-                .any(|value| value.abs() > 1e-9)
+            if let Some((name, _)) = placed.spec.parts.iter().find(|(name, pose)| {
+                !self.liquid_part(source, name)
+                    && [
+                        pose.translate_x,
+                        pose.translate_y,
+                        pose.rotate,
+                        pose.skew_x,
+                        pose.scale_x - 1.0,
+                        pose.scale_y - 1.0,
+                    ]
+                    .iter()
+                    .any(|value| value.abs() > 1e-9)
             }) {
                 return Err(self.mechanics_error(source, MechanicsError::KeyedPart(name.clone())));
             }
@@ -664,6 +677,7 @@ impl Compositor<'_> {
                 && channel.step.is_some()
                 && transforms(channel.prop)
                 && self.modelled(*index)
+                && !self.liquid_part(*index, name)
             {
                 return Err(self.mechanics_error(*index, MechanicsError::KeyedPart(name.clone())));
             }
@@ -699,14 +713,15 @@ impl Compositor<'_> {
         let mut world = World::default();
         let mut rigs: BTreeMap<usize, Rig> = BTreeMap::new();
         let mut containers: Vec<(usize, Mount)> = Vec::new();
+        let mut pools: Vec<usize> = Vec::new();
         let mut overloaded = Vec::new();
         for &source in &sources {
             let placed = &self.instances[source];
             let info = placed.asset.info();
-            let mechanics: &Mechanics = placed
+            let mut mechanics: Mechanics = placed
                 .spec
                 .mechanics
-                .as_ref()
+                .clone()
                 .expect("a source states mechanics");
             let absent = &placed.spec.released;
             let mut shapes = drawn_shapes(&placed.asset.render());
@@ -716,6 +731,38 @@ impl Compositor<'_> {
                     .as_deref()
                     .is_some_and(|part| absent.iter().any(|gone| nested(info, part, gone)))
             });
+            let liquid = placed.spec.liquid.unwrap_or_default();
+            let vessel = self.vessel(source);
+            if let Some((vessel, part)) = &vessel {
+                rig::validate_liquid(&liquid)
+                    .map_err(|error| self.mechanics_error(source, error))?;
+                let in_liquid = |shape: &DrawnShape| {
+                    shape
+                        .part
+                        .as_deref()
+                        .is_some_and(|name| nested(info, name, LIQUID_PART))
+                };
+                let order = shapes
+                    .iter()
+                    .find(|shape| in_liquid(shape))
+                    .map_or(0, |shape| shape.order);
+                shapes.retain(|shape| !in_liquid(shape));
+                let slot = Slot::Part(source, LIQUID_PART.to_owned());
+                let poured = vessel.within(&Self::liquid_bounds(&tracks, &slot, part, 0.0));
+                shapes.push(DrawnShape {
+                    order,
+                    part: Some(LIQUID_PART.to_owned()),
+                    transform: Affine::default(),
+                    filled: true,
+                    stroke: 0.0,
+                    runs: vec![(poured, true)],
+                });
+                mechanics
+                    .parts
+                    .entry(LIQUID_PART.to_owned())
+                    .or_default()
+                    .density = Some(liquid.density);
+            }
             let separate: BTreeSet<String> = self
                 .model
                 .cuts
@@ -734,7 +781,7 @@ impl Compositor<'_> {
                 &Drawing {
                     info,
                     shapes: &shapes,
-                    mechanics,
+                    mechanics: &mechanics,
                     placement: placed.placement.affine(),
                     separate: &separate,
                     absent,
@@ -812,6 +859,32 @@ impl Compositor<'_> {
                         opening,
                     });
                     containers.push((source, mount));
+                    if let Some((vessel, part)) = vessel {
+                        let slot = Slot::Part(source, LIQUID_PART.to_owned());
+                        let amounts = (0..=frames)
+                            .map(|frame| {
+                                vessel.area_within(&Self::liquid_bounds(
+                                    &tracks,
+                                    &slot,
+                                    part,
+                                    boundary(frame),
+                                ))
+                            })
+                            .collect();
+                        world.pools.push(Pool::new(
+                            liquid,
+                            vessel,
+                            Holder {
+                                container: world.containers.len() - 1,
+                                body: rig.carriers[LIQUID_PART],
+                                drawing: rig.drawing,
+                                pivot: info.pivot,
+                            },
+                            amounts,
+                            placed.spec.swing.as_ref(),
+                        ));
+                        pools.push(source);
+                    }
                 }
             }
             overloaded.extend(rig.overloaded.iter().map(|joint| (source, joint.clone())));
@@ -890,6 +963,12 @@ impl Compositor<'_> {
             world.bodies.iter().map(|body| body.placing).collect()
         };
         let mut snapshots: Vec<(f64, Vec<Placing>)> = vec![(0.0, placings(&world))];
+        world.ready_pools(0);
+        let mut poured: Vec<Vec<Option<Surface>>> = world
+            .pools
+            .iter()
+            .map(|pool| vec![pool.surface()])
+            .collect();
         let mut crossings: Vec<Crossing> = Vec::new();
         let mut inside_before: BTreeMap<usize, usize> = BTreeMap::new();
         for frame in 0..frames {
@@ -1102,7 +1181,17 @@ impl Compositor<'_> {
             inside_before = inside_now;
             if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {
                 snapshots.push((end, placings(&world)));
+                for (surfaces, pool) in poured.iter_mut().zip(&world.pools) {
+                    surfaces.push(pool.surface());
+                }
             }
+        }
+        let times: Vec<f64> = snapshots.iter().map(|(time, _)| *time).collect();
+        for ((&source, surfaces), pool) in pools.iter().zip(poured).zip(&world.pools) {
+            self.model.liquids.insert(
+                source,
+                (times.clone(), Sloshing::new(surfaces, pool.swing())),
+            );
         }
 
         let mut shown: BTreeMap<usize, Shown> = BTreeMap::new();
@@ -1367,10 +1456,11 @@ impl Compositor<'_> {
                 }
             }
             let keyed = view.keyed;
+            let poured = self.vessel(index).is_some();
             self.channels.retain(|(slot, channel)| {
                 let ours = match slot {
                     Slot::Root(owner) => *owner == index && !keyed,
-                    Slot::Part(owner, _) => *owner == index,
+                    Slot::Part(owner, name) => *owner == index && !(poured && name == LIQUID_PART),
                     Slot::Overlay(_) => false,
                 };
                 !(ours && transforms(channel.prop))

@@ -8,6 +8,7 @@ use super::world::{Body, Joint, Placing, World, intersection};
 use crate::asset::{AssetInfo, DrawnShape, shape_outline, transform_scale};
 use crate::diagnostic::MechanicsError;
 use crate::geom::{Affine, Point, convex_hull};
+use crate::liquid::Liquid;
 
 /// Scene units of spine a segment spans when the spine is long enough to share them evenly.
 const SEGMENT_LENGTH: f64 = 10.0;
@@ -460,6 +461,17 @@ fn check_fractures(
         }
     }
     Ok(())
+}
+
+/// Fails on a setting of `liquid` out of range for bodies to lie in it.
+///
+/// # Errors
+/// [`MechanicsError::OutOfRange`] naming the setting.
+pub(crate) fn validate_liquid(liquid: &Liquid) -> Result<(), MechanicsError> {
+    checked(liquid.gravity, "liquid.gravity", |_| true)?;
+    checked(liquid.damping, "liquid.damping", |value| value >= 0.0)?;
+    checked(liquid.density, "liquid.density", |value| value > 0.0)?;
+    checked(liquid.drag, "liquid.drag", |value| value >= 0.0)
 }
 
 /// Whether `point` lies inside the runs `runs` by the even-odd rule, each closed.

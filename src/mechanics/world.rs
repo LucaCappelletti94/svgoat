@@ -1,10 +1,15 @@
-//! Rigid bodies in the plane of the scene, held by joints and pushed apart where they touch,
-//! stepped by small-step extended position-based dynamics.
+//! Rigid bodies in the plane of the scene, held by joints, pushed apart where they touch, and
+//! lifted and held back by the liquids they lie in, stepped by small-step extended position-based
+//! dynamics.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 use crate::geom::Point;
+
+mod pool;
+
+pub(crate) use pool::{Holder, Pool};
 
 /// Substeps in one frame of the world.
 const SUBSTEPS: u32 = 64;
@@ -627,12 +632,13 @@ impl Contact {
     }
 }
 
-/// Bodies, joints and containers stepped together.
+/// Bodies, joints, containers and the liquids in them stepped together.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct World {
     pub(crate) bodies: Vec<Body>,
     pub(crate) joints: Vec<Joint>,
     pub(crate) containers: Vec<Container>,
+    pub(crate) pools: Vec<Pool>,
     pub(crate) gusts: Vec<Gust>,
     /// Pairs of bodies drawn overlapping, not touching until they come apart.
     excluded: BTreeSet<(usize, usize)>,
@@ -815,6 +821,17 @@ impl World {
         }
         self.leave_containers();
         self.enter_containers(&before);
+        for pool in &mut self.pools {
+            pool.advance(length);
+        }
+        self.ready_pools(frame + 1);
+    }
+
+    /// Works out each liquid at boundary `frame` from where the bodies lie.
+    pub(crate) fn ready_pools(&mut self, frame: usize) {
+        for pool in &mut self.pools {
+            pool.ready(&self.bodies, frame);
+        }
     }
 
     /// Damping of each tree of bodies the active joints hold together, for substeps of `step`
@@ -835,6 +852,9 @@ impl World {
     }
 
     fn substep(&mut self, time: f64, step: f64, frame: usize, progress: f64) {
+        for pool in &mut self.pools {
+            pool.press(&mut self.bodies, step);
+        }
         for body in &mut self.bodies {
             body.previous = body.placing;
             if let Some(keyed) = &body.keyed {

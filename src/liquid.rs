@@ -1,9 +1,10 @@
-//! Liquid moved by the motion of the container holding it.
+//! Liquid moved by the motion of the container holding it and by the bodies lying in it.
 //!
 //! The surface swings as a pendulum towards the level the pull of gravity and of the container's
 //! acceleration sets, at the pace of the first sloshing mode of the container's width and the
-//! liquid's depth, and higher odd modes bend it. The amount of liquid is kept, as the level of the
-//! surface is solved for it at every instant.
+//! liquid's depth, and higher odd modes bend it. Bodies moving through the liquid push it, which
+//! leans the swing, bends the odd modes and rings the even ones. The amount of liquid is kept, as
+//! the level of the surface is solved for it beside the bodies under it at every instant.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -14,7 +15,7 @@ use crate::geom::{Affine, Point, clip_convex};
 /// Name of the part a container draws its liquid in.
 pub const LIQUID_PART: &str = "liquid";
 
-/// How a liquid answers the motion of its container.
+/// How a liquid answers the motion of its container and of the bodies in it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Liquid {
@@ -23,8 +24,14 @@ pub struct Liquid {
     pub gravity: f64,
     /// Fraction of the damping that would stop a swing without overshoot.
     pub damping: f64,
-    /// Waves bending the surface besides its swing, none for a straight surface.
+    /// Waves bending the surface besides its swing, none for a straight surface. Each is an odd
+    /// mode the container's motion stirs and an even mode only bodies stir.
     pub waves: u8,
+    /// Mass per square scene unit, against which a body as dense neither sinks nor floats.
+    pub density: f64,
+    /// Push against a body moving through the liquid, per square scene unit of it under the
+    /// surface and per scene unit per second it moves.
+    pub drag: f64,
 }
 
 impl Default for Liquid {
@@ -33,6 +40,8 @@ impl Default for Liquid {
             gravity: 4000.0,
             damping: 0.1,
             waves: 3,
+            density: 1.0,
+            drag: 10.0,
         }
     }
 }
@@ -123,12 +132,17 @@ impl Vessel {
         area(&clip(&self.outline, normal, level))
     }
 
-    /// Level of a surface across `normal` holding `amount` beyond it.
-    fn level(&self, normal: Point, amount: f64) -> f64 {
+    /// Level of a surface across `normal` holding `amount` beyond it beside the polygons
+    /// `displaced`, which lie inside it and apart.
+    fn level(&self, normal: Point, amount: f64, displaced: &[Vec<Point>]) -> f64 {
         let (mut low, mut high) = extent(&self.outline, normal);
         for _ in 0..60 {
             let middle = f64::midpoint(low, high);
-            if self.area_beyond(normal, middle) > amount {
+            let taken: f64 = displaced
+                .iter()
+                .map(|piece| area(&clip(piece, normal, middle)))
+                .sum();
+            if self.area_beyond(normal, middle) - taken > amount {
                 low = middle;
             } else {
                 high = middle;
@@ -161,9 +175,14 @@ impl Vessel {
         (high > low).then_some((low, high))
     }
 
+    /// The inside lying within the convex polygon `region`.
+    pub(crate) fn within(&self, region: &[Point]) -> Vec<Point> {
+        clip_convex(&self.outline, region)
+    }
+
     /// Area of the inside lying within the convex polygon `region`.
     pub(crate) fn area_within(&self, region: &[Point]) -> f64 {
-        area(&clip_convex(&self.outline, region))
+        area(&self.within(region))
     }
 }
 
@@ -178,6 +197,8 @@ pub(crate) struct Surface {
     chord: (f64, f64),
     /// Height of each odd sloshing mode above the straight surface, from the third on.
     waves: Vec<f64>,
+    /// Height of each even sloshing mode above the straight surface, from the second on.
+    ripples: Vec<f64>,
 }
 
 impl Surface {
@@ -185,10 +206,13 @@ impl Surface {
     /// last does.
     fn at(&self, across: f64) -> Point {
         let (start, width) = self.chord;
-        let height: f64 = (0..)
-            .zip(&self.waves)
-            .map(|(index, height)| height * (mode(index) * PI * across).cos())
-            .sum();
+        let bend = |heights: &[f64], half_waves: fn(u32) -> f64| -> f64 {
+            (0..)
+                .zip(heights)
+                .map(|(index, height)| height * (half_waves(index) * PI * across).cos())
+                .sum()
+        };
+        let height = bend(&self.waves, mode) + bend(&self.ripples, ripple);
         placed(self.normal, start + width * across, self.level - height)
     }
 
@@ -256,6 +280,11 @@ fn mode(index: u32) -> f64 {
     f64::from(2 * index + 3)
 }
 
+/// Number of half waves across the surface of the even mode at `index`, from the second on.
+fn ripple(index: u32) -> f64 {
+    f64::from(2 * index + 2)
+}
+
 /// How the liquid in a container moves at one instant, when it moves.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -267,23 +296,32 @@ pub struct Swing {
     /// Height in scene units and its rate per second of each odd mode bending the surface, from
     /// the third on.
     pub waves: Vec<[f64; 2]>,
+    /// Height in scene units and its rate per second of each even mode bending the surface, from
+    /// the second on.
+    pub ripples: Vec<[f64; 2]>,
 }
 
 impl Swing {
     /// Whether `other` moves within half a degree of its tilt, half a degree per second of its
-    /// spin, and `tolerance` scene units, or scene units per second, of every wave.
+    /// spin, and `tolerance` scene units, or scene units per second, of every wave and ripple.
     #[must_use]
     pub fn close(&self, other: &Self, tolerance: f64) -> bool {
         let near = |first: f64, second: f64, within: f64| (first - second).abs() <= within;
         let turning = 0.5_f64.to_radians();
+        let alike = |mine: &[[f64; 2]], theirs: &[[f64; 2]]| {
+            mine.len() == theirs.len()
+                && mine
+                    .iter()
+                    .zip(theirs)
+                    .all(|([height, rate], [other_height, other_rate])| {
+                        near(*height, *other_height, tolerance)
+                            && near(*rate, *other_rate, tolerance)
+                    })
+        };
         near(self.tilt, other.tilt, turning)
             && near(self.spin, other.spin, turning)
-            && self.waves.len() == other.waves.len()
-            && self.waves.iter().zip(&other.waves).all(
-                |([height, rate], [other_height, other_rate])| {
-                    near(*height, *other_height, tolerance) && near(*rate, *other_rate, tolerance)
-                },
-            )
+            && alike(&self.waves, &other.waves)
+            && alike(&self.ripples, &other.ripples)
     }
 }
 
@@ -297,14 +335,60 @@ pub(crate) struct Sloshing {
     pub(crate) end: Option<Swing>,
 }
 
+impl Sloshing {
+    /// The surfaces of `surfaces`, each instant without one taking the one before, or the first
+    /// present, and how the liquid moves after the last, `end`.
+    pub(crate) fn new(surfaces: Vec<Option<Surface>>, end: Option<Swing>) -> Self {
+        let mut held = surfaces.iter().flatten().next().cloned();
+        let surfaces = surfaces
+            .into_iter()
+            .map(|surface| match surface {
+                Some(surface) => {
+                    held = Some(surface.clone());
+                    Some(surface)
+                }
+                None => held.clone(),
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        Self { surfaces, end }
+    }
+}
+
 /// What the container does to its liquid at one instant.
-struct Pull {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pull {
     /// Angle in the scene of the pull of gravity and of the acceleration.
     angle: f64,
     /// Strength of that pull.
     strength: f64,
     /// Rate at which the container turns, in radians per second.
     turn: f64,
+}
+
+impl Pull {
+    /// The pull of `gravity` on a liquid whose container speeds up by `acceleration` in the scene
+    /// at its pivot while turning at `turn` radians per second.
+    pub(crate) fn new(gravity: f64, acceleration: Point, turn: f64) -> Self {
+        let pull = Point::new(-acceleration.x, gravity - acceleration.y);
+        Self {
+            angle: pull.y.atan2(pull.x),
+            strength: pull.x.hypot(pull.y).max(1e-6),
+            turn,
+        }
+    }
+
+    /// Strength of the pull in scene units per second squared.
+    pub(crate) fn strength(&self) -> f64 {
+        self.strength
+    }
+}
+
+/// A force in the scene a body puts on the liquid, and the point of the scene it acts at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Push {
+    pub(crate) at: Point,
+    pub(crate) force: Point,
 }
 
 /// Whether `frame` flattens the plane onto a line or a point.
@@ -332,7 +416,8 @@ pub(crate) struct Sloshed<'a> {
 }
 
 /// Geometry of the liquid under a surface across one direction.
-struct Shape {
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Shape {
     normal: Point,
     level: f64,
     chord: (f64, f64),
@@ -340,22 +425,257 @@ struct Shape {
     width: f64,
     /// Mean depth in scene units.
     depth: f64,
+    /// Area of the liquid in square scene units.
+    area: f64,
     /// Scene units per vessel unit across the surface.
     across: f64,
     /// Whether the vessel's units run along the surface the other way than the scene's.
     mirrored: bool,
+    /// Middle of the straight surface in the scene.
+    middle: Point,
+    /// Unit vector in the scene from the surface into the liquid.
+    inward: Point,
 }
 
 impl Shape {
+    /// The liquid holding `amount` in `vessel` beside the polygons `displaced`, all in the units
+    /// `frame` maps to the scene, under a straight surface whose normal points at `angle` in the
+    /// scene, absent while `frame` flattens the plane.
+    pub(crate) fn new(
+        vessel: &Vessel,
+        frame: &Affine,
+        angle: f64,
+        amount: f64,
+        displaced: &[Vec<Point>],
+    ) -> Option<Self> {
+        if flattens(frame) {
+            return None;
+        }
+        let [a, b, c, d, ..] = frame.matrix();
+        let inward = Point::new(angle.cos(), angle.sin());
+        let pulled = Point::new(a * inward.x + b * inward.y, c * inward.x + d * inward.y);
+        let stretch = pulled.x.hypot(pulled.y);
+        let normal = unit(pulled);
+        let level = vessel.level(normal, amount, displaced);
+        let along = Point::new(normal.y, -normal.x);
+        let (low, high) = vessel.chord(normal, level).unwrap_or_default();
+        let mapped = Point::new(a * along.x + c * along.y, b * along.x + d * along.y);
+        let scale = mapped.x.hypot(mapped.y);
+        let width = (high - low) * scale;
+        let area = amount * (a * d - b * c).abs();
+        Some(Self {
+            normal,
+            level,
+            chord: (low, high - low),
+            width,
+            depth: if width > 1e-9 { area / width } else { 0.0 },
+            area,
+            across: stretch,
+            mirrored: dot(mapped, Point::new(inward.y, -inward.x)) < 0.0,
+            middle: frame.apply(placed(normal, f64::midpoint(low, high), level)),
+            inward,
+        })
+    }
+
     /// Whether there is liquid enough to swing.
     fn swings(&self) -> bool {
         self.depth > 1e-6
     }
 
-    /// Angular frequency of the odd mode of `half_waves` under a pull of `strength`.
+    /// Angular frequency of the mode of `half_waves` under a pull of `strength`.
     fn frequency(&self, strength: f64, half_waves: f64) -> f64 {
         let number = half_waves * PI / self.width;
         (strength * number * (number * self.depth).tanh()).sqrt()
+    }
+
+    /// Unit vector in the scene along the surface, the way its modes count across it.
+    fn along(&self) -> Point {
+        Point::new(self.inward.y, -self.inward.x)
+    }
+
+    /// Share of a push `depth` scene units under the surface that reaches the mode of
+    /// `half_waves`, whose flow fades with depth as `cosh(k (h - depth)) / cosh(k h)`.
+    fn reach(&self, half_waves: f64, depth: f64) -> f64 {
+        let number = half_waves * PI / self.width;
+        let depth = depth.clamp(0.0, self.depth);
+        (-number * depth).exp() * (1.0 + (-2.0 * number * (self.depth - depth)).exp())
+            / (1.0 + (-2.0 * number * self.depth).exp())
+    }
+}
+
+/// How a liquid swings at one instant.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Motion {
+    /// Angle in the scene of the normal from its straight surface into it.
+    angle: f64,
+    /// Rate of that angle in radians per second.
+    spin: f64,
+    /// Height in scene units and rate of each odd mode, counted across the way the scene runs.
+    waves: Vec<(f64, f64)>,
+    /// Height in scene units and rate of each even mode.
+    ripples: Vec<(f64, f64)>,
+}
+
+impl Motion {
+    /// A liquid moving as `start` says, else lying still under a downward pull.
+    pub(crate) fn new(liquid: &Liquid, start: Option<&Swing>) -> Self {
+        let modes = |stated: Option<&[[f64; 2]]>| -> Vec<(f64, f64)> {
+            (0..usize::from(liquid.waves))
+                .map(|index| {
+                    stated
+                        .and_then(|modes| modes.get(index))
+                        .map_or((0.0, 0.0), |&[height, rate]| (height, rate))
+                })
+                .collect()
+        };
+        Self {
+            angle: FRAC_PI_2 + start.map_or(0.0, |swing| swing.tilt),
+            spin: start.map_or(0.0, |swing| swing.spin),
+            waves: modes(start.map(|swing| swing.waves.as_slice())),
+            ripples: modes(start.map(|swing| swing.ripples.as_slice())),
+        }
+    }
+
+    /// Angle in the scene of the normal from its straight surface into it.
+    pub(crate) fn angle(&self) -> f64 {
+        self.angle
+    }
+
+    /// Moves it on by `step` seconds under `pull` and the `pushes` of bodies, in the liquid
+    /// `shape` gives, absent while the frame flattens the plane.
+    ///
+    /// A push along the surface moves the liquid as the container speeding up the other way
+    /// would. A push into the liquid leans the swing by its moment over the stiffness of a tilt,
+    /// and sets each mode towards the height its share of the push holds it at.
+    pub(crate) fn advance(
+        &mut self,
+        liquid: &Liquid,
+        pull: &Pull,
+        shape: Option<&Shape>,
+        pushes: &[Push],
+        step: f64,
+    ) {
+        let Some(shape) = shape.filter(|shape| shape.swings()) else {
+            self.angle = pull.angle;
+            self.spin = pull.turn;
+            if shape.is_some() {
+                self.waves.fill((0.0, 0.0));
+                self.ripples.fill((0.0, 0.0));
+            }
+            return;
+        };
+        let along = shape.along();
+        let stiffness = liquid.density * pull.strength * shape.width;
+        let (mut sideways, mut moment) = (0.0, 0.0);
+        let mut wave_heights = vec![0.0; self.waves.len()];
+        let mut ripple_heights = vec![0.0; self.ripples.len()];
+        for push in pushes {
+            let offset = Point::new(push.at.x - shape.middle.x, push.at.y - shape.middle.y);
+            let (across, depth) = (dot(offset, along), dot(offset, shape.inward));
+            let down = dot(push.force, shape.inward);
+            let position = (across / shape.width + 0.5).clamp(0.0, 1.0);
+            sideways += dot(push.force, along);
+            moment += across * down * shape.reach(1.0, depth);
+            let held = |heights: &mut [f64], half_waves: fn(u32) -> f64| {
+                for (index, height) in (0..).zip(heights.iter_mut()) {
+                    let half_waves = half_waves(index);
+                    *height -= 2.0
+                        * down
+                        * (half_waves * PI * position).cos()
+                        * shape.reach(half_waves, depth)
+                        / stiffness;
+                }
+            };
+            held(&mut wave_heights, mode);
+            held(&mut ripple_heights, ripple);
+        }
+        let shove = sideways / (liquid.density * shape.area);
+        let felt = Point::new(
+            pull.strength * pull.angle.cos() + shove * along.x,
+            pull.strength * pull.angle.sin() + shove * along.y,
+        );
+        let (aim, strength) = (felt.y.atan2(felt.x), felt.x.hypot(felt.y).max(1e-6));
+        let lean = 12.0 * moment / (stiffness * shape.width * shape.width);
+        let damping = liquid.damping;
+        let swing = shape.frequency(strength, 1.0);
+        let offset = wrapped(self.angle - aim);
+        let swinging = -swing * swing * (offset - lean).sin()
+            - 2.0 * damping * swing * (self.spin - pull.turn);
+        for ((index, (height, rate)), held) in (0..).zip(&mut self.waves).zip(&wave_heights) {
+            let half_waves = mode(index);
+            let own = shape.frequency(strength, half_waves);
+            let coupling = 4.0 * shape.width / (half_waves * half_waves * PI * PI);
+            let bending = -own * own * (*height - held)
+                - 2.0 * damping * own * *rate
+                - coupling * (own * own * offset.sin() + swinging);
+            *rate += bending * step;
+            *height += *rate * step;
+        }
+        for ((index, (height, rate)), held) in (0..).zip(&mut self.ripples).zip(&ripple_heights) {
+            let own = shape.frequency(strength, ripple(index));
+            let bending = -own * own * (*height - held) - 2.0 * damping * own * *rate;
+            *rate += bending * step;
+            *height += *rate * step;
+        }
+        self.spin += swinging * step;
+        self.angle += self.spin * step;
+        let overturned = wrapped(self.angle - aim);
+        if overturned.abs() > FRAC_PI_2 {
+            self.angle = aim + FRAC_PI_2.copysign(overturned);
+            self.spin = pull.turn;
+        }
+    }
+
+    /// The surface it gives the liquid `shape` gives.
+    pub(crate) fn surface(&self, shape: &Shape) -> Surface {
+        let sign = if shape.mirrored { -1.0 } else { 1.0 };
+        Surface {
+            normal: shape.normal,
+            level: shape.level,
+            chord: shape.chord,
+            waves: self
+                .waves
+                .iter()
+                .map(|(height, _)| sign * height / shape.across)
+                .collect(),
+            ripples: self
+                .ripples
+                .iter()
+                .map(|(height, _)| height / shape.across)
+                .collect(),
+        }
+    }
+
+    /// How it moves, absent unless it still swings by [`SETTLED`] or more in the liquid `shape`
+    /// gives under `pull`.
+    pub(crate) fn swing(&self, pull: &Pull, shape: Option<&Shape>) -> Option<Swing> {
+        let moving = shape.filter(|shape| shape.swings()).is_some_and(|shape| {
+            let swing = shape.frequency(pull.strength, 1.0);
+            let reach = |modes: &[(f64, f64)], half_waves: fn(u32) -> f64| {
+                (0..)
+                    .zip(modes)
+                    .map(|(index, (height, rate))| {
+                        height.abs()
+                            + (rate / shape.frequency(pull.strength, half_waves(index))).abs()
+                    })
+                    .sum::<f64>()
+            };
+            (wrapped(self.angle - pull.angle).sin().abs() + ((self.spin - pull.turn) / swing).abs())
+                * shape.width
+                / 2.0
+                + reach(&self.waves, mode)
+                + reach(&self.ripples, ripple)
+                >= SETTLED
+        });
+        let pairs = |modes: &[(f64, f64)]| -> Vec<[f64; 2]> {
+            modes.iter().map(|&(height, rate)| [height, rate]).collect()
+        };
+        moving.then(|| Swing {
+            tilt: wrapped(self.angle - FRAC_PI_2),
+            spin: self.spin,
+            waves: pairs(&self.waves),
+            ripples: pairs(&self.ripples),
+        })
     }
 }
 
@@ -365,166 +685,53 @@ impl Sloshed<'_> {
         let (before, now, after) = (at(time - STEP), at(time), at(time + STEP));
         let acceleration =
             |before: f64, now: f64, after: f64| (after - 2.0 * now + before) / (STEP * STEP);
-        let pull = Point::new(
-            -acceleration(before.x, now.x, after.x),
-            self.liquid.gravity - acceleration(before.y, now.y, after.y),
-        );
         let turn = heading(&(self.frame)(time - STEP))
             .zip(heading(&(self.frame)(time + STEP)))
             .map_or(0.0, |(earlier, later)| {
                 let change = later - earlier;
                 (change - PI * (change / PI).round()) / (2.0 * STEP)
             });
-        Pull {
-            angle: pull.y.atan2(pull.x),
-            strength: pull.x.hypot(pull.y).max(1e-6),
+        Pull::new(
+            self.liquid.gravity,
+            Point::new(
+                acceleration(before.x, now.x, after.x),
+                acceleration(before.y, now.y, after.y),
+            ),
             turn,
-        }
+        )
     }
 
     /// The liquid under a straight surface whose normal points at `angle` in the scene, `None`
     /// while the frame flattens the plane.
     fn shape(&self, angle: f64, time: f64) -> Option<Shape> {
-        let frame = (self.frame)(time);
-        if flattens(&frame) {
-            return None;
-        }
-        let [a, b, c, d, ..] = frame.matrix();
-        let scene_normal = Point::new(angle.cos(), angle.sin());
-        let pulled = Point::new(
-            a * scene_normal.x + b * scene_normal.y,
-            c * scene_normal.x + d * scene_normal.y,
-        );
-        let stretch = pulled.x.hypot(pulled.y);
-        let normal = unit(pulled);
-        let amount = (self.amount)(time);
-        let level = self.vessel.level(normal, amount);
-        let along = Point::new(normal.y, -normal.x);
-        let (low, high) = self.vessel.chord(normal, level).unwrap_or_default();
-        let mapped = Point::new(a * along.x + c * along.y, b * along.x + d * along.y);
-        let scale = mapped.x.hypot(mapped.y);
-        let width = (high - low) * scale;
-        let area = amount * (a * d - b * c).abs();
-        Some(Shape {
-            normal,
-            level,
-            chord: (low, high - low),
-            width,
-            depth: if width > 1e-9 { area / width } else { 0.0 },
-            across: stretch,
-            mirrored: dot(mapped, Point::new(scene_normal.y, -scene_normal.x)) < 0.0,
-        })
+        Shape::new(
+            self.vessel,
+            &(self.frame)(time),
+            angle,
+            (self.amount)(time),
+            &[],
+        )
     }
 
     /// Surfaces at every instant of `times`, ascending and at least one.
     pub(crate) fn run(&self, times: &[f64]) -> Sloshing {
-        let first = times[0];
-        let (mut angle, mut spin) = self.start.map_or((FRAC_PI_2, 0.0), |swing| {
-            (FRAC_PI_2 + swing.tilt, swing.spin)
-        });
-        let mut waves: Vec<(f64, f64)> = (0..usize::from(self.liquid.waves))
-            .map(|index| {
-                self.start
-                    .and_then(|swing| swing.waves.get(index))
-                    .map_or((0.0, 0.0), |&[height, rate]| (height, rate))
-            })
-            .collect();
-        let damping = self.liquid.damping;
+        let mut motion = Motion::new(&self.liquid, self.start);
         let mut surfaces = Vec::with_capacity(times.len());
-        let mut time = first;
+        let mut time = times[0];
         for &until in times {
             while time < until - 1e-9 {
                 let step = STEP.min(until - time);
-                let pull = self.pull(time);
-                let shape = self.shape(angle, time);
-                if let Some(shape) = shape.as_ref().filter(|shape| shape.swings()) {
-                    let swing = shape.frequency(pull.strength, 1.0);
-                    let offset = wrapped(angle - pull.angle);
-                    let swinging =
-                        -swing * swing * offset.sin() - 2.0 * damping * swing * (spin - pull.turn);
-                    for (index, (height, rate)) in (0..).zip(&mut waves) {
-                        let half_waves = mode(index);
-                        let own = shape.frequency(pull.strength, half_waves);
-                        let coupling = 4.0 * shape.width / (half_waves * half_waves * PI * PI);
-                        let bending = -own * own * *height
-                            - 2.0 * damping * own * *rate
-                            - coupling * (own * own * offset.sin() + swinging);
-                        *rate += bending * step;
-                        *height += *rate * step;
-                    }
-                    spin += swinging * step;
-                    angle += spin * step;
-                    let overturned = wrapped(angle - pull.angle);
-                    if overturned.abs() > FRAC_PI_2 {
-                        angle = pull.angle + FRAC_PI_2.copysign(overturned);
-                        spin = pull.turn;
-                    }
-                } else {
-                    angle = pull.angle;
-                    spin = pull.turn;
-                    if shape.is_some() {
-                        waves.fill((0.0, 0.0));
-                    }
-                }
+                let shape = self.shape(motion.angle, time);
+                motion.advance(&self.liquid, &self.pull(time), shape.as_ref(), &[], step);
                 time += step;
             }
-            surfaces.push(self.shape(angle, until).map(|shape| {
-                let sign = if shape.mirrored { -1.0 } else { 1.0 };
-                Surface {
-                    normal: shape.normal,
-                    level: shape.level,
-                    chord: shape.chord,
-                    waves: waves
-                        .iter()
-                        .map(|(height, _)| sign * height / shape.across)
-                        .collect(),
-                }
-            }));
+            surfaces.push(
+                self.shape(motion.angle, until)
+                    .map(|shape| motion.surface(&shape)),
+            );
         }
-        let moving = self.moving(angle, spin, &waves, time);
-        let mut held = surfaces.iter().flatten().next().cloned();
-        let surfaces = surfaces
-            .into_iter()
-            .map(|surface| match surface {
-                Some(surface) => {
-                    held = Some(surface.clone());
-                    Some(surface)
-                }
-                None => held.clone(),
-            })
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default();
-        Sloshing {
-            surfaces,
-            end: moving.then(|| Swing {
-                tilt: wrapped(angle - FRAC_PI_2),
-                spin,
-                waves: waves.iter().map(|&(height, rate)| [height, rate]).collect(),
-            }),
-        }
-    }
-
-    /// Whether a liquid whose surface points at `angle`, turns at `spin` and bends by `waves` at
-    /// `time` still swings by `SETTLED` or more.
-    fn moving(&self, angle: f64, spin: f64, waves: &[(f64, f64)], time: f64) -> bool {
-        self.shape(angle, time)
-            .filter(Shape::swings)
-            .is_some_and(|shape| {
-                let pull = self.pull(time);
-                let swing = shape.frequency(pull.strength, 1.0);
-                let reach = (wrapped(angle - pull.angle).sin().abs()
-                    + ((spin - pull.turn) / swing).abs())
-                    * shape.width
-                    / 2.0
-                    + (0..)
-                        .zip(waves)
-                        .map(|(index, (height, rate))| {
-                            height.abs()
-                                + (rate / shape.frequency(pull.strength, mode(index))).abs()
-                        })
-                        .sum::<f64>();
-                reach >= SETTLED
-            })
+        let end = motion.swing(&self.pull(time), self.shape(motion.angle, time).as_ref());
+        Sloshing::new(surfaces, end)
     }
 }
 
