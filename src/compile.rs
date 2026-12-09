@@ -348,23 +348,11 @@ fn outline_keyframes(
 }
 
 /// Writes keyframes `name`, each a time, a declaration and the timing function towards the next,
-/// leaving out those declaring what the keyframes on both sides declare, and the linear timing
-/// every animation already has.
+/// leaving out the linear timing every animation already has.
 fn write_keyframes(name: &str, frames: &[(f64, String, &str)], duration: f64, css: &mut String) {
     let _ = write!(css, "@keyframes {name}{{");
-    for (index, (time, declaration, timing)) in frames.iter().enumerate() {
-        let held = index > 0
-            && index + 1 < frames.len()
-            && frames[index - 1].1 == *declaration
-            && frames[index + 1].1 == *declaration;
-        if held {
-            continue;
-        }
-        let percent = if duration > 0.0 {
-            time / duration * 100.0
-        } else {
-            0.0
-        };
+    for (time, declaration, timing) in frames {
+        let percent = time / duration * 100.0;
         let _ = write!(css, "{}%{{{declaration}", number(percent, minimize::EXACT));
         if *timing != "linear" {
             let _ = write!(css, ";animation-timing-function:{timing}");
@@ -417,19 +405,30 @@ fn prepare_draw(element: &mut Element) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Group {
     Transform,
+    Scalar(Scalar),
+}
+
+/// A group animating one number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scalar {
     Opacity,
     Draw,
     Stroke,
 }
 
 impl Group {
-    const ALL: [Self; 4] = [Self::Transform, Self::Opacity, Self::Draw, Self::Stroke];
+    const ALL: [Self; 4] = [
+        Self::Transform,
+        Self::Scalar(Scalar::Opacity),
+        Self::Scalar(Scalar::Draw),
+        Self::Scalar(Scalar::Stroke),
+    ];
 
     fn of(prop: Prop) -> Self {
         match prop {
-            Prop::Opacity => Self::Opacity,
-            Prop::Draw => Self::Draw,
-            Prop::Stroke => Self::Stroke,
+            Prop::Opacity => Self::Scalar(Scalar::Opacity),
+            Prop::Draw => Self::Scalar(Scalar::Draw),
+            Prop::Stroke => Self::Scalar(Scalar::Stroke),
             _ => Self::Transform,
         }
     }
@@ -437,9 +436,9 @@ impl Group {
     fn suffix(self) -> char {
         match self {
             Self::Transform => 't',
-            Self::Opacity => 'o',
-            Self::Draw => 'd',
-            Self::Stroke => 's',
+            Self::Scalar(Scalar::Opacity) => 'o',
+            Self::Scalar(Scalar::Draw) => 'd',
+            Self::Scalar(Scalar::Stroke) => 's',
         }
     }
 
@@ -453,23 +452,14 @@ impl Group {
         name: &str,
         precision: &Precision,
     ) -> String {
-        let fraction = || number(self.fraction(pose), precision.fraction);
-        match self {
-            Self::Transform => format!("transform:{}", functions.css(pose, track, precision)),
-            Self::Opacity => format!("opacity:{}", fraction()),
-            Self::Draw => format!("stroke-dashoffset:{}", fraction()),
-            Self::Stroke => format!("--{name}:{}", fraction()),
-        }
-    }
-
-    /// The number this group writes for `pose`, zero for transforms, which
-    /// [`Precision::places`] measures.
-    fn fraction(self, pose: &Pose) -> f64 {
-        match self {
-            Self::Transform => 0.0,
-            Self::Opacity => pose.opacity.clamp(0.0, 1.0),
-            Self::Draw => 1.0 - pose.draw.clamp(0.0, 1.0),
-            Self::Stroke => pose.stroke,
+        let Self::Scalar(scalar) = self else {
+            return format!("transform:{}", functions.css(pose, track, precision));
+        };
+        let fraction = number(scalar.fraction(pose), precision.fraction);
+        match scalar {
+            Scalar::Opacity => format!("opacity:{fraction}"),
+            Scalar::Draw => format!("stroke-dashoffset:{fraction}"),
+            Scalar::Stroke => format!("--{name}:{fraction}"),
         }
     }
 
@@ -482,11 +472,22 @@ impl Group {
         track: &Track,
         precision: &Precision,
     ) -> bool {
-        if self == Self::Transform {
+        let Self::Scalar(scalar) = self else {
             return precision.places(track, &between(first, last, progress), expected);
+        };
+        let (from, to) = (scalar.fraction(first), scalar.fraction(last));
+        precision.matches(from + (to - from) * progress, scalar.fraction(expected))
+    }
+}
+
+impl Scalar {
+    /// The number this group writes for `pose`.
+    fn fraction(self, pose: &Pose) -> f64 {
+        match self {
+            Self::Opacity => pose.opacity.clamp(0.0, 1.0),
+            Self::Draw => 1.0 - pose.draw.clamp(0.0, 1.0),
+            Self::Stroke => pose.stroke,
         }
-        let (from, to) = (self.fraction(first), self.fraction(last));
-        precision.matches(from + (to - from) * progress, self.fraction(expected))
     }
 }
 
@@ -515,7 +516,7 @@ fn group_frames(
 ) -> Option<Vec<Frame>> {
     let in_group = |channel: &&Channel| Group::of(channel.prop) == group;
     let varying: Vec<&Channel> = track.moving().filter(in_group).collect();
-    let held = group == Group::Opacity && !track.poster.is_empty();
+    let held = group == Group::Scalar(Scalar::Opacity) && !track.poster.is_empty();
     if varying.is_empty() && !held {
         return None;
     }
@@ -722,7 +723,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         for &group in groups {
             if let Some(frames) = group_frames(track, group, duration, options.sample_rate) {
                 let name = format!("{prefix}k{counter}{}", group.suffix());
-                if group == Group::Stroke {
+                if group == Group::Scalar(Scalar::Stroke) {
                     let _ = write!(
                         css,
                         "@property --{name}{{syntax:'<number>';inherits:true;initial-value:1}}"

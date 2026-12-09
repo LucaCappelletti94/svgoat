@@ -154,18 +154,15 @@ pub(super) fn between(first: &Pose, last: &Pose, progress: f64) -> Pose {
     }
 }
 
-/// Indices of the keyframes to keep out of `count`. Each one left out lies between kept ones joined
-/// by segments eased linearly, as `linear(index)` tells of the segment starting at `index`, and
-/// `reproduces(first, index, last)` holds for it between them.
+/// Indices of the keyframes to keep out of `count`, at least one. Each one left out lies between
+/// kept ones joined by segments eased linearly, as `linear(index)` tells of the segment starting at
+/// `index`, and `reproduces(first, index, last)` holds for it between them.
 pub(super) fn kept(
     count: usize,
     linear: impl Fn(usize) -> bool,
     reproduces: impl Fn(usize, usize, usize) -> bool,
 ) -> Vec<usize> {
     let mut kept = Vec::with_capacity(count);
-    if count == 0 {
-        return kept;
-    }
     kept.push(0);
     let mut anchor = 0;
     while anchor + 1 < count {
