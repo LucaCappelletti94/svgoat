@@ -184,8 +184,9 @@ pub(crate) struct Granular {
     walls: Vec<Wall>,
     /// Grain and index in `walls` of each that may touch over this frame.
     meetings: Vec<(usize, usize)>,
-    /// Grains that may meet the inside of their container over this frame.
-    near_inside: Vec<usize>,
+    /// Grains that may meet the inside of their container over this frame, each with that
+    /// container.
+    near_inside: Vec<(usize, usize)>,
     holders: Vec<Holder>,
     /// Where each body was as the last grain substep ended.
     marks: Vec<Placing>,
@@ -260,10 +261,6 @@ fn disc_past_walls(
     reason = "flooring is intended, saturating far outside any scene"
 )]
 fn cell_of(point: Point, cell: f64) -> (i64, i64) {
-    debug_assert!(
-        point.x.is_finite() && point.y.is_finite(),
-        "a grain lies somewhere"
-    );
     (
         (point.x / cell).floor() as i64,
         (point.y / cell).floor() as i64,
@@ -304,9 +301,6 @@ impl Granular {
             .iter()
             .map(|&index| grains[index].radius)
             .fold(0.0, f64::max);
-        if widest <= 0.0 {
-            return;
-        }
         let fastest = taking_part
             .iter()
             .map(|&index| super::length(grains[index].velocity))
@@ -388,11 +382,10 @@ impl World {
         for (index, body) in bodies.iter().enumerate() {
             let speed = swept(body, length);
             for (hull, points) in body.hulls.iter().enumerate() {
-                let Some(bounds) = crate::geom::Rect::from_points(
+                let bounds = crate::geom::Rect::from_points(
                     points.iter().map(|point| body.placing.apply(*point)),
-                ) else {
-                    continue;
-                };
+                )
+                .expect("a hull has corners");
                 let slot = walls.len();
                 let mut met = false;
                 for &grain_index in taking_part.iter() {
@@ -453,7 +446,7 @@ impl World {
             if nearest <= reach(grain, length) + speed
                 || !inside([corners.as_slice()], grain.position)
             {
-                near_inside.push(index);
+                near_inside.push((index, container));
             }
         }
     }
@@ -570,14 +563,11 @@ impl World {
             );
         }
 
-        for &grain_index in &granular.near_inside {
+        for &(grain_index, index) in &granular.near_inside {
             let grain = &granular.grains[grain_index];
             if grain.from > time + 1e-9 || grain.sleeping() {
                 continue;
             }
-            let Some(index) = grain.contained else {
-                continue;
-            };
             let (corners, (mouth, _, inward)) = &granular.insides[index];
             let container = &self.containers[index];
             if dot(sub(grain.position, *mouth), *inward) <= 0.0 {
@@ -1145,5 +1135,40 @@ mod tests {
             Point::new(49.0, 4.0),
         ));
         assert!(moved > 0.1, "the grain moves {moved}");
+    }
+
+    #[test]
+    fn a_wind_on_another_instance_leaves_a_grain_still() {
+        let mut world = World::default();
+        world.gusts.push(super::super::Gust {
+            instances: vec![1],
+            start: 0.0,
+            end: 1.0,
+            strength: 1000.0,
+            heading: Point::new(1.0, 0.0),
+        });
+        world
+            .granular
+            .grains
+            .push(grain_at(Point::new(5.0, 5.0), 0.0));
+        play(&mut world, 60);
+        assert_eq!(world.granular.grains[0].position, Point::new(5.0, 5.0));
+    }
+
+    #[test]
+    fn two_weightless_grains_overlapping_are_pushed_apart_evenly() {
+        let mut world = World::default();
+        world.granular.grains.extend([
+            grain_at(Point::new(0.0, 0.0), 0.0),
+            grain_at(Point::new(0.0, 1.5), 0.0),
+        ]);
+        play(&mut world, 1);
+        let grains = &world.granular.grains;
+        let middle = f64::midpoint(grains[0].position.y, grains[1].position.y);
+        assert!(
+            (middle - 0.75).abs() < 1e-9,
+            "their middle moves to {middle}"
+        );
+        assert!(grains[1].position.y - grains[0].position.y > 1.5);
     }
 }

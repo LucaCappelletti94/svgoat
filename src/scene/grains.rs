@@ -319,9 +319,10 @@ fn stated_places(
 }
 
 /// Grains at rest at the points `sites` of the scene, each of its size, in the asset units
-/// `to_scene` maps to the scene.
+/// `to_scene`, which can be inverted, maps to the scene.
 fn packed_heap(sites: &[Point], to_scene: &Affine) -> Heap {
-    to_scene.inverse().map_or_else(Heap::default, |back| Heap {
+    let back = to_scene.inverse().expect("a mass is placed at a scale");
+    Heap {
         grains: sites
             .iter()
             .enumerate()
@@ -334,21 +335,19 @@ fn packed_heap(sites: &[Point], to_scene: &Affine) -> Heap {
                 }
             })
             .collect(),
-    })
+    }
 }
 
 /// Adds to `start` each of `entries`, places, velocities and seconds of coming in, that is in the
-/// world as the scene starts, of the size `sizes` gives it, in the asset units `to_scene` maps to
-/// the scene.
+/// world as the scene starts, of the size `sizes` gives it, in the asset units `to_scene`, which
+/// can be inverted, maps to the scene.
 fn add_starting(
     start: &mut Heap,
     entries: &[(Point, Point, f64)],
     sizes: &[f64],
     to_scene: &Affine,
 ) {
-    let Some(back) = to_scene.inverse() else {
-        return;
-    };
+    let back = to_scene.inverse().expect("a mass is placed at a scale");
     start.grains.extend(
         entries
             .iter()
@@ -380,9 +379,9 @@ fn columns_across(corners: &[Point], radius: f64) -> usize {
         .clamp(*COLUMNS.start(), *COLUMNS.end())
 }
 
-/// Highest and lowest point of the polygon `inside` across each of `middles`, `bottom` for both
-/// across one it does not span.
-fn column_spans(inside: &[Point], middles: &[f64], bottom: f64) -> Vec<(f64, f64)> {
+/// Highest and lowest point of the polygon `inside` across each of `middles`, each lying strictly
+/// between its leftmost and rightmost corners.
+fn column_spans(inside: &[Point], middles: &[f64]) -> Vec<(f64, f64)> {
     middles
         .iter()
         .map(|&x| {
@@ -394,11 +393,7 @@ fn column_spans(inside: &[Point], middles: &[f64], bottom: f64) -> Vec<(f64, f64
                     span = (span.0.min(y), span.1.max(y));
                 }
             }
-            if span.0 <= span.1 {
-                span
-            } else {
-                (bottom, bottom)
-            }
+            span
         })
         .collect()
 }
@@ -421,9 +416,6 @@ fn surface_tops(grains: &[(Point, f64)], middles: &[f64], width: f64) -> Vec<f64
         let last = ((centre.x + reach - left) / width - 0.5)
             .floor()
             .min(columns as f64 - 1.0);
-        if last < first {
-            continue;
-        }
         for column in first as usize..=last as usize {
             let across = middles[column] - centre.x;
             let top = centre.y - (radius * radius - across * across).max(0.0).sqrt();
@@ -462,21 +454,15 @@ fn powder_outline(
     area: f64,
     columns: usize,
 ) -> Vec<Point> {
-    let (left, right, bottom) = inside.iter().fold(
-        (f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
-        |(left, right, bottom), corner| {
-            (
-                left.min(corner.x),
-                right.max(corner.x),
-                bottom.max(corner.y),
-            )
-        },
+    let (left, right) = inside.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(left, right), corner| (left.min(corner.x), right.max(corner.x)),
     );
     let width = (right - left) / columns as f64;
     let middles: Vec<f64> = (0..columns)
         .map(|column| left + (column as f64 + 0.5) * width)
         .collect();
-    let spans = column_spans(inside, &middles, bottom);
+    let spans = column_spans(inside, &middles);
     let tops = surface_tops(grains, &middles, width);
     let peak = grains
         .iter()
@@ -536,9 +522,10 @@ fn powder_outline(
         .zip(surface(shift))
         .map(|(&x, y)| Point::new(x, y))
         .collect();
-    let (Some(first), Some(last)) = (surface_corners.first(), surface_corners.last()) else {
-        return surface_corners;
-    };
+    let (first, last) = (
+        surface_corners[0],
+        surface_corners[surface_corners.len() - 1],
+    );
     let (first_low, last_low) = (spans[0].1, spans[spans.len() - 1].1);
     let mut corners = Vec::with_capacity(2 * surface_corners.len() + 4);
     corners.push(Point::new(left, first.y));
@@ -938,6 +925,9 @@ impl Compositor<'_> {
             let radius = (area / PI).sqrt();
             let scale = transform_scale(to_scene);
             let scene_radius = radius * scale;
+            if !(scene_radius.is_finite() && scene_radius > 0.0) {
+                return Err(error(MechanicsError::OutOfRange("scale")));
+            }
             let (positions, velocities, mut start) = if let Some(heap) = &placed.spec.heap {
                 let carrier = held.map(|(_, _, body)| &world.bodies[body]);
                 let (positions, velocities) =
@@ -1143,18 +1133,17 @@ impl Compositor<'_> {
                     surface.set(name.as_str(), value.as_str());
                 }
             }
-            if let Some(first) = powder.outlines.first() {
-                surface.set("d", path_data(&[closed(first)], &first.corners));
-            }
+            let first = &powder.outlines[0];
+            surface.set("d", path_data(&[closed(first)], &first.corners));
             let clip = clip_id(&id);
+            let clip_path = self
+                .inside_clip(powder.container, &clip, powder.placement)
+                .expect("a powder lies in a container with an inside, placed at a scale");
             group.push(
-                match self.inside_clip(powder.container, &clip, powder.placement) {
-                    Some(clip_path) => Element::new("g")
-                        .with("clip-path", format!("url(#{clip})"))
-                        .child(clip_path)
-                        .child(surface),
-                    None => surface,
-                },
+                Element::new("g")
+                    .with("clip-path", format!("url(#{clip})"))
+                    .child(clip_path)
+                    .child(surface),
             );
             let mut track = Track::new(Point::default());
             track.contours = powder.outlines.first().map(closed).into_iter().collect();

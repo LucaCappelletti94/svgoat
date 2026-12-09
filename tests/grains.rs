@@ -110,6 +110,14 @@ fn registry() -> Registry {
         .expect("The inked dust parses."),
     );
     registry.register_asset(
+        "painted-dust".to_owned(),
+        SvgAsset::parse(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="role:paper">
+<circle id="anchor-origin" cx="20" cy="20" r="0.1"/><circle cx="20" cy="20" r="{DUST_RADIUS}" fill="role:ink"/></svg>"#
+        ))
+        .expect("The painted dust parses."),
+    );
+    registry.register_asset(
         "sheen".to_owned(),
         SvgAsset::parse(&format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
@@ -981,6 +989,40 @@ fn a_mass_is_refused_when_overfull_miscounted_without_grain_or_in_an_unmodelled_
 }
 
 #[test]
+fn a_mass_is_refused_when_attached_unscaled_or_out_of_range() {
+    let refusal = |mass: InstanceSpec| match failure(vec![mass], &[]) {
+        BuildError::Mechanics { error, .. } => error,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        refusal(
+            InstanceSpec::new("sand", "grain", [0.0, 0.0])
+                .grains(Grains::new(10))
+                .attach("beaker", "mouth")
+                .mechanics(Mechanics::default())
+        ),
+        MechanicsError::Mounted
+    );
+    assert_eq!(
+        refusal(sand(10).mechanics(Mechanics::default().friction(-1.0))),
+        MechanicsError::OutOfRange("friction")
+    );
+    assert_eq!(
+        refusal(sand(10).scale(0.0)),
+        MechanicsError::OutOfRange("scale")
+    );
+    assert_eq!(
+        refusal(sand(1).heap(Heap {
+            grains: vec![GrainState {
+                size: 0.0,
+                ..GrainState::default()
+            }],
+        })),
+        MechanicsError::OutOfRange("size")
+    );
+}
+
+#[test]
 fn grains_still_falling_when_the_scene_ends_warn_that_they_settle() {
     let built = scene(
         1.0,
@@ -1292,6 +1334,32 @@ fn a_powder_takes_the_paint_its_grain_states_on_its_root() {
         vec![
             beaker(),
             InstanceSpec::new("dust", "inked-dust", [0.0, 0.0])
+                .grains(Grains::new(100))
+                .inside("beaker")
+                .mechanics(Mechanics::default()),
+        ],
+        &[],
+    )
+    .expect("The scene builds.");
+    let drawing = built.output.render(&svgoat::RenderCtx::default());
+    let powder = drawing
+        .as_str()
+        .split('<')
+        .find(|tag| tag.starts_with("path") && tag.contains("dust--powder\""))
+        .expect("The powder is drawn.");
+    assert!(
+        powder.contains("ink") && !powder.contains("paper"),
+        "the powder is painted {powder}"
+    );
+}
+
+#[test]
+fn a_powder_takes_the_paint_of_its_grain_before_that_of_the_grain_root() {
+    let built = scene(
+        1.0,
+        vec![
+            beaker(),
+            InstanceSpec::new("dust", "painted-dust", [0.0, 0.0])
                 .grains(Grains::new(100))
                 .inside("beaker")
                 .mechanics(Mechanics::default()),
