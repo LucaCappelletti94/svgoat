@@ -20,7 +20,8 @@ pub(crate) mod world;
 pub struct Mechanics {
     /// Downward pull in scene units per second squared.
     pub gravity: f64,
-    /// Fraction of the damping that would stop a joint's swing without overshoot.
+    /// Fraction of the damping that would stop the swing of a hinge, or the lowest swing of a
+    /// spine, without overshoot.
     pub damping: f64,
     /// Mass per square scene unit of what is drawn.
     pub density: f64,
@@ -66,7 +67,7 @@ impl Mechanics {
         self
     }
 
-    /// Sets the fraction of critical damping of every joint.
+    /// Sets the fraction of critical damping of the swing of every hinge and spine.
     #[must_use]
     pub fn damping(mut self, damping: f64) -> Self {
         self.damping = damping;

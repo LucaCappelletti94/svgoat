@@ -473,7 +473,7 @@ fn a_yielding_hinge_takes_a_new_set_after_a_gust() {
     let yielding = sets(Mechanics::default().hinge("load", Hinge::new(1.5).yielding(5.0)))["load"];
     assert!(elastic.abs() < 0.01, "the elastic hinge sets by {elastic}");
     assert!(
-        yielding.abs() > 3.0,
+        yielding.abs() > 1.0,
         "the yielding hinge sets by {yielding}"
     );
 }

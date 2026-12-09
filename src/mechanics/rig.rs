@@ -717,10 +717,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         set: 0.0,
         rest: 0.0,
         yield_angle: f64::INFINITY,
+        flow: 0.0,
         hardening: 0.0,
         active: true,
     };
     let mut springs: Vec<(usize, Point, Spring)> = Vec::new();
+    // Joints along each spine that bends, from its foot.
+    let mut spines: Vec<Vec<usize>> = Vec::new();
     let keys: Vec<Option<String>> = rig.regions.keys().cloned().collect();
     for key in keys {
         let part = key.as_deref();
@@ -730,6 +733,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let strain = mechanics.yield_strain_of(part);
         let hardening = mechanics.hardening_of(part);
         let bodies = rig.regions[&key].bodies.clone();
+        let mut along = Vec::new();
         if let Some(name) = part {
             let pivot = info.part(name).map_or(info.pivot, |part| part.pivot);
             let parent = holder(&rig, &rig.carriers, name);
@@ -752,6 +756,9 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             world
                 .joints
                 .push(pinned(parent, bodies[0], at, &world.bodies));
+            if matches!(spring, Spring::Beam { .. }) {
+                along.push(joint);
+            }
             springs.push((joint, at, spring));
             rig.joints.insert(name.to_owned(), joint);
             rig.regions
@@ -778,11 +785,15 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                         hardening,
                     },
                 ));
+                along.push(joint);
                 rig.joints.insert(
                     format!("{}:{}", part.unwrap_or_default(), segment + 1),
                     joint,
                 );
             }
+        }
+        if !along.is_empty() {
+            spines.push(along);
         }
     }
 
@@ -820,7 +831,6 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             )
         })
     };
-    let damping = mechanics.damping;
     let names: BTreeMap<usize, String> = rig
         .joints
         .iter()
@@ -830,9 +840,12 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let root = rig.root();
         world.bodies[root].keyed = Some(Vec::new());
     }
+    // Where each sprung joint sits and how stiff it is.
+    let mut sprung: BTreeMap<usize, (Point, f64)> = BTreeMap::new();
     for (joint, at, spring) in springs {
         let child = world.joints[joint].child;
         let (torque, inertia) = load(&below[child - base], at, &world.bodies);
+        let hinged = matches!(spring, Spring::Ring { .. });
         let (stiffness, yield_angle, hardening) = match spring {
             Spring::Beam {
                 width,
@@ -850,9 +863,12 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             }
             Spring::Rigid => continue,
         };
+        sprung.insert(joint, (at, stiffness));
         let entry = &mut world.joints[joint];
         entry.compliance = 1.0 / stiffness;
-        entry.damping = 2.0 * damping * (stiffness * inertia).sqrt();
+        if hinged {
+            entry.damping = 2.0 * mechanics.damping * (stiffness * inertia).sqrt();
+        }
         entry.yield_angle = yield_angle;
         entry.hardening = hardening;
         let elastic = torque / stiffness;
@@ -863,6 +879,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             -elastic
         };
         entry.rest = entry.set;
+    }
+    // A spine's joints share the damping of its lowest swing in proportion to their stiffness.
+    for joints in &spines {
+        let rate = swing(joints, &sprung, &below, base, world);
+        for joint in joints {
+            world.joints[*joint].damping = 2.0 * mechanics.damping * sprung[joint].1 / rate;
+        }
     }
 
     let pivot = placement.apply(info.pivot);
@@ -899,6 +922,60 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         rig.anchor = Some(anchor);
     }
     Ok(rig)
+}
+
+/// Radians per second of the lowest swing of the spine bending at `joints`, from its foot, by
+/// Rayleigh's quotient on the shape it bends to under the loads of what it carries turning about
+/// its foot. `sprung` gives where each joint sits and how stiff it is, and `below` the bodies each
+/// body of the drawing carries, from body `base`.
+fn swing(
+    joints: &[usize],
+    sprung: &BTreeMap<usize, (Point, f64)>,
+    below: &[Vec<usize>],
+    base: usize,
+    world: &World,
+) -> f64 {
+    let foot = sprung[&joints[0]].0;
+    let carried = |joint: usize| &below[world.joints[joint].child - base];
+    let bends: Vec<f64> = joints
+        .iter()
+        .map(|&joint| {
+            let (at, stiffness) = sprung[&joint];
+            let moment: f64 = carried(joint)
+                .iter()
+                .map(|&body| {
+                    let body = &world.bodies[body];
+                    body.inertia
+                        + body.mass
+                            * ((body.drawn.x - at.x) * (body.drawn.x - foot.x)
+                                + (body.drawn.y - at.y) * (body.drawn.y - foot.y))
+                })
+                .sum();
+            moment / stiffness
+        })
+        .collect();
+    let potential: f64 = joints
+        .iter()
+        .zip(&bends)
+        .map(|(joint, bend)| sprung[joint].1 * bend * bend)
+        .sum();
+    let kinetic: f64 = carried(joints[0])
+        .iter()
+        .map(|&index| {
+            let body = &world.bodies[index];
+            let (mut across, mut down, mut turn) = (0.0, 0.0, 0.0);
+            for (&joint, bend) in joints.iter().zip(&bends) {
+                if carried(joint).contains(&index) {
+                    let at = sprung[&joint].0;
+                    across -= bend * (body.drawn.y - at.y);
+                    down += bend * (body.drawn.x - at.x);
+                    turn += bend;
+                }
+            }
+            body.mass * (across * across + down * down) + body.inertia * turn * turn
+        })
+        .sum();
+    (potential / kinetic).sqrt()
 }
 
 #[cfg(test)]

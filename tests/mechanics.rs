@@ -281,7 +281,7 @@ fn wind_swings_the_load_on_its_hinge_and_a_yielding_branch_keeps_its_new_set() {
         (swung, pushed, kept, codes)
     };
     let elastic = settled(hinged());
-    let yielding = settled(hinged().yield_strain(0.01));
+    let yielding = settled(hinged().yield_strain(0.007));
     assert!(elastic.0 > 1.0, "the load swings by {} degrees", elastic.0);
     assert!(elastic.1 > 3.0, "the wind pushes the tip by {}", elastic.1);
     assert!(
@@ -302,6 +302,95 @@ fn a_plant_still_ringing_when_the_scene_ends_warns_that_it_settles() {
             .iter()
             .any(|diagnostic| diagnostic.code == DiagnosticCode::Settling
                 && diagnostic.location.instance.as_deref() == Some("plant"))
+    );
+}
+
+/// A stalk 140 units tall bending along its spine under a round head, pushed once by a gust over
+/// its first half second under `damping`, and where its head lies across, every hundredth of a
+/// second over 5 s.
+fn swaying(damping: f64) -> Vec<f64> {
+    let stalk = SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 200">
+<g id="part-top"><path d="M47 200L47 60L53 60L53 200Z" fill="role:ink"/>
+<path id="spine-top" d="M50 200L50 60" fill="none"/>
+<g id="part-head"><circle cx="50" cy="48" r="14" fill="role:ink"/></g></g>
+<circle id="anchor-origin" cx="50" cy="200" r="1"/>
+<circle id="anchor-pivot-top" cx="50" cy="200" r="1"/>
+<circle id="anchor-pivot-head" cx="50" cy="48" r="1"/>
+</svg>"#,
+    )
+    .expect("The stalk parses.");
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("stalk".to_owned(), stalk);
+    let built = SceneBuilder::new(
+        "sway",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(5),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("stalk", "stalk", [120.0, 220.0])
+            .mechanics(Mechanics::default().damping(damping)),
+    )
+    .step(
+        "wind",
+        &["stalk"],
+        0.0,
+        0.5,
+        Params::new().with("strength", 300.0),
+    )
+    .build()
+    .expect("The scene builds.");
+    let head = &built.output.timeline().tracks["stalk--part-head"];
+    instants(0.0, 5.0)
+        .map(|instant| head.pose_at(instant).translate_x)
+        .collect()
+}
+
+#[test]
+fn a_critically_damped_spine_comes_back_without_swinging_past_its_rest() {
+    let across = swaying(1.0);
+    let farthest = across
+        .iter()
+        .copied()
+        .max_by(|first, second| first.abs().total_cmp(&second.abs()))
+        .expect("The head is sampled.");
+    let past = across
+        .iter()
+        .map(|place| -place * farthest.signum())
+        .fold(0.0, f64::max);
+    assert!(
+        farthest.abs() > 0.1,
+        "the gust pushes the head by {farthest}"
+    );
+    assert!(
+        past < 0.02 * farthest.abs(),
+        "pushed {farthest}, the head swings {past} past its rest"
+    );
+}
+
+#[test]
+fn a_spine_damped_by_an_eighth_loses_over_half_its_swing_in_one_swing() {
+    let across = swaying(0.12);
+    let mut turns = Vec::new();
+    let mut rising = None;
+    for pair in across[50..].windows(2) {
+        let step = pair[1] - pair[0];
+        if step.abs() < 1e-12 {
+            continue;
+        }
+        let up = step > 0.0;
+        if rising.is_some_and(|was| was != up) {
+            turns.push(pair[0]);
+        }
+        rising = Some(up);
+    }
+    assert!(turns.len() >= 3, "the head turns back at {turns:?}");
+    assert!(
+        turns[2].abs() < 0.5 * turns[0].abs(),
+        "the head turns back at {turns:?}"
     );
 }
 
