@@ -508,6 +508,49 @@ fn plant_cut(theme: &Theme) -> Result<Built<StandardScene>, Error> {
     Ok(scene)
 }
 
+/// A beaker holding 800 grains of powder tipped until they flow and set back.
+fn powder_tip(theme: &Theme) -> Result<Built<StandardScene>, Error> {
+    let mut registry = Registry::standard();
+    registry.register_asset(
+        "powder",
+        svgoat::SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<circle id="anchor-origin" cx="20" cy="20" r="1"/>
+<circle cx="20" cy="20" r="0.5" fill="role:accent"/>
+</svg>"#,
+        )?,
+    );
+    let scene = SceneBuilder::new("powder-tip", VIEW, Duration::from_secs(4), &registry, theme)
+        .instance_spec(
+            InstanceSpec::new("beaker", "beaker", [200.0, 280.0])
+                .scale(2.0)
+                .slot("liquid", "paper")
+                .mechanics(svgoat::Mechanics::default()),
+        )
+        .instance_spec(
+            InstanceSpec::new("powder", "powder", [0.0, 0.0])
+                .grains(svgoat::Grains::new(800))
+                .inside("beaker")
+                .mechanics(svgoat::Mechanics::default()),
+        )
+        .step(
+            "tween",
+            &["beaker"],
+            0.5,
+            1.5,
+            Params::new().with("rotate", 50.0),
+        )
+        .step(
+            "tween",
+            &["beaker"],
+            2.0,
+            3.0,
+            Params::new().with("rotate", -50.0),
+        )
+        .build()?;
+    Ok(scene)
+}
+
 fn main() -> Result<(), Error> {
     let output = std::env::args_os()
         .nth(1)
@@ -584,6 +627,8 @@ fn main() -> Result<(), Error> {
     }
     let cut = plant_cut(&theme)?;
     gallery.scene(&cut.output, &cut.diagnostics);
+    let powder = powder_tip(&theme)?;
+    gallery.scene(&powder.output, &powder.diagnostics);
     std::fs::create_dir_all(&output)?;
     for file in gallery.build().files {
         std::fs::write(output.join(file.path), file.contents)?;
