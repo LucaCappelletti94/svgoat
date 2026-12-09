@@ -87,8 +87,6 @@ pub(crate) struct Body {
     pub(crate) area: f64,
     /// Convex outlines as offsets from the centre of mass as drawn.
     pub(crate) hulls: Vec<Vec<Point>>,
-    /// Whether it touches only through the inside of a container it carries.
-    pub(crate) hollow: bool,
     /// Container whose inside it lies in.
     pub(crate) contained: Option<usize>,
     reach: f64,
@@ -123,7 +121,6 @@ impl Body {
             friction: 0.0,
             area: 0.0,
             hulls,
-            hollow: false,
             contained: None,
             reach,
         }
@@ -241,38 +238,236 @@ impl Joint {
 pub(crate) struct Container {
     /// Body carrying the inside.
     pub(crate) body: usize,
-    /// Corners of the convex inside in turning order, as offsets from that body's centre of mass
-    /// as drawn.
+    /// Corners of the inside, turning either way and maybe bending inwards, as offsets from that
+    /// body's centre of mass as drawn.
     pub(crate) corners: Vec<Point>,
     /// Side from corner `opening` to the next through which things enter.
     pub(crate) opening: usize,
-    /// Ends of the stretch of that side open to things, as offsets like `corners`.
-    pub(crate) mouth: [Point; 2],
 }
 
 impl Container {
-    /// Each side as its two ends and its inward normal, placed as its body is now.
-    fn sides(&self, bodies: &[Body]) -> Vec<(Point, Point, Point)> {
+    /// The corners of the inside placed as its body is now, with the ends of the opening and its
+    /// normal pointing inside.
+    fn placed(&self, bodies: &[Body]) -> (Vec<Point>, (Point, Point, Point)) {
         let placing = bodies[self.body].placing;
         let corners: Vec<Point> = self
             .corners
             .iter()
             .map(|corner| placing.apply(*corner))
             .collect();
-        let centre = mean(&corners);
-        (0..corners.len())
-            .map(|index| {
-                let (start, end) = (corners[index], corners[(index + 1) % corners.len()]);
-                let along = sub(end, start);
-                let mut normal = Point::new(-along.y, along.x);
-                normal = scaled(normal, 1.0 / length(normal).max(1e-12));
-                if dot(sub(centre, start), normal) < 0.0 {
-                    normal = scaled(normal, -1.0);
-                }
-                (start, end, normal)
-            })
-            .collect()
+        let opening = inward_side(&corners, self.opening, signed_area(&corners).signum());
+        (corners, opening)
     }
+}
+
+/// Side `index` of the polygon `corners` as its two ends and its normal pointing inside, when
+/// `turn` is the sign of the polygon's area.
+fn inward_side(corners: &[Point], index: usize, turn: f64) -> (Point, Point, Point) {
+    let (start, end) = (corners[index], corners[(index + 1) % corners.len()]);
+    let along = sub(end, start);
+    let normal = scaled(
+        Point::new(-along.y, along.x),
+        turn / length(along).max(1e-12),
+    );
+    (start, end, normal)
+}
+
+/// Each side of the polygon `corners` as its two ends and its normal pointing inside.
+fn inward_sides(corners: &[Point]) -> Vec<(Point, Point, Point)> {
+    let turn = signed_area(corners).signum();
+    (0..corners.len())
+        .map(|index| inward_side(corners, index, turn))
+        .collect()
+}
+
+/// The point of the side from `start` to `end` nearest `point`.
+fn nearest_on(point: Point, start: Point, end: Point) -> Point {
+    let along = sub(end, start);
+    let fraction = (dot(sub(point, start), along) / dot(along, along).max(1e-24)).clamp(0.0, 1.0);
+    add(start, scaled(along, fraction))
+}
+
+/// The point nearest `point` on the sides of the polygon `corners` but the side `opening`, and how
+/// far `point` lies from it, when `point` lies outside the polygon.
+fn beyond(corners: &[Point], opening: usize, point: Point) -> Option<(Point, f64)> {
+    if super::rig::inside([corners], point) {
+        return None;
+    }
+    let (wall, depth) = (0..corners.len())
+        .filter(|side| *side != opening)
+        .map(|side| {
+            let wall = nearest_on(point, corners[side], corners[(side + 1) % corners.len()]);
+            (wall, length(sub(wall, point)))
+        })
+        .min_by(|first, second| first.1.total_cmp(&second.1))?;
+    (depth > 1e-9).then_some((wall, depth))
+}
+
+/// What of the convex polygon `polygon` lies on the side of the line through `origin` that
+/// `normal` points to.
+fn clipped(polygon: &[Point], origin: Point, normal: Point) -> Vec<Point> {
+    let mut kept = Vec::with_capacity(polygon.len() + 1);
+    for (index, &point) in polygon.iter().enumerate() {
+        let next = polygon[(index + 1) % polygon.len()];
+        let (here, there) = (
+            dot(sub(point, origin), normal),
+            dot(sub(next, origin), normal),
+        );
+        if here >= 0.0 {
+            kept.push(point);
+        }
+        if (here >= 0.0) != (there >= 0.0) {
+            kept.push(add(point, scaled(sub(next, point), here / (here - there))));
+        }
+    }
+    kept
+}
+
+/// Whether the corner at `here` between `before` and `after` turns the positive way or runs on
+/// straight.
+fn bulges(before: Point, here: Point, after: Point) -> bool {
+    let (incoming, outgoing) = (sub(here, before), sub(after, here));
+    cross(incoming, outgoing) >= -1e-9 * length(incoming) * length(outgoing)
+}
+
+/// Convex polygons, their corners turning the positive way, tiling the simple polygon `corners`.
+fn convex_parts(corners: &[Point]) -> Vec<Vec<Point>> {
+    let mut ring = corners.to_vec();
+    if signed_area(&ring) < 0.0 {
+        ring.reverse();
+    }
+    let mut left: Vec<usize> = (0..ring.len()).collect();
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    while left.len() > 3 {
+        let count = left.len();
+        let corner = |at: usize| {
+            (
+                left[(at + count - 1) % count],
+                left[at],
+                left[(at + 1) % count],
+            )
+        };
+        let turn = |at: usize| {
+            let (before, here, after) = corner(at);
+            cross(sub(ring[here], ring[before]), sub(ring[after], ring[here]))
+        };
+        let ear = (0..count)
+            .find(|&at| {
+                let (before, here, after) = corner(at);
+                turn(at) > 0.0
+                    && left.iter().all(|&other| {
+                        [before, here, after].contains(&other)
+                            || [(before, here), (here, after), (after, before)].iter().any(
+                                |&(start, end)| {
+                                    cross(
+                                        sub(ring[end], ring[start]),
+                                        sub(ring[other], ring[start]),
+                                    ) < 0.0
+                                },
+                            )
+                    })
+            })
+            .unwrap_or_else(|| {
+                (0..count)
+                    .max_by(|&first, &second| turn(first).total_cmp(&turn(second)))
+                    .unwrap_or(0)
+            });
+        let (before, here, after) = corner(ear);
+        parts.push(vec![before, here, after]);
+        left.remove(ear);
+    }
+    parts.push(left);
+    while let Some((first, second, merged)) = (0..parts.len()).find_map(|first| {
+        (first + 1..parts.len()).find_map(|second| {
+            joined(&parts[first], &parts[second]).and_then(|merged| {
+                let count = merged.len();
+                (0..count)
+                    .all(|at| {
+                        bulges(
+                            ring[merged[(at + count - 1) % count]],
+                            ring[merged[at]],
+                            ring[merged[(at + 1) % count]],
+                        )
+                    })
+                    .then_some((first, second, merged))
+            })
+        })
+    }) {
+        parts[first] = merged;
+        parts.remove(second);
+    }
+    parts
+        .into_iter()
+        .map(|part| part.into_iter().map(|corner| ring[corner]).collect())
+        .collect()
+}
+
+/// The polygon `first` and `second` make through a side they share, each turning the same way.
+fn joined(first: &[usize], second: &[usize]) -> Option<Vec<usize>> {
+    let (count, other) = (first.len(), second.len());
+    (0..count).find_map(|at| {
+        let (from, to) = (first[at], first[(at + 1) % count]);
+        let back = (0..other).find(|&on| second[on] == to && second[(on + 1) % other] == from)?;
+        let mut merged: Vec<usize> = (1..=count).map(|step| first[(at + step) % count]).collect();
+        merged.extend((2..other).map(|step| second[(back + step) % other]));
+        Some(merged)
+    })
+}
+
+/// The convex pieces of the convex polygon `piece` lying outside the convex polygon `part`.
+fn without(piece: Vec<Point>, part: &[Point]) -> Vec<Vec<Point>> {
+    if !overlapping(&piece, part) {
+        return vec![piece];
+    }
+    let mut rest = piece;
+    let mut pieces = Vec::new();
+    for (start, _, inward) in inward_sides(part) {
+        if rest.len() < 3 {
+            break;
+        }
+        let outside = clipped(&rest, start, scaled(inward, -1.0));
+        if area(&outside) > 1e-9 {
+            pieces.push(outside);
+        }
+        rest = clipped(&rest, start, inward);
+    }
+    pieces
+}
+
+/// The walls of a container in the convex `hull`, as convex pieces of it lying outside both its
+/// inside `corners` and the column that the side `opening` opens outwards.
+pub(crate) fn walls(hull: &[Point], corners: &[Point], opening: usize) -> Vec<Vec<Point>> {
+    let (start, end, inward) = inward_side(corners, opening, signed_area(corners).signum());
+    let reach = hull
+        .iter()
+        .chain(corners)
+        .map(|point| length(sub(*point, start)))
+        .fold(0.0, f64::max)
+        + 1.0;
+    let outwards = scaled(inward, -reach);
+    let (mut open, past) = (corners.to_vec(), opening + 1);
+    open.splice(past..past, [add(start, outwards), add(end, outwards)]);
+    let mut pieces = vec![hull.to_vec()];
+    for part in convex_parts(&open) {
+        pieces = pieces
+            .into_iter()
+            .flat_map(|piece| without(piece, &part))
+            .collect();
+    }
+    pieces
+}
+
+/// Area enclosed by `polygon`, positive when its corners turn the positive way.
+fn signed_area(polygon: &[Point]) -> f64 {
+    (0..polygon.len())
+        .map(|index| cross(polygon[index], polygon[(index + 1) % polygon.len()]))
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Area enclosed by `polygon`, whichever way its corners turn.
+fn area(polygon: &[Point]) -> f64 {
+    signed_area(polygon).abs()
 }
 
 /// Wind blowing on the bodies of some instances over a span.
@@ -392,12 +587,18 @@ impl World {
         }
     }
 
-    /// Whether two bodies of different groups could press together at all.
+    /// Whether two bodies of different groups could press together at all, a body never pressing
+    /// on the container it lies in, whose inside holds it instead.
     fn may_touch(&self, first: usize, second: usize) -> bool {
         let (one, other) = (&self.bodies[first], &self.bodies[second]);
+        let held_by = |body: &Body, holder: &Body| {
+            body.contained.is_some_and(|container| {
+                self.bodies[self.containers[container].body].group == holder.group
+            })
+        };
         one.group != other.group
-            && !one.hollow
-            && !other.hollow
+            && !held_by(one, other)
+            && !held_by(other, one)
             && (one.keyed.is_none() || other.keyed.is_none())
             && !one.hulls.is_empty()
             && !other.hulls.is_empty()
@@ -601,27 +802,19 @@ impl World {
             else {
                 continue;
             };
-            let sides = container.sides(&self.bodies);
-            let (mouth, _, inward) = sides[container.opening];
+            let (corners, (mouth, _, inward)) = container.placed(&self.bodies);
             for point in body
                 .placed_hulls()
                 .into_iter()
                 .flatten()
                 .filter(|&point| dot(sub(point, mouth), inward) > 0.0)
             {
-                let deepest = sides
-                    .iter()
-                    .enumerate()
-                    .filter(|(side, _)| *side != container.opening)
-                    .map(|(_, &(start, _, normal))| (-dot(sub(point, start), normal), normal))
-                    .filter(|(depth, _)| *depth > 0.0)
-                    .max_by(|first, second| first.0.total_cmp(&second.0));
-                if let Some((depth, normal)) = deepest {
+                if let Some((wall, depth)) = beyond(&corners, container.opening, point) {
                     contacts.push(Contact::new(
                         &self.bodies,
-                        (container.body, add(point, scaled(normal, depth))),
+                        (container.body, wall),
                         (index, point),
-                        normal,
+                        scaled(sub(wall, point), 1.0 / depth),
                     ));
                 }
             }
@@ -711,7 +904,7 @@ impl World {
             .containers
             .iter()
             .map(|container| {
-                let (start, _, inward) = container.sides(&self.bodies)[container.opening];
+                let (_, (start, _, inward)) = container.placed(&self.bodies);
                 (start, inward)
             })
             .collect();
@@ -737,20 +930,10 @@ impl World {
     /// crosses the mouth this frame, as for a group straddling the rim.
     fn enter_containers(&mut self, before: &[Point]) {
         for (index, container) in self.containers.iter().enumerate() {
-            let sides = container.sides(&self.bodies);
-            let (start, _, normal) = sides[container.opening];
-            let placing = self.bodies[container.body].placing;
-            let (left, right) = (
-                placing.apply(container.mouth[0]),
-                placing.apply(container.mouth[1]),
-            );
+            let (corners, (left, right, normal)) = container.placed(&self.bodies);
             let (span, owner) = (sub(right, left), self.bodies[container.body].group);
-            let past = |point: Point| dot(sub(point, start), normal);
-            let inside = |point: Point| {
-                sides
-                    .iter()
-                    .all(|&(corner, _, inward)| dot(sub(point, corner), inward) >= -1e-9)
-            };
+            let past = |point: Point| dot(sub(point, left), normal);
+            let inside = |point: Point| beyond(&corners, container.opening, point).is_none();
             let over = |point: Point| {
                 let along = dot(sub(point, left), span);
                 (-1e-9..=dot(span, span) + 1e-9).contains(&along)
@@ -956,6 +1139,7 @@ fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Poi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mechanics::rig::inside;
 
     fn square(centre: Point, half: f64) -> Vec<Point> {
         vec![
@@ -983,25 +1167,31 @@ mod tests {
         body
     }
 
+    /// An inside of a bottle open along its top from (4, 0) to (6, 0), a neck widening into a body.
+    fn bottle() -> Vec<Point> {
+        [
+            (4.0, 0.0),
+            (6.0, 0.0),
+            (6.0, 3.0),
+            (9.0, 3.0),
+            (9.0, 9.0),
+            (1.0, 9.0),
+            (1.0, 3.0),
+            (4.0, 3.0),
+        ]
+        .map(|(x, y)| Point::new(x, y))
+        .to_vec()
+    }
+
     #[test]
-    fn the_sides_of_a_container_face_inwards_whichever_way_its_corners_turn() {
-        let bodies = [resting(Point::new(5.0, 5.0), true, Vec::new())];
-        for corners in [
-            square(Point::default(), 10.0),
-            reversed(square(Point::default(), 10.0)),
-        ] {
-            let container = Container {
-                body: 0,
-                corners,
-                opening: 0,
-                mouth: [Point::default(); 2],
-            };
-            for (start, end, normal) in container.sides(&bodies) {
+    fn the_sides_of_an_inside_face_inwards_whichever_way_its_corners_turn_and_bend() {
+        for corners in [bottle(), reversed(bottle())] {
+            for (start, end, normal) in inward_sides(&corners) {
                 let middle = scaled(add(start, end), 0.5);
-                let inward = sub(Point::new(5.0, 5.0), middle);
                 assert!((length(normal) - 1.0).abs() < 1e-9, "{normal:?}");
                 assert!(
-                    (dot(normal, inward) - length(inward)).abs() < 1e-9,
+                    inside([corners.as_slice()], add(middle, scaled(normal, 0.01)))
+                        && !inside([corners.as_slice()], add(middle, scaled(normal, -0.01))),
                     "{normal:?} at {middle:?}"
                 );
             }
@@ -1066,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_pushed_into_a_corner_of_its_container_presses_on_the_side_it_passes_furthest() {
+    fn a_body_pushed_past_a_corner_of_its_container_is_pressed_back_towards_that_corner() {
         let mut world = World::default();
         world
             .bodies
@@ -1086,14 +1276,15 @@ mod tests {
             body: 0,
             corners: square(Point::default(), 10.0),
             opening: 0,
-            mouth: [Point::new(-10.0, -10.0), Point::new(10.0, -10.0)],
         });
         let contacts = world.contacts();
         assert_eq!(contacts.len(), 1, "{contacts:?}");
         let contact = contacts[0];
-        assert!((contact.depth - 0.5).abs() < 1e-9, "{contact:?}");
+        let depth = 0.5_f64.hypot(0.3);
+        assert!((contact.depth - depth).abs() < 1e-9, "{contact:?}");
         assert!(
-            (contact.normal.x + 1.0).abs() < 1e-9 && contact.normal.y.abs() < 1e-9,
+            (contact.normal.x + 0.5 / depth).abs() < 1e-9
+                && (contact.normal.y + 0.3 / depth).abs() < 1e-9,
             "{contact:?}"
         );
     }
@@ -1161,7 +1352,6 @@ mod tests {
             body: 0,
             corners: square(Point::default(), 10.0),
             opening: 0,
-            mouth: [Point::new(-10.0, -10.0), Point::new(10.0, -10.0)],
         });
         for _ in 0..100 {
             world.substep(0.0, 1e-3, 0, 1.0);
@@ -1206,6 +1396,39 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_walls_of_a_hull_around_a_bending_inside_tile_it_apart_from_the_inside_and_the_mouth() {
+        let hull =
+            [(0.0, -1.0), (10.0, -1.0), (10.0, 10.0), (0.0, 10.0)].map(|(x, y)| Point::new(x, y));
+        for (corners, opening) in [(bottle(), 0), (reversed(bottle()), 6)] {
+            let pieces = walls(&hull, &corners, opening);
+            let holding = |point: Point| {
+                pieces
+                    .iter()
+                    .filter(|piece| inside([piece.as_slice()], point))
+                    .count()
+            };
+            let total: f64 = pieces.iter().map(|piece| area(piece)).sum();
+            assert!((total - 54.0).abs() < 1e-9, "the walls cover {total}");
+            for wall in [
+                Point::new(2.0, 1.0),
+                Point::new(8.0, 1.0),
+                Point::new(0.5, 6.0),
+                Point::new(5.0, 9.5),
+            ] {
+                assert_eq!(holding(wall), 1, "{wall:?} lies in one wall");
+            }
+            for open in [
+                Point::new(5.0, -0.5),
+                Point::new(5.0, 1.5),
+                Point::new(2.0, 4.0),
+                Point::new(5.0, 6.0),
+            ] {
+                assert_eq!(holding(open), 0, "{open:?} lies in a wall");
+            }
+        }
     }
 
     /// Whether each pair of touching points has passed each other along `normal` by `depth`.

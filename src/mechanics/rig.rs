@@ -386,7 +386,7 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
 }
 
 /// Whether `point` lies inside the runs `runs` by the even-odd rule, each closed.
-fn inside(runs: &[Vec<Point>], point: Point) -> bool {
+pub(crate) fn inside<'a>(runs: impl IntoIterator<Item = &'a [Point]>, point: Point) -> bool {
     let mut crossings = false;
     for run in runs {
         for (index, start) in run.iter().enumerate() {
@@ -575,7 +575,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             let mut x = bounds.x - half + spacing / 2.0;
             while x < bounds.right() + half {
                 let point = Point::new(x, y);
-                if (shape.filled && inside(&corners, point))
+                if (shape.filled && inside(corners.iter().map(Vec::as_slice), point))
                     || (half > 0.0 && near(&runs, point, half))
                 {
                     let body = owner(&rig, &shape.part, point) - base;
