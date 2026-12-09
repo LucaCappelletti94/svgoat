@@ -234,3 +234,93 @@ fn unit_scale_attachment_keeps_its_default_stroke_width() {
     let tag = scene.timeline().root.find("tag").unwrap();
     assert_eq!(rect_width(tag, 0.5), Some(1.0));
 }
+
+/// A scene in which a tag at twice its size, its origin at (110, 120), plays `motion`, the tag
+/// attached at the top of the stand when `attached` and free otherwise.
+fn played(motion: &str, attached: bool) -> svgoat::scene::StandardScene {
+    let (registry, theme) = (registry(), theme());
+    let builder = SceneBuilder::new("snap", VIEW, Duration::from_secs(4), &registry, &theme)
+        .instance_spec(stand());
+    let builder = if attached {
+        builder.instance_spec(tag("top", [5.0, 0.0]))
+    } else {
+        builder.instance_spec(InstanceSpec::new("tag", "tag", [110.0, 120.0]).scale(2.0))
+    };
+    builder
+        .step(motion, &["tag"], 0.5, 3.5, Params::new())
+        .build()
+        .unwrap()
+        .output
+}
+
+#[test]
+fn a_snap_of_an_attached_instance_sends_its_thumbnail_from_where_it_is_drawn() {
+    let (free, attached) = (played("snap", false), played("snap", true));
+    let thumbnail = |scene: &svgoat::scene::StandardScene| {
+        (
+            scene.timeline().root.find("ov2").unwrap().to_string(),
+            scene.timeline().tracks["ov2"].pose_at(3.2),
+        )
+    };
+    assert_eq!(thumbnail(&attached), thumbnail(&free));
+}
+
+#[test]
+fn a_framing_bracket_attached_to_another_instance_waits_and_leaves_where_a_free_one_does() {
+    let (free, attached) = (played("frame", false), played("frame", true));
+    for state in [svgoat::Scene::entry_state, svgoat::Scene::exit_state] {
+        let (free, attached) = (
+            &state(&free).instances["tag"],
+            &state(&attached).instances["tag"],
+        );
+        assert!(
+            near(attached, free.x, free.y),
+            "{attached:?} against {free:?}"
+        );
+    }
+}
+
+#[test]
+fn flakes_on_an_attached_instance_keep_the_size_they_have_on_a_free_one() {
+    let (free, attached) = (played("cold", false), played("cold", true));
+    let overlays = |scene: &svgoat::scene::StandardScene| {
+        scene
+            .timeline()
+            .tracks
+            .iter()
+            .filter(|(name, _)| name.starts_with("tag--ov"))
+            .map(|(name, track)| {
+                (
+                    scene.timeline().root.find(name).unwrap().to_string(),
+                    track.pose_at(2.0),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let flakes = overlays(&free);
+    assert_eq!(flakes.len(), 6);
+    assert_eq!(overlays(&attached), flakes);
+}
+
+#[test]
+fn a_framing_bracket_on_a_flattened_instance_does_not_build() {
+    let (registry, theme) = (registry(), theme());
+    let flattened = svgoat::state::PartState {
+        scale_y: 0.0,
+        ..svgoat::state::PartState::default()
+    };
+    let Err(error) = SceneBuilder::new("flat", VIEW, Duration::from_secs(4), &registry, &theme)
+        .instance_spec(stand().pose(flattened))
+        .instance_spec(tag("top", [5.0, 0.0]))
+        .step("frame", &["tag"], 0.5, 3.5, Params::new())
+        .build()
+    else {
+        panic!("A bracket on a flattened stand frames.");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("what carries a bracket is flattened"),
+        "{error}"
+    );
+}

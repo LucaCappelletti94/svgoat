@@ -543,7 +543,8 @@ fn cold(
 ) -> Result<(), AnimError> {
     let target = context.target(0)?;
     let bounds = target.asset.info().view_box;
-    let frame_scale = target.placement.scale;
+    let frame_scale =
+        target.placement.scale * context.placed_in(0, context.start())?.length_scale();
     let role = context.text("role", "ink/35");
     let flake = |at: Point, radius: f64| {
         let mut overlay = Overlay::asset(name, at)

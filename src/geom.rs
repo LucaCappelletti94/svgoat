@@ -189,6 +189,14 @@ impl Affine {
         ])
     }
 
+    /// Factor by which this transform scales lengths, the square root of the factor by which it
+    /// scales areas.
+    #[must_use]
+    pub fn length_scale(&self) -> f64 {
+        let [a, b, c, d, ..] = self.matrix();
+        (a * d - b * c).abs().sqrt()
+    }
+
     /// The transform undoing this one, absent when it flattens the plane.
     #[must_use]
     #[expect(clippy::many_single_char_names, reason = "SVG matrix component names")]

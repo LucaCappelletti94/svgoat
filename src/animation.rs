@@ -574,7 +574,8 @@ impl<'a> AnimationContext<'a> {
         Ok((self.placed_in)(index, time))
     }
 
-    /// Scene position of target `index`'s origin at `time`, from earlier steps.
+    /// Position of target `index`'s origin at `time`, from earlier steps, in the units it is placed
+    /// in, those [`AnimationContext::placed_in`] places in the scene.
     ///
     /// # Errors
     /// [`AnimError`] when the target is missing.

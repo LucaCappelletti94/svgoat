@@ -953,7 +953,9 @@ fn snap(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         "top-left" => Point::new(view.x + 16.0, view.y + 16.0),
         _ => return Err(AnimError("unknown thumbnail corner".into())),
     };
-    let source = context.position(0, context.start())?;
+    let source = context
+        .placed_in(0, context.start())?
+        .apply(context.position(0, context.start())?);
     let drawing = Element::new("g")
         .child(
             stroke(
