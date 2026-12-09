@@ -836,6 +836,8 @@ impl World {
         }
     }
 
+    /// Moves the two bodies of joint `index` by the one impulse that closes its gap and its turn
+    /// from its set together, each against its compliance over a substep of `step` seconds.
     fn solve_joint(&mut self, index: usize, step: f64) {
         let joint = &self.joints[index];
         if !joint.active {
@@ -853,24 +855,44 @@ impl World {
                 joint.offset,
             ),
         );
-        let distance = length(gap);
-        if distance > 1e-12 {
-            let normal = scaled(gap, 1.0 / distance);
-            let weight = self.bodies[parent].weight(parent_offset, normal)
-                + self.bodies[child].weight(child_offset, normal);
-            let softness = joint.linear_compliance / (step * step);
-            if weight + softness > 0.0 {
-                let impulse = scaled(normal, -distance / (weight + softness));
-                self.bodies[child].push(child_offset, impulse);
-                self.bodies[parent].push(parent_offset, scaled(impulse, -1.0));
+        let turning = joint.compliance.is_finite();
+        let mut matrix = [[0.0; 3]; 3];
+        for (body, offset) in [(parent, parent_offset), (child, child_offset)] {
+            let (mass, inertia) = (
+                self.bodies[body].inverse_mass(),
+                self.bodies[body].inverse_inertia(),
+            );
+            let lever = [-offset.y, offset.x];
+            for row in 0..2 {
+                for column in 0..2 {
+                    matrix[row][column] += inertia * lever[row] * lever[column];
+                }
+                matrix[row][row] += mass;
+                matrix[row][2] += inertia * lever[row];
+                matrix[2][row] += inertia * lever[row];
             }
+            matrix[2][2] += inertia;
         }
-        let joint = &self.joints[index];
-        let weight = self.bodies[parent].inverse_inertia() + self.bodies[child].inverse_inertia();
-        let softness = joint.compliance / (step * step);
-        let turn = -(joint.angle(&self.bodies) - joint.set) / (weight + softness);
-        self.bodies[child].placing.angle += turn * self.bodies[child].inverse_inertia();
-        self.bodies[parent].placing.angle -= turn * self.bodies[parent].inverse_inertia();
+        let softness = joint.linear_compliance / (step * step);
+        matrix[0][0] += softness;
+        matrix[1][1] += softness;
+        let count = if turning {
+            matrix[2][2] += joint.compliance / (step * step);
+            3
+        } else {
+            2
+        };
+        let error = [-gap.x, -gap.y, -(joint.angle(&self.bodies) - joint.set)];
+        let Some(impulse) = solved(matrix, error, count) else {
+            return;
+        };
+        let linear = Point::new(impulse[0], impulse[1]);
+        for (body, offset, sign) in [(parent, parent_offset, -1.0), (child, child_offset, 1.0)] {
+            let body = &mut self.bodies[body];
+            let (mass, inertia) = (body.inverse_mass(), body.inverse_inertia());
+            body.placing.position = add(body.placing.position, scaled(linear, sign * mass));
+            body.placing.angle += sign * inertia * (cross(offset, linear) + impulse[2]);
+        }
     }
 
     /// Points where bodies press together now.
@@ -1253,6 +1275,45 @@ impl Damper {
             }
         }
     }
+}
+
+/// Solution of the first `count` rows and columns of `matrix` against `right`, zero past them,
+/// none when the matrix is singular there.
+fn solved(mut matrix: [[f64; 3]; 3], mut right: [f64; 3], count: usize) -> Option<[f64; 3]> {
+    for pivot in 0..count {
+        let row = (pivot..count).max_by(|first, second| {
+            matrix[*first][pivot]
+                .abs()
+                .total_cmp(&matrix[*second][pivot].abs())
+        })?;
+        if matrix[row][pivot].abs() <= 1e-300 {
+            return None;
+        }
+        matrix.swap(pivot, row);
+        right.swap(pivot, row);
+        let source = matrix[pivot];
+        for below in pivot + 1..count {
+            let factor = matrix[below][pivot] / source[pivot];
+            for (target, value) in matrix[below][pivot..count]
+                .iter_mut()
+                .zip(&source[pivot..count])
+            {
+                *target -= factor * value;
+            }
+            right[below] -= factor * right[pivot];
+        }
+    }
+    let mut solution = [0.0; 3];
+    for row in (0..count).rev() {
+        let known: f64 = (row + 1..count)
+            .map(|column| matrix[row][column] * solution[column])
+            .sum();
+        solution[row] = (right[row] - known) / matrix[row][row];
+    }
+    solution
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(solution)
 }
 
 /// Lower Cholesky factor, row by row, of the symmetric positive definite `count` by `count`

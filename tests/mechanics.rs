@@ -1102,6 +1102,66 @@ fn a_part_cut_off_while_pulled_hangs_on_the_pull_until_it_lets_go() {
     assert!(fallen > 50.0, "the berry falls by {fallen} once let go");
 }
 
+/// A stem 90 units tall on its foot that bends along its spine and bears a round head 20 units
+/// past its paint, turning about the middle of the head, where the stem marks `tip`.
+fn sprout() -> SvgAsset {
+    SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+<circle id="anchor-origin" cx="120" cy="220" r="1"/>
+<circle id="anchor-pivot-head" cx="120" cy="110" r="1"/>
+<g id="part-stem"><path d="M117 220L117 130L123 130L123 220Z" fill="role:ink"/>
+<path id="spine-stem" d="M120 220L120 130" fill="none"/>
+<circle id="anchor-tip" cx="120" cy="110" r="1"/>
+<g id="part-head"><circle cx="120" cy="110" r="20" fill="role:ink"/></g></g>
+</svg>"#,
+    )
+    .expect("The sprout parses.")
+}
+
+#[test]
+fn a_part_to_be_cut_off_rides_a_rigidly_pulled_stem_as_one_never_cut_does() {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("sprout".to_owned(), sprout());
+    let tip = |by: [f64; 2]| Params::new().with("point", "tip").with("by", by);
+    let played = |cut: bool| {
+        let mut builder = SceneBuilder::new(
+            "pulled",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(3),
+            &registry,
+            &theme,
+        )
+        .instance_spec(
+            InstanceSpec::new("sprout", "sprout", [120.0, 220.0]).mechanics(Mechanics::default()),
+        )
+        .step("pull", &["sprout"], 0.5, 1.0, tip([5.0, 0.0]))
+        .step("pull", &["sprout"], 1.0, 1.5, tip([0.0, 0.0]));
+        if cut {
+            builder = builder.step(
+                "release",
+                &["sprout"],
+                2.5,
+                2.5,
+                Params::new().with("part", "head").with("as", "bud"),
+            );
+        }
+        builder.build().expect("The scene builds.").output
+    };
+    let (cut, whole) = (played(true), played(false));
+    let head = ["sprout", "sprout--part-stem", "sprout--part-head"];
+    let middle = Point::new(120.0, 110.0);
+    let at = |timeline: &Timeline, instant: f64| posed(timeline, &head, instant).apply(middle);
+    for instant in instants(0.0, 2.49) {
+        let apart = at(cut.timeline(), instant).distance(at(whole.timeline(), instant));
+        assert!(apart < 0.5, "the heads lie {apart} apart at {instant} s");
+    }
+    let pivot = cut.timeline().tracks["bud"].pivot;
+    let bud = |instant: f64| posed(cut.timeline(), &["bud"], instant).apply(pivot).y;
+    let fallen = bud(3.0) - bud(2.5);
+    assert!(fallen > 50.0, "the head falls by {fallen} once cut");
+}
+
 #[test]
 fn a_pull_naming_no_anchor_no_place_or_a_point_already_pulled_fails_the_build() {
     let by = || Params::new().with("by", [10.0, 0.0]);
