@@ -14,7 +14,7 @@ use crate::geom::{Affine, Point};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
 use crate::mechanics::world::{Container, Gust, Placing, World, turned, walls};
 use crate::mechanics::{Bodies, JointState, Mechanics};
-use crate::params::ParamValue;
+use crate::params::{ParamValue, Params};
 use crate::time::Easing;
 use crate::timeline::{Basis, Channel, Contour, Key, Outline, Prop, Track};
 use crate::xml::Element;
@@ -67,6 +67,39 @@ struct Pull {
     ring: Option<f64>,
     /// Fraction of the damping that would stop that swing without overshoot.
     damping: f64,
+}
+
+/// Where the pull of `params` draws its point, how it eases there, the swings per second of its
+/// spring, none when rigid, and the fraction of critical damping of that spring.
+fn pull_motion(params: &Params) -> Result<(Place, Easing, Option<f64>, f64), PullError> {
+    let pair = |key: &'static str| match params.get(key) {
+        None => Ok(None),
+        Some(ParamValue::Pair([x, y])) if x.is_finite() && y.is_finite() => {
+            Ok(Some(Point::new(*x, *y)))
+        }
+        Some(_) => Err(PullError::Param(key)),
+    };
+    let place = match (pair("to")?, pair("by")?) {
+        (Some(to), _) => Place::To(to),
+        (None, Some(by)) => Place::By(by),
+        (None, None) => return Err(PullError::NoPlace),
+    };
+    let easing = match params.get("easing") {
+        None => Easing::SMOOTH,
+        Some(ParamValue::Text(text)) => parse_easing(text).ok_or(PullError::Param("easing"))?,
+        Some(_) => return Err(PullError::Param("easing")),
+    };
+    let number = |key: &'static str, valid: fn(f64) -> bool| match params.get(key) {
+        None => Ok(None),
+        Some(ParamValue::Number(value)) if value.is_finite() && valid(*value) => Ok(Some(*value)),
+        Some(_) => Err(PullError::Param(key)),
+    };
+    let ring = number("ring", |ring| ring > 0.0)?;
+    let damping = match (ring, number("damping", |damping| damping >= 0.0)?) {
+        (None, Some(_)) => return Err(PullError::RigidDamping),
+        (_, damping) => damping.unwrap_or(1.0),
+    };
+    Ok((place, easing, ring, damping))
 }
 
 /// What the steps of a scene ask of the model, and what it gives back for drawing.
@@ -413,6 +446,9 @@ impl Compositor<'_> {
         if self.model.cuts.iter().any(|cut| cut.piece == target) {
             return Err(fail(PullError::Piece));
         }
+        if step.end - step.start <= 1e-9 {
+            return Err(fail(PullError::Instant));
+        }
         let Some(ParamValue::Text(point)) = step.params.get("point") else {
             return Err(fail(PullError::Param("point")));
         };
@@ -439,37 +475,7 @@ impl Compositor<'_> {
                 part: part.name.clone(),
             }));
         }
-        let pair = |key: &'static str| match step.params.get(key) {
-            None => Ok(None),
-            Some(ParamValue::Pair([x, y])) if x.is_finite() && y.is_finite() => {
-                Ok(Some(Point::new(*x, *y)))
-            }
-            Some(_) => Err(fail(PullError::Param(key))),
-        };
-        let place = match (pair("to")?, pair("by")?) {
-            (Some(to), _) => Place::To(to),
-            (None, Some(by)) => Place::By(by),
-            (None, None) => return Err(fail(PullError::NoPlace)),
-        };
-        let easing = match step.params.get("easing") {
-            None => Easing::SMOOTH,
-            Some(ParamValue::Text(text)) => {
-                parse_easing(text).ok_or_else(|| fail(PullError::Param("easing")))?
-            }
-            Some(_) => return Err(fail(PullError::Param("easing"))),
-        };
-        let number = |key: &'static str, valid: fn(f64) -> bool| match step.params.get(key) {
-            None => Ok(None),
-            Some(ParamValue::Number(value)) if value.is_finite() && valid(*value) => {
-                Ok(Some(*value))
-            }
-            Some(_) => Err(fail(PullError::Param(key))),
-        };
-        let ring = number("ring", |ring| ring > 0.0)?;
-        let damping = match (ring, number("damping", |damping| damping >= 0.0)?) {
-            (None, Some(_)) => return Err(fail(PullError::RigidDamping)),
-            (_, damping) => damping.unwrap_or(1.0),
-        };
+        let (place, easing, ring, damping) = pull_motion(&step.params).map_err(fail)?;
         if let Some(other) = self.model.pulls.iter().find(|other| {
             other.instance == target
                 && other.point == *point
@@ -798,11 +804,7 @@ impl Compositor<'_> {
                     let lapse = pull.end - pull.start;
                     let keyed = (0..=frames)
                         .map(|frame| {
-                            let progress = if lapse > 0.0 {
-                                ((boundary(frame) - pull.start) / lapse).clamp(0.0, 1.0)
-                            } else {
-                                1.0
-                            };
+                            let progress = ((boundary(frame) - pull.start) / lapse).clamp(0.0, 1.0);
                             let eased = pull.easing.apply(progress);
                             Placing {
                                 position: Point::new(

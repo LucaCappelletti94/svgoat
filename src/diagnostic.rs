@@ -567,6 +567,9 @@ pub enum PullError {
         /// Part cut off.
         part: String,
     },
+    /// The step ends as it starts, so the pull never holds the point.
+    #[error("it ends as it starts, so it never holds the point")]
+    Instant,
     /// A parameter has the wrong kind of value or lies out of range, `point` taking a name, `to`
     /// and `by` a point, `easing` an easing, `ring` a positive number and `damping` one of at
     /// least 0.

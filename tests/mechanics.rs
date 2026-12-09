@@ -1025,6 +1025,16 @@ fn a_pull_naming_no_anchor_no_place_or_a_point_already_pulled_fails_the_build() 
                 end: 1.0,
             },
         ),
+        (vec![("pull", 0.5, 1.0, by())], PullError::Param("point")),
+        (
+            vec![("pull", 0.5, 1.0, by().with("point", 3.0))],
+            PullError::Param("point"),
+        ),
+        (
+            vec![pull("top", 0.5, 1.0, by().with("easing", 2.0))],
+            PullError::Param("easing"),
+        ),
+        (vec![pull("top", 1.0, 1.0, by())], PullError::Instant),
     ] {
         match planted(4.0, hinged(), 2, &steps) {
             Err(BuildError::Pull { error, .. }) => assert_eq!(error, expected),
@@ -1057,6 +1067,13 @@ fn a_pull_on_a_plant_without_mechanics_a_piece_or_a_part_cut_off_before_fails_th
         .step("pull", &["plant"], 0.5, 1.0, grip())
         .build();
     assert_eq!(refused(unmodelled), PullError::Unmodelled);
+    assert!(matches!(
+        scene(2)
+            .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
+            .step("pull", &[], 0.5, 1.0, grip())
+            .build(),
+        Err(BuildError::TargetCount { got: 0, .. })
+    ));
     let (_, start, end, params) = cut_at_one();
     let piece = scene(2)
         .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
@@ -1078,4 +1095,23 @@ fn a_pull_on_a_plant_without_mechanics_a_piece_or_a_part_cut_off_before_fails_th
             part: "load".to_owned(),
         }
     );
+}
+
+#[test]
+fn a_pull_on_the_planted_root_leaves_the_plant_as_it_stands() {
+    let standing = planted(24.0, hinged(), 2, &[])
+        .expect("The scene builds.")
+        .output;
+    for params in [
+        Params::new().with("by", [10.0, 0.0]),
+        Params::new().with("by", [0.0, 0.0]).with("ring", 2.0),
+    ] {
+        let pulled = planted(24.0, hinged(), 2, &[pull("origin", 0.5, 1.5, params)])
+            .expect("The scene builds.")
+            .output;
+        for instant in instants(0.0, 2.0) {
+            let apart = top(pulled.timeline(), instant).distance(top(standing.timeline(), instant));
+            assert!(apart < 1e-9, "the tops lie {apart} apart at {instant} s");
+        }
+    }
 }
