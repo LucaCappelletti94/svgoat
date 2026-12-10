@@ -545,12 +545,24 @@ impl Surface {
     }
 
     /// Corners of a polygon whose overlap with `vessel` is the turbid part of the liquid `bed`
-    /// lies under, below a straight front, as many as [`Self::outline`] gives.
+    /// lies under, as many as [`Self::outline`] gives. Its top takes the same share of the depth
+    /// of every column between the surface and the floor of the liquid over the pellet, so it
+    /// is the surface while nothing has cleared and lies flat on the floor while nothing is
+    /// afloat.
     pub(crate) fn turbid(&self, vessel: &Vessel, bed: &Bed) -> Vec<Point> {
+        let depth = bed.floor - self.level;
+        let kept = if depth > f64::EPSILON {
+            (1.0 - bed.front / depth).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let lowered = |heights: &[f64]| heights.iter().map(|height| height * kept).collect();
         Self {
-            waves: vec![0.0; self.waves.len()],
-            ripples: vec![0.0; self.ripples.len()],
-            ..self.clone()
+            normal: self.normal,
+            level: self.level,
+            chord: self.chord,
+            waves: lowered(&self.waves),
+            ripples: lowered(&self.ripples),
         }
         .sunk(vessel, bed.front)
     }
@@ -598,8 +610,12 @@ pub(crate) struct Bed {
     towards: Point,
     /// `point · towards` of the top of the pellet.
     level: f64,
-    /// Distance below the surface of the line between the clear liquid and the turbid one.
+    /// Distance below the straight surface of the line between the clear liquid and the turbid
+    /// one.
     front: f64,
+    /// `point · normal` of the deepest point of the liquid over the pellet, along the normal of
+    /// the surface.
+    floor: f64,
 }
 
 impl Bed {
@@ -625,6 +641,7 @@ impl Bed {
             towards: surface.normal,
             level,
             front: (level - surface.level).max(0.0),
+            floor: level,
         }
     }
 }
@@ -1552,6 +1569,7 @@ impl Packing {
             towards: self.towards(),
             level: self.level,
             front: (rest.level(surface.normal, self.afloat, displaced) - surface.level).max(0.0),
+            floor: extent(rest.outline.iter().copied(), surface.normal).1,
         }
     }
 
