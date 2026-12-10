@@ -139,14 +139,6 @@ pub struct Carried {
     pub paint: String,
 }
 
-impl Carried {
-    /// Opacity of the veil of its paint over the liquid it is afloat in.
-    #[must_use]
-    pub(crate) fn veil(&self) -> f64 {
-        veil(self.share)
-    }
-}
-
 /// A mass of grains a liquid takes up into the solid it carries, grain by grain as each lies
 /// under the liquid while stirred, by its container shaken or by bodies moving through it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,8 +157,8 @@ pub struct Uptake {
 pub struct Extract {
     /// Paint of the tint, such as `role:extract`.
     pub paint: String,
-    /// Share of the liquid's amount the solid that gave it took when taken up, from 0 up to but
-    /// not including 1, whose tint deepens as the veil of a solid afloat does.
+    /// Share of the liquid over the pellet the solid that gave it took when taken up, from 0 up
+    /// to but not including 1, whose tint deepens as the veil of a solid afloat does.
     pub share: f64,
 }
 
@@ -1636,15 +1628,24 @@ impl Packing {
     }
 
     /// Stirs `solid` of solid into the liquid holding `amount`, turning all of it over the pellet
-    /// turbid, unless the solid would then take all of that, giving whether the solid went in.
-    pub(crate) fn take_in(&mut self, amount: f64, solid: f64) -> bool {
+    /// turbid and deepening `extract` by the share the solid takes of that, unless the solid or
+    /// the extract would then take all of it, giving whether the solid went in.
+    pub(crate) fn take_in(
+        &mut self,
+        amount: f64,
+        solid: f64,
+        extract: Option<&mut Extract>,
+    ) -> bool {
         let turbid = amount - self.pellet;
-        if turbid <= 0.0 {
+        let share = (self.share * self.afloat + solid) / turbid;
+        let tinted = extract
+            .as_ref()
+            .map_or(0.0, |extract| extract.share + solid / turbid);
+        if !(turbid > 0.0 && share < 1.0 && tinted < 1.0) {
             return false;
         }
-        let share = (self.share * self.afloat + solid) / turbid;
-        if share >= 1.0 {
-            return false;
+        if let Some(extract) = extract {
+            extract.share = tinted;
         }
         self.share = share;
         self.afloat = turbid;

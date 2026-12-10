@@ -311,29 +311,18 @@ impl Pool {
     /// leaves it, deepening its extract, unless the solid or the extract would then take all of
     /// the liquid over the pellet, giving whether the solid went in.
     pub(crate) fn take_in(&mut self, area: f64) -> bool {
-        let (Some(readied), Some(packing)) = (&self.readied, &mut self.packing) else {
-            return false;
-        };
-        if readied.shape.is_none() {
-            return false;
-        }
-        let solid = area / determinant(&readied.frame);
-        let (_, liquid) = packing.over(&self.vessel, readied.amount);
-        if liquid <= 0.0 {
-            return false;
-        }
-        let tinted = self
-            .liquid
-            .extract
+        let readied = self
+            .readied
             .as_ref()
-            .map(|extract| extract.share + solid / liquid);
-        if tinted.is_some_and(|share| share >= 1.0) || !packing.take_in(readied.amount, solid) {
-            return false;
-        }
-        if let (Some(extract), Some(share)) = (&mut self.liquid.extract, tinted) {
-            extract.share = share;
-        }
-        true
+            .expect("a liquid takes up grains at a boundary readied");
+        self.packing
+            .as_mut()
+            .expect("a liquid that takes up grains carries a solid")
+            .take_in(
+                readied.amount,
+                area / determinant(&readied.frame),
+                self.liquid.extract.as_mut(),
+            )
     }
 
     /// Lifts and holds back each body lying in the liquid over a substep of `step` seconds, by

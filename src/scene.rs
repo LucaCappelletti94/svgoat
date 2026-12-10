@@ -1829,14 +1829,9 @@ fn settled(carried: &Carried, vessel: &Vessel, times: &[f64], sloshing: &Sloshin
             .iter()
             .zip(sloshing.surfaces.iter().zip(&sloshing.beds))
     };
-    let veil = shade(instants().map(|(&time, (_, bed))| (time, bed.veil())));
     Settled {
         paint: carried.paint.clone(),
-        veil: if veil.is_empty() {
-            vec![Key::new(0.0, carried.veil())]
-        } else {
-            veil
-        },
+        veil: shade(instants().map(|(&time, (_, bed))| (time, bed.veil()))),
         turbid: thinned(
             instants().map(|(&time, (surface, bed))| Outline {
                 time,

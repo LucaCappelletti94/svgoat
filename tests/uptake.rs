@@ -109,24 +109,29 @@ fn extracting(seconds: f64) -> Liquid {
     }
 }
 
-fn powder() -> InstanceSpec {
+fn powder(count: u32) -> InstanceSpec {
     InstanceSpec::new("powder", "grain", [0.0, 0.0])
-        .grains(Grains::new(40))
+        .grains(Grains::new(count))
         .inside("tube")
         .mechanics(Mechanics::default())
 }
 
-/// The tube 0.45 deep in `liquid` with its lid and the powder in it, and three heavy discs when
-/// `shaken`, which moves the tube and lid 5 units up and down eight times a second from 0.5 s to
-/// 3 s of a scene of 4 s.
+/// The tube 0.45 deep in `liquid` with its lid and a powder of 40 grains in it, and three heavy
+/// discs when `shaken`, which moves the tube and lid 5 units up and down eight times a second
+/// from 0.5 s to 3 s of a scene of 4 s.
 fn scene(liquid: Liquid, shaken: bool) -> Built<StandardScene> {
+    filled(liquid, 0.45, 40, shaken)
+}
+
+/// The scene of [`scene`] with the tube `depth` deep and a powder of `count` grains.
+fn filled(liquid: Liquid, depth: f64, count: u32, shaken: bool) -> Built<StandardScene> {
     let registry = registry();
     let theme = theme();
     let tube = InstanceSpec::new("tube", "tube", [120.0, 206.0])
         .part(
             "liquid",
             PartState {
-                scale_y: 0.45,
+                scale_y: depth,
                 ..PartState::default()
             },
         )
@@ -141,7 +146,7 @@ fn scene(liquid: Liquid, shaken: bool) -> Built<StandardScene> {
     )
     .instance_spec(tube)
     .instance_spec(InstanceSpec::new("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()))
-    .instance_spec(powder());
+    .instance_spec(powder(count));
     if shaken {
         for (id, at) in [
             ("disc-0", [120.0, 188.0]),
@@ -308,6 +313,76 @@ fn the_veil_and_the_tint_deepen_as_the_liquid_takes_up_the_powder() {
 }
 
 #[test]
+fn a_liquid_takes_up_no_more_powder_than_it_can_hold() {
+    let clear = Liquid {
+        extract: None,
+        ..extracting(STIRRED_SECONDS)
+    };
+    let built = filled(clear, 0.2, 160, true);
+    let left = grains_left(&built);
+    assert!(0 < left && left < 160, "{left}");
+    let tube = &built.output.exit_state().instances["tube"];
+    let carried = tube.carries.as_ref().expect("The liquid carries a solid.");
+    assert!(0.9 < carried.share && carried.share < 1.0, "{carried:?}");
+    assert_eq!(tube.extract, None);
+}
+
+#[test]
+fn a_still_liquid_stating_an_extract_is_drawn_in_its_tint() {
+    let registry = registry();
+    let theme = theme();
+    let built = SceneBuilder::new(
+        "tinted",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("tube", "tube", [120.0, 206.0]).liquid(Liquid {
+            extract: Some(Extract {
+                paint: "role:extract".to_owned(),
+                share: 0.25,
+            }),
+            ..Liquid::default()
+        }),
+    )
+    .build()
+    .expect("The scene builds.");
+    let tint = built
+        .output
+        .timeline()
+        .root
+        .find("tube--extract-liquid")
+        .expect("The liquid draws its tint.");
+    assert_eq!(tint.get("fill-opacity"), Some("0.5"), "{tint:?}");
+}
+
+#[test]
+fn tints_apart_at_a_join_are_a_difference_that_names_them() {
+    let exit = scene(extracting(STIRRED_SECONDS), true)
+        .output
+        .exit_state()
+        .clone();
+    let mut entry = exit.clone();
+    entry
+        .instances
+        .get_mut("tube")
+        .expect("The tube is on screen.")
+        .extract
+        .as_mut()
+        .expect("The liquid is tinted.")
+        .share = 0.5;
+    let differences = exit.diff(&entry, 0.5);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DifferenceKind::Liquid);
+    assert!(
+        differences[0].detail.contains("tinted 0.5 of role:extract"),
+        "{differences:?}"
+    );
+}
+
+#[test]
 fn a_scene_continuing_the_wet_grind_starts_with_what_the_liquid_took_up() {
     let first = scene(extracting(STIRRED_SECONDS), true).output;
     let registry = registry();
@@ -390,7 +465,7 @@ fn a_liquid_that_cannot_take_up_its_mass_does_not_build() {
         .instance_spec(
             InstanceSpec::new("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()),
         )
-        .instance_spec(powder())
+        .instance_spec(powder(40))
         .build();
         let error = match &built {
             Err(BuildError::Liquid { error, .. }) => error,
