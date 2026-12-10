@@ -5095,14 +5095,11 @@ impl<'a> Compositor<'a> {
     fn key_times(&self) -> Vec<f64> {
         const KEYS_PER_SECOND: f64 = 30.0;
         let steps = (self.duration * KEYS_PER_SECOND).ceil().clamp(1.0, 1e6);
-        debug_assert!(
-            steps.is_finite() && steps <= 1e6,
-            "scene durations are finite and the count is clamped to 1..=1e6"
-        );
+        debug_assert!(steps.is_finite(), "scene durations are finite");
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "a whole number clamped to 1..=1e6, which u32 holds"
+            reason = "a whole number clamped to 1..=1e6"
         )]
         let count = steps as u32;
         (0..=count)
@@ -5111,21 +5108,15 @@ impl<'a> Compositor<'a> {
     }
 
     /// Outlines of the liquid of every container that sloshes or has a mouth, of every container
-    /// once any instance is a tool and of every container the world holds, and of each stream, as
-    /// the liquids were moved through the scene at once. Warns when a liquid still moves at the
-    /// end, when what its container draws over a moving liquid hides most of its surface
-    /// throughout, when liquid poured out falls out of view and when it still falls at the end.
+    /// once any instance is a tool, and of each stream, as the liquids were moved through the scene
+    /// at once. Warns when a liquid still moves at the end, when what its container draws over a
+    /// moving liquid hides most of its surface throughout, when liquid poured out falls out of view
+    /// and when it still falls at the end.
     fn flow(&mut self) -> BTreeMap<usize, Flowed> {
         let tracks = self.slot_tracks();
         let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
-        let held = |index: usize| {
-            self.model
-                .liquids
-                .get(&index)
-                .is_some_and(|moved| moved.held)
-        };
         let containers: Vec<_> = self
-            .moving_containers(&pose, &held)
+            .moving_containers(&pose, &|_| false)
             .into_iter()
             .map(|(container, sloshes)| {
                 let start = self.liquid_start(container.index);
@@ -5134,12 +5125,11 @@ impl<'a> Compositor<'a> {
             .collect();
         let mut flowed = BTreeMap::new();
         for (container, sloshes, start) in containers {
-            let Some(moved) = self.model.liquids.remove(&container.index) else {
-                continue;
-            };
-            let index = container.index;
-            let poured = self.poured(container, sloshes, (moved.sloshing, start), &moved.times);
-            flowed.insert(index, poured);
+            if let Some(moved) = self.model.liquids.remove(&container.index) {
+                let index = container.index;
+                let poured = self.poured(container, sloshes, (moved.sloshing, start), &moved.times);
+                flowed.insert(index, poured);
+            }
         }
         flowed
     }

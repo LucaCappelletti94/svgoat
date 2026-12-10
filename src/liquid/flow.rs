@@ -686,19 +686,21 @@ impl Flow {
     }
 
     /// Notes the bodies whose hulls in the scene `hulls` gives lying in the liquid of
-    /// `vessels[index]` now, displacing it where they overlap the inside over its pellet.
+    /// `vessels[index]` now, displacing it where they overlap the inside over its pellet, and
+    /// gives that liquid as it lies then, absent while it has no surface. Gives the corners in the
+    /// scene of a polygon whose overlap with the inside is the liquid, the push per square scene
+    /// unit lying under its surface and the unit vector in the scene along it.
     pub(crate) fn sink(
         &mut self,
         vessels: &[Sloshed<'_>],
         index: usize,
         hulls: impl IntoIterator<Item = Vec<Point>>,
-    ) {
-        let (sloshed, held) = (&vessels[index], &mut self.held[index]);
+    ) -> Option<(Vec<Point>, Point, Point)> {
+        let (sloshed, held, time) = (&vessels[index], &mut self.held[index], self.time);
         held.sunk.clear();
-        let Some(inverse) = (sloshed.frame)(self.time).inverse() else {
-            return;
-        };
-        let amount = held.amount(sloshed, self.time);
+        let frame = (sloshed.frame)(time);
+        let inverse = frame.inverse()?;
+        let amount = held.amount(sloshed, time);
         if let Some(packing) = held.packing.as_mut() {
             packing.hold(sloshed.vessel, amount);
         }
@@ -715,20 +717,7 @@ impl Flow {
                 })
                 .filter(|piece| piece.len() >= 3),
         );
-    }
-
-    /// The liquid of `vessels[index]` as it lies now, absent while it has no surface. Gives the
-    /// corners in the scene of a polygon whose overlap with the inside is the liquid, the push
-    /// per square scene unit lying under its surface and the unit vector in the scene along it.
-    pub(crate) fn lying(
-        &mut self,
-        vessels: &[Sloshed<'_>],
-        index: usize,
-    ) -> Option<(Vec<Point>, Point, Point)> {
-        let (sloshed, held, time) = (&vessels[index], &mut self.held[index], self.time);
-        let amount = held.amount(sloshed, time);
         let shape = held.shape(sloshed, time, amount)?;
-        let frame = (sloshed.frame)(time);
         let region = held
             .motion
             .surface(&shape, sloshed.liquid, &sloshed.pull(time), sloshed.vessel)

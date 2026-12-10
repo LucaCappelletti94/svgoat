@@ -653,9 +653,7 @@ impl Compositor<'_> {
                 {
                     continue;
                 }
-                let Some(&body) = rig.carriers.get(&part.name) else {
-                    continue;
-                };
+                let body = rig.carriers[&part.name];
                 let parent = part
                     .within
                     .as_ref()
@@ -1435,20 +1433,6 @@ impl Compositor<'_> {
                     time,
                 ));
             }
-            for &Holder {
-                liquid: position,
-                container,
-                ..
-            } in &holders
-            {
-                let hulls: Vec<Vec<Point>> = world
-                    .bodies
-                    .iter()
-                    .filter(|body| body.contained == Some(container))
-                    .flat_map(Body::placed_hulls)
-                    .collect();
-                flow.sink(&sloshed, position, hulls);
-            }
             let (mut presses, mut stirred) = (Vec::new(), Vec::new());
             for &Holder {
                 liquid: position,
@@ -1457,26 +1441,30 @@ impl Compositor<'_> {
                 ..
             } in &holders
             {
-                let Some((region, lift, along)) = flow.lying(&sloshed, position) else {
-                    continue;
-                };
-                let placing = world.bodies[carrier].placing;
-                let local = |point: Point| {
-                    turned(
-                        Point::new(point.x - placing.position.x, point.y - placing.position.y),
-                        -placing.angle,
-                    )
-                };
-                presses.push(Press {
-                    container,
-                    carrier,
-                    region: region.into_iter().map(local).collect(),
-                    lift: turned(lift, -placing.angle),
-                    drag: sloshed[position].liquid.drag,
-                    along,
-                    impulses: Vec::new(),
-                });
-                stirred.push(position);
+                let hulls = world
+                    .bodies
+                    .iter()
+                    .filter(|body| body.contained == Some(container))
+                    .flat_map(Body::placed_hulls);
+                if let Some((region, lift, along)) = flow.sink(&sloshed, position, hulls) {
+                    let placing = world.bodies[carrier].placing;
+                    let local = |point: Point| {
+                        turned(
+                            Point::new(point.x - placing.position.x, point.y - placing.position.y),
+                            -placing.angle,
+                        )
+                    };
+                    presses.push(Press {
+                        container,
+                        carrier,
+                        region: region.into_iter().map(local).collect(),
+                        lift: turned(lift, -placing.angle),
+                        drag: sloshed[position].liquid.drag,
+                        along,
+                        impulses: Vec::new(),
+                    });
+                    stirred.push(position);
+                }
             }
             let end = boundary(frame + 1);
             let mut saved = (!shards.breakers.is_empty()).then(|| world.clone());
