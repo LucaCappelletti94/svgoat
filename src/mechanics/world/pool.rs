@@ -173,8 +173,9 @@ impl Pool {
             })
             .unwrap_or_default();
         let (sin, cos) = self.motion.angle().sin_cos();
+        let inward = Point::new(cos, sin);
         let lift = turned(
-            scaled(Point::new(cos, sin), -self.liquid.density * pull.strength()),
+            scaled(inward, -self.liquid.density * pull.along(inward)),
             -placing.angle,
         );
         self.readied = Some(Readied {

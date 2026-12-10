@@ -804,9 +804,10 @@ impl Pull {
         }
     }
 
-    /// Strength of the pull in scene units per second squared.
-    pub(crate) fn strength(&self) -> f64 {
-        self.strength
+    /// Strength of the pull along the unit vector `direction` in the scene, negative where it
+    /// pulls the other way.
+    pub(crate) fn along(&self, direction: Point) -> f64 {
+        self.strength * (direction.x * self.angle.cos() + direction.y * self.angle.sin())
     }
 }
 
@@ -1456,7 +1457,8 @@ impl Packing {
 
     /// Sinks the solid for `step` seconds under `pull` through the liquid under `shape` in the
     /// units `frame` maps to the scene, its front clearing at the width of the inside there, or
-    /// of the surface where the inside gives none, and packing into the pellet.
+    /// of the surface where the inside gives none, and packing into the pellet. A pull pointing
+    /// out of the liquid through its surface sinks nothing.
     pub(crate) fn sink(
         &mut self,
         vessel: &Vessel,
@@ -1464,6 +1466,9 @@ impl Packing {
         shape: &Shape,
         step: f64,
     ) {
+        if pull.along(shape.inward) <= 0.0 {
+            return;
+        }
         let (towards, _) = inward(frame, pull.angle)
             .expect("a frame that gives the liquid a shape keeps the plane");
         let rest = self.rest.as_ref().unwrap_or(vessel);
@@ -1711,6 +1716,57 @@ mod tests {
                 falling * speeding * (speeding / 2.0 + (time - 0.5).max(0.0)),
             )
         });
+    }
+
+    /// What a fresh suspension half filling the tank moved by `frame` does over 2 s.
+    fn suspended(frame: &dyn Fn(f64) -> Affine) -> Sloshing {
+        let liquid = Liquid {
+            carries: Some(Carried {
+                share: 0.2,
+                sedimentation: 1e-3,
+                paint: "slot:debris".to_owned(),
+            }),
+            ..Liquid::default()
+        };
+        alone(
+            &Sloshed {
+                liquid: &liquid,
+                vessel: &tank(),
+                frame,
+                amount: &|_| HALF,
+                whirled: &|_| Point::default(),
+                full: HALF * 2.0,
+                sediment: None,
+                pivot: Point::new(WIDTH / 2.0, HEIGHT),
+                start: None,
+                opening: None,
+                closed: &|_| false,
+                present: f64::NEG_INFINITY..f64::INFINITY,
+                succeeds: None,
+                tool: None,
+            },
+            &instants(2.0),
+        )
+    }
+
+    #[test]
+    fn a_suspension_held_on_the_floor_of_a_container_falling_faster_than_gravity_packs_nothing() {
+        let falling = 2.0 * Liquid::default().gravity;
+        let sediment = suspended(&|time: f64| Affine::translate(0.0, falling * time * time / 2.0))
+            .sediment
+            .expect("The liquid carries a solid.");
+        assert!(sediment.pellet.abs() < 1e-9, "{sediment:?}");
+        assert!((sediment.afloat - 0.5).abs() < 1e-9, "{sediment:?}");
+        let rested = suspended(&|time: f64| {
+            let speeding = (time - 0.5).clamp(0.0, 1.0);
+            Affine::translate(
+                0.0,
+                falling * speeding * (speeding / 2.0 + (time - 1.5).max(0.0)),
+            )
+        });
+        for bed in rested.beds {
+            assert!(bed.towards.y > 0.0, "{:?}", bed.towards);
+        }
     }
 
     #[test]
