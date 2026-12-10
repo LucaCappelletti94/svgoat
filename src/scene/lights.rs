@@ -224,6 +224,14 @@ impl<'a> Compositor<'a> {
             Some(ParamValue::Text(text)) => parse_easing(text).ok_or_else(|| param("easing"))?,
             Some(_) => return Err(param("easing")),
         };
+        if step.targets.is_empty() {
+            return Err(BuildError::TargetCount {
+                scene: self.scene.clone(),
+                animation: LIGHT.to_owned(),
+                got: 0,
+                expected: "at least 1".to_owned(),
+            });
+        }
         for name in &step.targets {
             let light = self
                 .lights
@@ -289,7 +297,7 @@ impl<'a> Compositor<'a> {
             changes.sort_by(|first, second| first.time.total_cmp(&second.time));
             for lamp in &info.lamps {
                 lamps.push(Lamp {
-                    name: format!("{}-{}", placed.key, lamp.name),
+                    name: format!("{}--{}", placed.key, lamp.name),
                     instance: index,
                     part: lamp.part.as_deref(),
                     at: lamp.at,
@@ -529,9 +537,13 @@ impl<'a> Compositor<'a> {
                 );
                 let path_id = format!("{group_id}--{order}");
                 let mut path = shape.paint.clone();
+                let drawn = path.remove("opacity");
                 path.set("id", path_id.as_str());
                 path.set("d", path_data(&shape.contours, &outlines[0].corners));
-                group.push(path);
+                group.push(match drawn {
+                    Some(opacity) => Element::new("g").with("opacity", opacity).child(path),
+                    None => path,
+                });
                 let mut track = Track::new(Point::default());
                 track.contours.clone_from(&shape.contours);
                 track.outlines = outlines;

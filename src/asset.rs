@@ -189,7 +189,7 @@ pub enum AssetError {
     #[error("spine `{0}` does not start at the pivot of part `{0}`")]
     SpineOffPivot(String),
     /// A `shine`, `shade`, `shine-NAME` or `shade-NAME` mark on an element that is neither a
-    /// group nor a shape.
+    /// group nor a shape, or on a group holding a `use` or `text`.
     #[error("mark `{id}` cannot be a `{element}`")]
     MarkElement {
         /// The mark's id.
@@ -617,21 +617,35 @@ fn take_marks(
         let tolerance = FLATTENING / transform_scale(to_asset).max(1e-9);
         let mut shapes = Vec::new();
         if child.name == "g" {
-            mark_shapes(child, Affine::default(), &[], tolerance, &mut shapes);
-            child.children.clear();
+            let mut unshaped = None;
+            child.walk(&mut |element| {
+                if matches!(element.name.as_str(), "use" | "text") {
+                    unshaped.get_or_insert_with(|| element.name.clone());
+                }
+            });
+            if let Some(element) = unshaped {
+                return Err(AssetError::MarkElement { id, element });
+            }
+            let own: Vec<(String, String)> = child
+                .attrs
+                .iter()
+                .filter(|(name, _)| !GEOMETRY.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            mark_shapes(child, Affine::default(), &own, tolerance, &mut shapes);
         } else if SHAPES.contains(&child.name.as_str()) {
             shapes.push((mark_paint(&[], child), shape_runs(child, tolerance)));
-            let mut group = Element::new("g").with("id", id.as_str());
-            if let Some(transform) = child.get("transform") {
-                group.set("transform", transform);
-            }
-            *child = group;
         } else {
             return Err(AssetError::MarkElement {
                 id,
                 element: child.name.clone(),
             });
         }
+        let mut group = Element::new("g").with("id", id.as_str());
+        if let Some(transform) = child.get("transform") {
+            group.set("transform", transform);
+        }
+        *child = group;
         found.push(Taken {
             id,
             kind,
@@ -678,7 +692,7 @@ fn mark_shapes(
                 child
                     .attrs
                     .iter()
-                    .filter(|(name, _)| !UNINHERITED.contains(&name.as_str()))
+                    .filter(|(name, _)| name == "opacity" || !UNINHERITED.contains(&name.as_str()))
                     .filter(|(name, _)| !GEOMETRY.contains(&name.as_str()))
                     .cloned(),
             );
@@ -692,9 +706,19 @@ fn mark_shapes(
 fn mark_paint(inherited: &[(String, String)], shape: &Element) -> Element {
     let mut paint = Element::new("path");
     for (name, value) in inherited.iter().chain(&shape.attrs) {
-        if !GEOMETRY.contains(&name.as_str()) {
-            paint.set(name.as_str(), value.as_str());
+        if GEOMETRY.contains(&name.as_str()) {
+            continue;
         }
+        let merged = match (name.as_str(), paint.get(name)) {
+            ("opacity", Some(outer)) => outer
+                .parse::<f64>()
+                .ok()
+                .zip(value.parse::<f64>().ok())
+                .map_or_else(|| value.clone(), |(outer, inner)| fmt_num(outer * inner)),
+            ("style", Some(outer)) => format!("{outer};{value}"),
+            _ => value.clone(),
+        };
+        paint.set(name.as_str(), merged);
     }
     paint
 }

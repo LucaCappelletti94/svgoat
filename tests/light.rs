@@ -331,7 +331,7 @@ fn a_candle_lights_a_ball_only_while_it_burns() {
         .build()
         .expect("The scene builds.")
         .output;
-    let group = "ball--shine--candle-light";
+    let group = "ball--shine--candle--light";
     let shine = middle(&scene, &format!("{group}--0"), 0.5);
     assert!(apart(shine, Point::new(-1.0, 0.0)) < 15.0, "{shine:?}");
     assert!((opacity(&scene, group, 0.5) - 1.0).abs() < 1e-6);
@@ -599,7 +599,7 @@ fn a_lamp_a_part_carries_shines_on_the_ball_beside_it() {
         .build()
         .expect("The scene builds.")
         .output;
-    let shine = middle(&scene, "ball--shine--lantern-light--0", 0.5);
+    let shine = middle(&scene, "ball--shine--lantern--light--0", 0.5);
     assert!(apart(shine, Point::new(-1.0, 0.0)) < 15.0, "{shine:?}");
 }
 
@@ -656,7 +656,7 @@ fn a_lamp_cut_out_with_its_part_keeps_its_marks_and_shines_in_the_state_it_shone
             .output;
         let tracks = &scene.timeline().tracks;
         assert_eq!(
-            tracks.contains_key("ball--shine--lantern-light"),
+            tracks.contains_key("ball--shine--lantern--light"),
             lit,
             "{lamp} {state:?}"
         );
@@ -743,6 +743,156 @@ fn a_drawing_marking_one_name_twice_a_mark_on_text_or_a_mark_on_no_area_is_refus
     assert!(
         matches!(&bare, AssetError::MarkWithoutBody(id) if id == "shine"),
         "{bare:?}"
+    );
+    let used = parse(&format!(
+        r##"{disc}<defs><path id="glint" d="M2 2H3"/></defs><g id="shine"><g><use href="#glint"/></g></g>"##
+    ));
+    assert!(
+        matches!(&used, AssetError::MarkElement { id, element } if id == "shine" && element == "use"),
+        "{used:?}"
+    );
+}
+
+/// The `n` bytes of `rendered` before the element with id `id`, scene `scene`.
+fn before<'r>(rendered: &'r str, scene: &str, id: &str, n: usize) -> &'r str {
+    let at = rendered
+        .find(&format!(r#"id="svgoat-{scene}--{id}""#))
+        .unwrap_or_else(|| panic!("`{id}` is drawn."));
+    &rendered[at.saturating_sub(n)..at]
+}
+
+#[test]
+fn a_mark_keeps_the_opacity_and_style_it_is_drawn_with() {
+    let (mut registry, theme) = (registry(), theme());
+    let glint = r#"d="M-3 -0.9Q-2.4 -3.2 0 -3.3" fill="none""#;
+    for (name, mark) in [
+        (
+            "faint",
+            format!(r#"<path id="shine" opacity="0.5" {glint} stroke="role:paper"/>"#),
+        ),
+        (
+            "nested",
+            format!(
+                r#"<g id="shine" opacity="0.5"><g opacity="0.5"><path {glint} stroke="role:paper" opacity="0.8"/></g></g>"#
+            ),
+        ),
+        (
+            "styled",
+            format!(
+                r#"<g id="shine"><g style="stroke:role:paper"><path {glint} style="stroke-linecap:round"/></g></g>"#
+            ),
+        ),
+    ] {
+        let drawing = BALL.replace(
+            r#"<path id="shine" d="M-3 -0.9Q-2.4 -3.2 0 -3.3" fill="none" stroke="role:paper" stroke-linecap="round" stroke-width="1.5"/>"#,
+            &mark,
+        );
+        registry.register_asset(
+            name.to_owned(),
+            SvgAsset::parse(&drawing).expect("The ball parses."),
+        );
+    }
+    for (name, expected) in [
+        ("faint", r#"<g opacity="0.5"><path"#),
+        ("nested", r#"<g opacity="0.2"><path"#),
+        ("styled", "stroke:#FFFFFF"),
+    ] {
+        let rendered = builder("marked", 1.0, &registry, &theme)
+            .light(sun())
+            .instance("ball", name, [120.0, 120.0])
+            .build()
+            .expect("The scene builds.")
+            .output
+            .render(&RenderCtx::default())
+            .to_string();
+        let at = rendered
+            .find(r#"id="svgoat-marked--ball--shine--sun--0""#)
+            .expect("The shine is drawn.");
+        let element = &rendered[at.saturating_sub(300)..(at + 200).min(rendered.len())];
+        assert!(element.contains(expected), "{name}: {element}");
+    }
+}
+
+#[test]
+fn a_shine_on_a_poured_liquid_keeps_the_paint_of_its_mark_group() {
+    let (mut registry, theme) = (registry(), theme());
+    let tray = TRAY.replace(
+        r#"<path id="shine" d="M8 21.5H16" fill="none" stroke="role:paper" stroke-width="1"/>"#,
+        r#"<g id="shine" fill="none" stroke="role:paper" stroke-width="1"><path d="M8 21.5H16"/></g>"#,
+    );
+    registry.register_asset(
+        "painted-tray",
+        SvgAsset::parse(&tray).expect("The tray parses."),
+    );
+    let scene = builder("poured", 1.0, &registry, &theme)
+        .light(Light::distant("sun", [0.0, -1.0]))
+        .instance_spec(
+            InstanceSpec::new("tray", "painted-tray", [120.0, 160.0])
+                .slot("liquid", "ink")
+                .part(
+                    "liquid",
+                    PartState {
+                        scale_y: 1.0,
+                        ..PartState::default()
+                    },
+                ),
+        )
+        .step(
+            "tween",
+            &["tray"],
+            0.2,
+            0.6,
+            Params::new().with("rotate", 30.0),
+        )
+        .build()
+        .expect("The scene builds.")
+        .output;
+    assert!(scene.timeline().tracks.contains_key("tray--surface-liquid"));
+    let rendered = scene.render(&RenderCtx::default()).to_string();
+    let opened = before(&rendered, "poured", "tray--shine--sun--0", 200);
+    let start = opened.rfind("<path").expect("The shine is a path.");
+    assert!(
+        opened[start..].contains(r##"stroke="#FFFFFF""##),
+        "{}",
+        &opened[start..]
+    );
+}
+
+#[test]
+fn a_scene_light_named_like_a_carried_light_draws_its_own_shine() {
+    let (registry, theme) = (registry(), theme());
+    let scene = builder("clash", 1.0, &registry, &theme)
+        .light(Light::distant("candle-light", [1.0, 0.0]).strength(0.4))
+        .instance_spec(InstanceSpec::new("candle", "candle", [60.0, 160.0]).state("lit"))
+        .instance("ball", "ball", [140.0, 126.0])
+        .build()
+        .expect("The scene builds.")
+        .output;
+    assert!((opacity(&scene, "ball--shine--candle-light", 0.5) - 0.4).abs() < 1e-6);
+    assert!((opacity(&scene, "ball--shine--candle--light", 0.5) - 1.0).abs() < 1e-6);
+    let rendered = scene.render(&RenderCtx::default()).to_string();
+    let mut ids: Vec<&str> = rendered
+        .split(r#"id=""#)
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    let count = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), count, "{ids:?}");
+}
+
+#[test]
+fn a_light_step_naming_no_light_is_refused() {
+    let (registry, theme) = (registry(), theme());
+    let error = builder("dawn", 2.0, &registry, &theme)
+        .light(sun())
+        .step("light", &[], 0.0, 1.0, Params::new().with("strength", 0.2))
+        .build()
+        .expect_err("The step is refused.");
+    assert!(
+        matches!(&error, BuildError::TargetCount { got: 0, .. }),
+        "{error:?}"
     );
 }
 
