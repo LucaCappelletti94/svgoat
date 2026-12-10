@@ -14,7 +14,7 @@ use crate::animation::{Placement, parse_easing};
 use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
-use crate::liquid::{Instant, LIQUID_PART, Sediment, Sloshing, Swing, covered, liquid_corners};
+use crate::liquid::{Instant, LIQUID_PART, Moment, Sloshing, covered, liquid_corners};
 use crate::mechanics::fracture::{self, Break};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
 use crate::mechanics::world::{
@@ -225,8 +225,8 @@ pub(super) struct Modelled {
     pub(super) times: Vec<f64>,
     /// Its surfaces and where what it carries lies at them, with how it moves at the end.
     pub(super) sloshing: Sloshing,
-    /// How it moves and where what it carries lies at each key.
-    pub(super) states: Vec<(Option<Swing>, Option<Sediment>)>,
+    /// How it moves and what it holds at each key.
+    pub(super) states: Vec<Moment>,
 }
 
 /// The mechanics of `mechanics` that bear on part `part` drawn alone as `info`, the part's own
@@ -931,6 +931,8 @@ impl Compositor<'_> {
                                 body: rig.carriers[LIQUID_PART],
                                 drawing: rig.drawing,
                                 pivot: info.pivot,
+                                mass: super::uptake_mass(&self.instances, source)
+                                    .expect("the scene checks the mass a liquid takes up"),
                             },
                             boundaries,
                             full,
@@ -1032,7 +1034,7 @@ impl Compositor<'_> {
             .iter()
             .map(|pool| vec![pool.instant()])
             .collect();
-        let mut liquid_states: Vec<Vec<(Option<Swing>, Option<Sediment>)>> =
+        let mut liquid_states: Vec<Vec<Moment>> =
             world.pools.iter().map(|pool| vec![pool.state()]).collect();
         let mut crossings: Vec<Crossing> = Vec::new();
         let mut inside_before: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1275,7 +1277,15 @@ impl Compositor<'_> {
                 source,
                 Modelled {
                     times: times.clone(),
-                    sloshing: pool.sloshing(instants),
+                    sloshing: pool.sloshing(
+                        instants,
+                        states
+                            .iter()
+                            .map(|moment| {
+                                moment.extract.as_ref().map_or(0.0, |extract| extract.share)
+                            })
+                            .collect(),
+                    ),
                     states,
                 },
             );

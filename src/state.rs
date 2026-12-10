@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
 use crate::grains::Heap;
-use crate::liquid::{Carried, Sediment, Swing};
+use crate::liquid::{Carried, Extract, Sediment, Swing};
 use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
 
@@ -127,6 +127,9 @@ pub struct InstanceState {
     /// The solid the liquid of its `liquid` part carries, absent when it carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carries: Option<Carried>,
+    /// What the solid the liquid of its `liquid` part took up gave it, absent when nothing did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract: Option<Extract>,
     /// How its bodies move, absent when it states no mechanics or rests in its drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Bodies>,
@@ -368,6 +371,7 @@ fn liquid_difference(
         _ => false,
     };
     let lies = before.carries == after.carries
+        && before.extract == after.extract
         && match (&before.sediment, &after.sediment) {
             (None, None) => true,
             (Some(before), Some(after)) => before.close(after),
@@ -384,12 +388,15 @@ fn liquid_difference(
                 carried.share, carried.paint, carried.sedimentation
             )
         });
+        let tinted = state.extract.as_ref().map_or_else(String::new, |extract| {
+            format!(" tinted {} of {}", extract.share, extract.paint)
+        });
         match &state.sediment {
             Some(sediment) => format!(
-                "{moving} over a pellet of {:.2} under {:.2} turbid{carrying}",
+                "{moving} over a pellet of {:.2} under {:.2} turbid{carrying}{tinted}",
                 sediment.pellet, sediment.afloat
             ),
-            None => format!("{moving}{carrying}"),
+            None => format!("{moving}{carrying}{tinted}"),
         }
     };
     (!(moves && lies)).then(|| format!("liquid {} → {}", text(before), text(after)))
@@ -692,6 +699,7 @@ mod tests {
             swing: None,
             sediment: None,
             carries: None,
+            extract: None,
             bodies: None,
             heap: None,
             piece: None,

@@ -3,8 +3,8 @@
 
 use crate::geom::{Affine, Point, clip_convex, moments};
 use crate::liquid::{
-    Bed, Instant, Liquid, Motion, Packing, Pull, Push, Sediment, Shape, Sloshing, Surface, Swing,
-    Vessel,
+    Bed, Carried, Instant, Liquid, Moment, Motion, Packing, Pull, Push, Sediment, Shape, Sloshing,
+    Surface, Swing, Vessel, determinant,
 };
 use crate::mechanics::rig::carried;
 
@@ -21,6 +21,8 @@ pub(crate) struct Holder {
     pub(crate) drawing: Affine,
     /// Point of the vessel, in its units, whose speeding up pulls on the liquid.
     pub(crate) pivot: Point,
+    /// Instance of the mass of grains the liquid takes up, absent when it takes up none.
+    pub(crate) mass: Option<usize>,
 }
 
 /// What a liquid is at the frame boundary last readied.
@@ -29,6 +31,8 @@ struct Readied {
     pull: Pull,
     /// Map from the vessel's units to the scene.
     frame: Affine,
+    /// Area the liquid takes in the vessel's units.
+    amount: f64,
     /// Absent while the frame of the vessel flattens the plane.
     shape: Option<Shape>,
     /// The same liquid with its surface turned on to where the swing measures its inertia,
@@ -185,6 +189,7 @@ impl Pool {
         self.readied = Some(Readied {
             pull,
             frame: frame_map,
+            amount,
             shape,
             ahead,
             surface,
@@ -223,27 +228,112 @@ impl Pool {
         Some((readied.surface.clone()?, readied.bed.clone()))
     }
 
-    /// How the liquid moves at the frame boundary last readied, absent when it lies still, and
-    /// where the solid it carries lies, absent when it carries none.
-    pub(crate) fn state(&self) -> (Option<Swing>, Option<Sediment>) {
-        (
-            self.readied
-                .as_ref()
-                .and_then(|readied| self.motion.swing(&readied.pull, readied.shape.as_ref())),
-            self.packing.as_ref().map(Packing::sediment),
-        )
+    /// How the liquid moves at the frame boundary last readied and what it holds.
+    pub(crate) fn state(&self) -> Moment {
+        Moment {
+            swing: self.swing(),
+            sediment: self.packing.as_ref().map(Packing::sediment),
+            carries: self.carried(),
+            extract: self.liquid.extract.clone(),
+        }
     }
 
-    /// The liquid at each of `instants` of what [`Self::instant`] gave, moving after the last as
-    /// at the frame boundary last readied.
-    pub(crate) fn sloshing(&self, instants: Vec<Option<Instant>>) -> Sloshing {
-        let (end, sediment) = self.state();
-        Sloshing::new(
-            instants,
-            end,
-            self.liquid.carries.clone(),
-            self.sediment.clone().zip(sediment).unzip(),
-        )
+    /// How the liquid moves at the frame boundary last readied, absent when it lies still.
+    fn swing(&self) -> Option<Swing> {
+        self.readied
+            .as_ref()
+            .and_then(|readied| self.motion.swing(&readied.pull, readied.shape.as_ref()))
+    }
+
+    /// The solid the liquid carries now, absent when it carries none.
+    fn carried(&self) -> Option<Carried> {
+        let carried = self.liquid.carries.as_ref()?;
+        Some(Carried {
+            share: self.packing.as_ref().map_or(carried.share, Packing::share),
+            ..carried.clone()
+        })
+    }
+
+    /// The liquid at each of `instants` of what [`Self::instant`] gave, its extract taking the
+    /// share of `tints` there, moving after the last as at the frame boundary last readied.
+    pub(crate) fn sloshing(&self, instants: Vec<Option<Instant>>, tints: Vec<f64>) -> Sloshing {
+        let Moment {
+            swing,
+            sediment,
+            carries,
+            extract,
+        } = self.state();
+        Sloshing {
+            tints: if extract.is_some() { tints } else { Vec::new() },
+            ..Sloshing::new(
+                instants,
+                swing,
+                (carries, extract),
+                self.sediment.clone().zip(sediment).unzip(),
+            )
+        }
+    }
+
+    /// Container holding the liquid among the world's, with the instance of the mass of grains
+    /// it takes up and the seconds a grain of it is stirred before it goes in, absent when it
+    /// takes up none.
+    pub(crate) fn uptake(&self) -> Option<(usize, usize, f64)> {
+        Some((
+            self.holder.container,
+            self.holder.mass?,
+            self.liquid.takes_up.as_ref()?.seconds,
+        ))
+    }
+
+    /// Whether the liquid swings at the frame boundary last readied, as a container shaken or
+    /// bodies pushing through it stir it.
+    pub(crate) fn stirred(&self) -> bool {
+        self.swing().is_some()
+    }
+
+    /// Corners in the scene of a polygon whose overlap with the inside is the liquid at the frame
+    /// boundary last readied, as `bodies` lie.
+    pub(crate) fn covering(&self, bodies: &[Body]) -> Vec<Point> {
+        let placing = bodies[self.holder.body].placing;
+        self.readied
+            .as_ref()
+            .map(|readied| {
+                readied
+                    .region
+                    .iter()
+                    .map(|corner| placing.apply(*corner))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Stirs `area` in the scene of a solid into the liquid as the frame boundary last readied
+    /// leaves it, deepening its extract, unless the solid or the extract would then take all of
+    /// the liquid over the pellet, giving whether the solid went in.
+    pub(crate) fn take_in(&mut self, area: f64) -> bool {
+        let (Some(readied), Some(packing)) = (&self.readied, &mut self.packing) else {
+            return false;
+        };
+        if readied.shape.is_none() {
+            return false;
+        }
+        let solid = area / determinant(&readied.frame);
+        let (_, liquid) = packing.over(&self.vessel, readied.amount);
+        if liquid <= 0.0 {
+            return false;
+        }
+        let tinted = self
+            .liquid
+            .extract
+            .as_ref()
+            .map(|extract| extract.share + solid / liquid);
+        if tinted.is_some_and(|share| share >= 1.0) || !packing.take_in(readied.amount, solid) {
+            return false;
+        }
+        if let (Some(extract), Some(share)) = (&mut self.liquid.extract, tinted) {
+            extract.share = share;
+        }
+        true
     }
 
     /// Lifts and holds back each body lying in the liquid over a substep of `step` seconds, by
