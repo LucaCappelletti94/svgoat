@@ -1,16 +1,16 @@
 //! Instances drawn inside a container, `place-into`, and the copy swap of a flipped part.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 use svgoat::asset::AssetError;
 use svgoat::state::{DifferenceKind, InstanceState, PartState};
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
     Asset, BuildError, DiagnosticCode, InstanceSpec, MismatchPolicy, Params, PlaceError, Rect,
-    Registry, Scene, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
+    Registry, Scene, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset,
 };
+use svgoat_test_support::css::opacity_keyframes;
 
 const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
   <defs><path id="inside" d="M4 -40H36V56H4Z"/></defs>
@@ -47,21 +47,10 @@ const CART: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
-fn theme() -> Theme {
-    let role = |hex: &str| Role {
-        color: hex.parse().unwrap(),
-        pattern: None,
-    };
-    Theme::new(ThemeSpec {
-        min_delta_e: 10.0,
-        roles: BTreeMap::from([
-            ("ink".to_owned(), role("#1A1A1A")),
-            ("paper".to_owned(), role("#FFFFFF")),
-            ("accent".to_owned(), role("#C62828")),
-        ]),
-    })
-    .unwrap()
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[("accent", "#C62828", None)],
+    ..DEFAULT
+};
 
 fn registry() -> Registry {
     let mut registry = Registry::standard();
@@ -84,7 +73,7 @@ fn position(text: &str, id: &str) -> usize {
 
 #[test]
 fn hidden_containment_copy_does_not_warn_during_container_entrance() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("entrance", VIEW, Duration::from_secs(3), &registry, &theme)
         .instance_spec(InstanceSpec::new("jar", "jar", [560.0, 250.0]).enters())
         .instance("pebble", "pebble", [100.0, 200.0])
@@ -103,7 +92,7 @@ fn hidden_containment_copy_does_not_warn_during_container_entrance() {
 
 #[test]
 fn shown_instance_outside_the_frame_warns() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("outside", VIEW, Duration::from_secs(3), &registry, &theme)
         .instance("pebble", "pebble", [560.0, 200.0])
         .build()
@@ -120,7 +109,7 @@ fn shown_instance_outside_the_frame_warns() {
 
 #[test]
 fn fading_instance_leaving_the_frame_warns_while_shown() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("leaving", VIEW, Duration::from_secs(3), &registry, &theme)
         .instance("pebble", "pebble", [300.0, 200.0])
         .step(
@@ -148,7 +137,7 @@ fn fading_instance_leaving_the_frame_warns_while_shown() {
 
 #[test]
 fn camera_targets_precede_later_containment_copies() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for entry in [false, true] {
         let builder = SceneBuilder::new("shot", VIEW, Duration::from_secs(3), &registry, &theme)
             .instance("pebble", "pebble", [100.0, 200.0])
@@ -207,16 +196,22 @@ fn contents_warn_only_for_paint_the_container_window_shows() {
             translate_x: sash,
             ..Default::default()
         };
-        SceneBuilder::new("window", VIEW, Duration::from_secs(1), &registry, &theme())
-            .instance_spec(InstanceSpec::new("frame", "frame", at).part("sash", sash))
-            .instance_spec(InstanceSpec::new("disc", "disc", [0.0, 0.0]).inside("frame"))
-            .build()
-            .unwrap()
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
-            .map(|diagnostic| diagnostic.location.instance.clone().unwrap())
-            .collect::<Vec<_>>()
+        SceneBuilder::new(
+            "window",
+            VIEW,
+            Duration::from_secs(1),
+            &registry,
+            &THEME.build(),
+        )
+        .instance_spec(InstanceSpec::new("frame", "frame", at).part("sash", sash))
+        .instance_spec(InstanceSpec::new("disc", "disc", [0.0, 0.0]).inside("frame"))
+        .build()
+        .unwrap()
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+        .map(|diagnostic| diagnostic.location.instance.clone().unwrap())
+        .collect::<Vec<_>>()
     };
     assert_eq!(warns(40.0, [370.0, 150.0], 0.0), Vec::<String>::new());
     assert_eq!(warns(200.0, [370.0, 150.0], 0.0), ["disc"]);
@@ -226,7 +221,7 @@ fn contents_warn_only_for_paint_the_container_window_shows() {
 
 #[test]
 fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(
             InstanceSpec::new("jar", "jar", [100.0, 200.0])
@@ -277,7 +272,7 @@ fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
 
 #[test]
 fn contents_of_a_container_whose_mouth_sits_on_its_inside_anchor_are_clipped_to_the_inside() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     let jar = JAR.replace(
         r#"<circle id="anchor-mouth" cx="20" cy="10" r="1"/>"#,
         r#"<circle id="anchor-mouth" cx="20" cy="56" r="1"/>"#,
@@ -296,7 +291,7 @@ fn contents_of_a_container_whose_mouth_sits_on_its_inside_anchor_are_clipped_to_
 
 #[test]
 fn nested_front_keeps_contents_and_clips_outside_its_transform() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     let jar = JAR
         .replace(
             r#"<g id="front">"#,
@@ -339,7 +334,7 @@ fn shared_layers_keep_contents_above_back_in_anchor_coordinates() {
             )
             .replace("role:ink/20", "role:paper")
             .replace("</g>", &format!("</g>{closing}"));
-        let (mut registry, theme) = (registry(), theme());
+        let (mut registry, theme) = (registry(), THEME.build());
         registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
         let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
             .instance("jar", "jar", [200.0, 200.0])
@@ -375,7 +370,7 @@ fn contents_keep_anchor_coordinates_through_a_carrying_part_in_a_moved_group() {
         )
         .replace("role:ink/20", "role:paper")
         .replace("</g>", "</g></g></g></g>");
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
     let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance("jar", "jar", [200.0, 200.0])
@@ -416,7 +411,7 @@ fn animated_back_and_front_cannot_enclose_contents() {
             r#"<g id="part-glass"><rect id="back""#,
         )
         .replace("</g>", "</g></g>");
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset("jar", SvgAsset::parse(&jar).unwrap());
     let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance("jar", "jar", [200.0, 200.0])
@@ -439,7 +434,7 @@ fn animated_back_and_front_cannot_enclose_contents() {
 
 #[test]
 fn root_transformed_open_container_preserves_anchor_coordinates() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset(
         "tray",
         SvgAsset::parse(&TRAY.replace("<svg ", r#"<svg transform="translate(10 0)" "#)).unwrap(),
@@ -460,7 +455,7 @@ fn root_transformed_open_container_preserves_anchor_coordinates() {
 
 #[test]
 fn moving_front_does_not_carry_a_placed_item_or_its_clip() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     let jar = JAR
         .replace(r#"<g id="front">"#, r#"<g id="part-glass"><g id="front">"#)
         .replace("</g>", "</g></g>");
@@ -492,7 +487,7 @@ fn moving_front_does_not_carry_a_placed_item_or_its_clip() {
 
 #[test]
 fn containment_needs_one_parent_and_an_inside_anchor() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let build = |pebble: InstanceSpec| {
         SceneBuilder::new("bad", VIEW, Duration::from_secs(1), &registry, &theme)
             .instance_spec(InstanceSpec::new("jar", "jar", [100.0, 200.0]))
@@ -554,7 +549,7 @@ fn inside_is_a_shape_and_front_is_a_group() {
 }
 
 fn placed(params: Params) -> Result<StandardScene, BuildError> {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance("jar", "jar", [200.0, 200.0])
         .instance("pebble", "pebble", [100.0, 200.0])
@@ -599,7 +594,7 @@ fn place_into_lifts_carries_and_drops_the_item_swapping_at_the_mouth() {
 
 #[test]
 fn every_standard_container_takes_an_item_behind_its_front() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for container in ["tube", "vial", "bottle", "beaker", "box"] {
         let scene = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
             .instance("holder", container, [250.0, 250.0])
@@ -622,7 +617,7 @@ fn every_standard_container_takes_an_item_behind_its_front() {
 
 #[test]
 fn place_into_needs_a_free_item_and_a_still_container() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let moving = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance("jar", "jar", [200.0, 200.0])
         .instance("pebble", "pebble", [100.0, 200.0])
@@ -670,7 +665,7 @@ fn place_into_needs_a_free_item_and_a_still_container() {
 
 #[test]
 fn place_into_needs_a_mouth_two_instances_and_typed_params() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let place = |item: &str, container: &str, params: Params| {
         SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
             .instance("jar", "jar", [200.0, 200.0])
@@ -733,7 +728,7 @@ fn place_into_needs_a_mouth_two_instances_and_typed_params() {
 
 #[test]
 fn place_into_a_container_part_rides_that_part_and_needs_it_still() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let build = |bin_moves: bool| {
         let builder = SceneBuilder::new("bin", VIEW, Duration::from_secs(2), &registry, &theme)
             .instance("cart", "cart", [200.0, 250.0])
@@ -772,7 +767,7 @@ fn place_into_a_container_part_rides_that_part_and_needs_it_still() {
 
 #[test]
 fn a_container_without_front_or_inside_shape_draws_its_contents_on_top_unclipped() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("open", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance("tray", "tray", [200.0, 200.0])
         .instance_spec(InstanceSpec::new("tag", "pebble", [0.0, 0.0]).attach("tray", "inside"))
@@ -794,7 +789,7 @@ fn a_container_without_front_or_inside_shape_draws_its_contents_on_top_unclipped
 
 #[test]
 fn a_continued_scene_keeps_the_item_inside() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let first = placed(Params::new()).unwrap();
     let second = SceneBuilder::new("after", VIEW, Duration::from_secs(1), &registry, &theme)
         .continues(&first)
@@ -827,7 +822,7 @@ fn a_continued_scene_keeps_the_item_inside() {
 
 #[test]
 fn a_released_container_carries_its_contents() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("carry", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance("tray", "jar", [100.0, 200.0])
         .instance_spec(InstanceSpec::new("jar", "jar", [0.0, 0.0]).attach("tray", "top"))
@@ -851,7 +846,7 @@ fn a_released_container_carries_its_contents() {
 
 #[test]
 fn a_part_scaled_through_zero_swaps_for_a_copy_drawn_on_top() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("fold", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance("panel", "panel", [100.0, 200.0])
         .step(
@@ -901,7 +896,7 @@ fn a_part_scaled_through_zero_swaps_for_a_copy_drawn_on_top() {
 
 #[test]
 fn contain_preserves_a_released_leaf_and_moves_it_in_container_units() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset(
         "plant",
         SvgAsset::parse(
@@ -980,7 +975,7 @@ fn contain_preserves_a_released_leaf_and_moves_it_in_container_units() {
 
 #[test]
 fn contain_visibility_switches_at_the_authored_instant_in_frames_and_css() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let contained = SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
         .instance("jar", "jar", [200.0, 200.0])
         .instance("leaf", "pebble", [190.0, 180.0])
@@ -991,21 +986,7 @@ fn contain_visibility_switches_at_the_authored_instant_in_frames_and_css() {
     let options = svgoat::RenderCtx::default();
     let svg = svgoat::compile::animated(contained.timeline(), &options);
     let drawing = svgoat::xml::Element::parse(svg.as_str()).unwrap();
-    let class = drawing
-        .find("svgoat-leaf")
-        .unwrap()
-        .get("class")
-        .unwrap()
-        .rsplit(' ')
-        .next()
-        .unwrap()
-        .replacen("svgoat-a", "svgoat-k", 1);
-    let keyframes = svg
-        .as_str()
-        .split(&format!("@keyframes {class}o{{"))
-        .nth(1)
-        .unwrap();
-    let keyframes = &keyframes[..keyframes.find("}}").unwrap()];
+    let keyframes = opacity_keyframes(svg.as_str(), &drawing, "svgoat-leaf");
     assert!(keyframes.contains("0%{opacity:0}"), "{keyframes}");
     assert!(
         keyframes.contains("24.975%{opacity:0;animation-timing-function:steps(1,end)}"),
@@ -1033,7 +1014,7 @@ fn contain_visibility_switches_at_the_authored_instant_in_frames_and_css() {
 
 #[test]
 fn contain_requires_two_distinct_targets_a_free_item_and_an_inside_anchor() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for targets in [&[][..], &["jar"][..], &["pebble", "jar", "tray"][..]] {
         let error = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
             .instance("jar", "jar", [200.0, 200.0])
@@ -1084,7 +1065,7 @@ fn contain_requires_two_distinct_targets_a_free_item_and_an_inside_anchor() {
 
 #[test]
 fn contain_checks_container_and_carrier_motion_only_at_the_transfer_instant() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for target in ["jar", "carrier"] {
         for (start, end, refused) in [(0.5, 1.5, true), (0.0, 0.5, false), (1.5, 2.0, false)] {
             let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(3), &registry, &theme)
@@ -1115,7 +1096,7 @@ fn contain_checks_container_and_carrier_motion_only_at_the_transfer_instant() {
 
 #[test]
 fn contain_needs_no_mouth_and_preserves_an_authored_move_endpoint() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance("tray", "tray", [200.0, 200.0])
         .instance("pebble", "pebble", [100.0, 180.0])
@@ -1137,7 +1118,7 @@ fn contain_needs_no_mouth_and_preserves_an_authored_move_endpoint() {
 
 #[test]
 fn contain_can_swap_a_release_at_the_scene_start() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance("jar", "jar", [200.0, 200.0])
         .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, 0.0]).attach("jar", "top"))
@@ -1154,7 +1135,7 @@ fn contain_can_swap_a_release_at_the_scene_start() {
 
 #[test]
 fn contain_requires_the_inside_anchor_part_to_stand_still() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let error = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance("cart", "cart", [200.0, 200.0])
         .instance("pebble", "pebble", [190.0, 180.0])
@@ -1177,7 +1158,7 @@ fn contain_requires_the_inside_anchor_part_to_stand_still() {
 
 #[test]
 fn contain_precedes_moves_starting_at_the_same_instant() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for contain_first in [true, false] {
         let mut builder =
             SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
@@ -1203,7 +1184,7 @@ fn contain_precedes_moves_starting_at_the_same_instant() {
 
 #[test]
 fn transfers_preserve_opacity_inside_a_faded_container() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for animation in ["contain", "place-into"] {
         for (holder_opacity, item_opacity) in
             [(0.5, 0.5), (0.5, 0.25), (0.0, 0.0), (0.5, 1.0), (0.0, 1.0)]
@@ -1250,7 +1231,7 @@ fn transfers_preserve_opacity_inside_a_faded_container() {
 
 #[test]
 fn contain_rejects_running_item_and_part_tweens_but_accepts_their_endpoint() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for part in ["", "flap"] {
         for (end, accepted) in [(1.0, true), (2.0, false)] {
             let result = SceneBuilder::new("hold", VIEW, Duration::from_secs(4), &registry, &theme)
@@ -1282,7 +1263,7 @@ fn contain_rejects_running_item_and_part_tweens_but_accepts_their_endpoint() {
 
 #[test]
 fn contain_and_release_keep_a_preceding_fade_until_the_hard_swap() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for animation in ["contain", "release"] {
         let item = InstanceSpec::new("pebble", "pebble", [190.0, 150.0]);
         let item = if animation == "release" {
@@ -1318,21 +1299,7 @@ fn contain_and_release_keep_a_preceding_fade_until_the_hard_swap() {
             .keys()
             .find(|name| name.starts_with("pebble--held"))
             .unwrap();
-        let class = drawing
-            .find(&format!("svgoat-{original}"))
-            .unwrap()
-            .get("class")
-            .unwrap()
-            .rsplit(' ')
-            .next()
-            .unwrap()
-            .replacen("svgoat-a", "svgoat-k", 1);
-        let frames = svg
-            .as_str()
-            .split(&format!("@keyframes {class}o{{"))
-            .nth(1)
-            .unwrap();
-        let frames = &frames[..frames.find("}}").unwrap()];
+        let frames = opacity_keyframes(svg.as_str(), &drawing, &format!("svgoat-{original}"));
         assert!(
             frames.contains("24.975%{opacity:1}"),
             "{animation} {frames}"
@@ -1390,7 +1357,7 @@ fn keyframe_opacity(frames: &str, progress: f64) -> f64 {
 
 #[test]
 fn simultaneous_release_and_contain_omit_only_the_empty_free_interval() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset(
         "plant",
         SvgAsset::parse(
@@ -1487,7 +1454,7 @@ impl svgoat::animation::Animation for TranslateAtStart {
 
 #[test]
 fn transfers_check_the_final_holder_frame_at_the_start() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_animation("translate-root", TranslateAtStart { part: false });
     registry.register_animation("translate-part", TranslateAtStart { part: true });
     for animation in ["contain", "place-into"] {
@@ -1559,7 +1526,7 @@ fn transfers_check_the_final_holder_frame_at_the_start() {
 
 #[test]
 fn contain_refuses_running_subtree_state_changes_and_accepts_the_endpoint() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for attached in [false, true] {
         for (end, accepted) in [(1.0, true), (2.0, false)] {
             let label = InstanceSpec::new("label", "qr-label", [190.0, 150.0]).state("blank");
@@ -1615,11 +1582,17 @@ const BAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 4"
 fn barred(at: [f64; 2]) -> svgoat::Built<StandardScene> {
     let mut registry = registry();
     registry.register_asset("bar", SvgAsset::parse(BAR).unwrap());
-    SceneBuilder::new("barred", VIEW, Duration::from_secs(1), &registry, &theme())
-        .instance("jar", "jar", at)
-        .instance_spec(InstanceSpec::new("bar", "bar", [0.0, -50.0]).inside("jar"))
-        .build()
-        .unwrap()
+    SceneBuilder::new(
+        "barred",
+        VIEW,
+        Duration::from_secs(1),
+        &registry,
+        &THEME.build(),
+    )
+    .instance("jar", "jar", at)
+    .instance_spec(InstanceSpec::new("bar", "bar", [0.0, -50.0]).inside("jar"))
+    .build()
+    .unwrap()
 }
 
 #[test]

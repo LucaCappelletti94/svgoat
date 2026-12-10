@@ -1,14 +1,13 @@
 //! Composites expanded into scene steps, and marks standing for scene points.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
+use svgoat_test_support::theme::DEFAULT as THEME;
 
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
     AnimError, Animation, AnimationContext, Asset, BuildError, Composite, CompositeError,
     CompositeStep, ParamSpec, ParamValue, Params, Rect, Registry, RenderCtx, Requirements, Scene,
-    SceneBuilder, StandardScene, SvgAsset, TargetPath, TargetReq, Theme,
+    SceneBuilder, StandardScene, SvgAsset, TargetPath, TargetReq,
 };
 
 const BOX: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
@@ -34,21 +33,6 @@ const FLOWER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 
 </svg>"#;
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
-
-fn theme() -> Theme {
-    let role = |hex: &str| Role {
-        color: hex.parse().unwrap(),
-        pattern: None,
-    };
-    Theme::new(ThemeSpec {
-        min_delta_e: 10.0,
-        roles: BTreeMap::from([
-            ("ink".to_owned(), role("#1A1A1A")),
-            ("paper".to_owned(), role("#FFFFFF")),
-        ]),
-    })
-    .unwrap()
-}
 
 /// Moves its target along the `via` points, one point per equal share of its span.
 struct Route;
@@ -129,7 +113,7 @@ type Step<'a> = (&'a str, &'a [&'a str], f64, f64, Params);
 
 /// A scene of screw cap `item`, box `dock` and tool `capper`, with mark `pier`, running `steps`.
 fn scene(registry: &Registry, steps: &[Step<'_>]) -> Result<StandardScene, BuildError> {
-    let theme = theme();
+    let theme = THEME.build();
     let mut builder = SceneBuilder::new("dock", VIEW, Duration::from_secs(4), registry, &theme)
         .instance("item", "screw-cap", [100.0, 100.0])
         .instance("dock", "box", [300.0, 100.0])
@@ -668,7 +652,7 @@ fn overlapping_inner_moves_report_the_scene_step() {
             ],
         },
     );
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new("dock", VIEW, Duration::from_secs(4), &registry, &theme)
         .instance("item", "box", [100.0, 100.0])
         .step("confirm", &["item"], 0.0, 1.0, Params::new())
@@ -701,7 +685,7 @@ fn unused_composite_roles_require_known_instances() {
 
 #[test]
 fn composites_target_released_parts_and_reject_unknown_instances() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset("flower", SvgAsset::parse(FLOWER).unwrap());
     let build = |target| {
         SceneBuilder::new("release", VIEW, Duration::from_secs(4), &registry, &theme)

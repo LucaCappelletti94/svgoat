@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 use svgoat::state::DifferenceKind;
-use svgoat::theme::{PaintError, Role, ThemeSpec};
+use svgoat::theme::PaintError;
 use svgoat::{
     BuildError, InstanceSpec, MismatchPolicy, Rect, Registry, Scene, SceneBuilder, SequenceBuilder,
     StandardScene, SvgAsset, Theme,
@@ -14,7 +15,7 @@ use svgoat::{
 #[test]
 fn translucent_literals_are_outside_the_theme() {
     assert!(matches!(
-        theme().resolve("#1A1A1A80", true, &str::to_owned),
+        THEME.build().resolve("#1A1A1A80", true, &str::to_owned),
         Err(PaintError::NotInTheme(_))
     ));
 }
@@ -40,22 +41,10 @@ const TAG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
-fn theme() -> Theme {
-    let role = |hex: &str| Role {
-        color: hex.parse().unwrap(),
-        pattern: None,
-    };
-    Theme::new(ThemeSpec {
-        min_delta_e: 10.0,
-        roles: BTreeMap::from([
-            ("ink".to_owned(), role("#1A1A1A")),
-            ("paper".to_owned(), role("#FFFFFF")),
-            ("sample".to_owned(), role("#1565C0")),
-            ("accent".to_owned(), role("#C62828")),
-        ]),
-    })
-    .unwrap()
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[("sample", "#1565C0", None), ("accent", "#C62828", None)],
+    ..DEFAULT
+};
 
 fn registry() -> Registry {
     let mut registry = Registry::standard();
@@ -100,7 +89,7 @@ fn tint(role: &str, hex: &str, percent: u8) -> String {
 
 #[test]
 fn an_instance_role_turns_its_ink_and_tints_and_keeps_paper() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = build(&registry, &theme, vec![flower().role("sample")]);
     let body = style(&scene, "flower-body");
     assert!(
@@ -127,7 +116,7 @@ fn an_instance_role_turns_its_ink_and_tints_and_keeps_paper() {
 
 #[test]
 fn a_part_role_covers_the_paints_it_inherits_and_its_nested_parts() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = build(
         &registry,
         &theme,
@@ -157,7 +146,7 @@ fn a_part_role_covers_the_paints_it_inherits_and_its_nested_parts() {
 
 #[test]
 fn a_part_role_applies_without_an_instance_role() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = build(
         &registry,
         &theme,
@@ -174,7 +163,7 @@ fn a_part_role_applies_without_an_instance_role() {
 
 #[test]
 fn attachments_take_the_binding_where_they_ride_unless_bound_themselves() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = build(
         &registry,
         &theme,
@@ -198,7 +187,7 @@ fn attachments_take_the_binding_where_they_ride_unless_bound_themselves() {
 
 #[test]
 fn a_binding_needs_a_known_part_and_role() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let unknown_part = SceneBuilder::new("roles", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance_spec(flower().part_role("petal", "accent"))
         .build();
@@ -220,7 +209,7 @@ fn a_binding_needs_a_known_part_and_role() {
 
 #[test]
 fn a_binding_changed_at_a_join_is_a_roles_difference() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let first = build(
         &registry,
         &theme,
@@ -258,7 +247,7 @@ fn a_binding_changed_at_a_join_is_a_roles_difference() {
 
 #[test]
 fn a_role_turns_the_ink_written_in_a_style_attribute() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = build(&registry, &theme, vec![flower().role("sample")]);
     let badge = style(&scene, "flower-badge");
     assert!(

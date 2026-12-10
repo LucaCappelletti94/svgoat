@@ -1,40 +1,20 @@
 //! Liquids answer the motion of the containers holding them.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
+use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 
 use svgoat::diagnostic::DiagnosticCode;
 use svgoat::liquid::Liquid;
 use svgoat::state::{DifferenceKind, PartState};
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
     Built, InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, StandardScene,
-    SvgAsset, Theme,
+    SvgAsset,
 };
 
-fn theme() -> Theme {
-    let roles = [
-        ("ink", "#0F172B"),
-        ("paper", "#FFFFFF"),
-        ("liquid", "#7039D0"),
-    ]
-    .into_iter()
-    .map(|(name, color)| {
-        (
-            name.to_owned(),
-            Role {
-                color: color.parse().expect("A color parses."),
-                pattern: None,
-            },
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[("liquid", "#7039D0", None)],
+    ..MECHANICS
+};
 
 fn bottle(full: f64) -> InstanceSpec {
     InstanceSpec::new("bottle", "bottle", [120.0, 210.0])
@@ -55,7 +35,7 @@ fn jolted(
     seconds: u64,
     distance: f64,
 ) -> Built<StandardScene> {
-    let theme = theme();
+    let theme = THEME.build();
     SceneBuilder::new(
         "jolt",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -111,7 +91,7 @@ fn a_liquid_still_moving_at_the_end_is_reported() {
 #[test]
 fn a_bottle_lying_still_on_its_side_holds_its_liquid_level() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let lying = bottle(0.4).pose(PartState {
         rotate: 90.0,
         ..PartState::default()
@@ -147,7 +127,8 @@ fn tray_scene(name: &str, drawing: &str, instance: InstanceSpec) -> Built<Standa
     jolted(&registry, instance, 2, 30.0)
 }
 
-fn tray(name: &str) -> InstanceSpec {
+/// Places a bottle with the liquid slot filled.
+fn bottle_instance(name: &str) -> InstanceSpec {
     InstanceSpec::new("bottle", name, [120.0, 210.0]).slot("liquid", "liquid")
 }
 
@@ -168,7 +149,7 @@ fn a_liquid_in_no_clip_it_can_read_rides_its_container_unchanged() {
 <g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="20" width="32" height="16" fill="slot:liquid" stroke="none"/></g></g>
 </svg>"#;
     for drawing in [unclipped, relative, twofold] {
-        let scene = tray_scene("open-tray", drawing, tray("open-tray")).output;
+        let scene = tray_scene("open-tray", drawing, bottle_instance("open-tray")).output;
         assert!(
             !scene
                 .timeline()
@@ -189,7 +170,7 @@ fn a_liquid_in_a_part_sloshes_when_that_part_moves() {
 </svg>"#;
     let mut registry = Registry::standard();
     registry.register_asset("rack", SvgAsset::parse(drawing).expect("The rack parses."));
-    let theme = theme();
+    let theme = THEME.build();
     let scene = SceneBuilder::new(
         "rack",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -197,7 +178,7 @@ fn a_liquid_in_a_part_sloshes_when_that_part_moves() {
         &registry,
         &theme,
     )
-    .instance_spec(tray("rack"))
+    .instance_spec(bottle_instance("rack"))
     .step(
         "tween",
         &["bottle"],
@@ -220,7 +201,7 @@ fn a_liquid_drawn_after_an_empty_group_keeps_the_paint_of_its_shape() {
 <rect x="2" y="2" width="36" height="36"/>
 <g clip-path="url(#inner)"><g id="part-liquid"><g/><rect x="4" y="20" width="32" height="16" fill="slot:liquid" stroke="none"/></g></g>
 </svg>"#;
-    let built = tray_scene("tray", drawing, tray("tray"));
+    let built = tray_scene("tray", drawing, bottle_instance("tray"));
     let svg = built
         .output
         .render(&RenderCtx::default())
@@ -266,7 +247,7 @@ fn a_bottle_squashed_flat_throughout_draws_no_surface() {
 #[test]
 fn a_continued_scene_moves_its_liquid_on_from_where_the_last_left_it() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let first = jolted(&registry, bottle(0.85), 1, 30.0).output;
     let next = SceneBuilder::new(
         "next",
@@ -297,7 +278,7 @@ fn a_continued_scene_moves_its_liquid_on_from_where_the_last_left_it() {
 #[test]
 fn a_bottle_popping_in_keeps_its_liquid_on_time() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let scene = SceneBuilder::new(
         "pop",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -382,7 +363,7 @@ fn steepest(built: &Built<StandardScene>) -> f64 {
 
 fn scene_of(instance: InstanceSpec, step: (&str, f64, f64, Params)) -> Built<StandardScene> {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let (animation, start, end, params) = step;
     SceneBuilder::new(
         "still",
@@ -436,7 +417,7 @@ fn a_bottle_moving_off_at_the_start_has_its_liquid_level_at_first() {
 #[test]
 fn a_bottle_poured_empty_lies_still() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "poured",
         Rect::new(0.0, 0.0, 240.0, 240.0),

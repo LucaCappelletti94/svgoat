@@ -8,6 +8,7 @@ use svgoat::{
     timeline::{Basis, Channel, Contour, Key, Outline, Prop, Strokes, Timeline, Track},
     xml::Element,
 };
+use svgoat_test_support::css::{Keyframes, keyframes, transform_rule};
 
 #[test]
 fn referenced_shapes_preserve_explicit_inherited_widths() {
@@ -137,30 +138,6 @@ fn options(tolerance: f64) -> RenderCtx {
     }
 }
 
-/// Keyframes of one animation, each a percentage, declarations and timing function.
-type Keyframes = Vec<(f64, BTreeMap<String, String>)>;
-
-/// The last class of the element `id` in `svg`, which its animation rules select.
-fn class(svg: &str, id: &str) -> String {
-    Element::parse(svg)
-        .unwrap()
-        .find(id)
-        .unwrap()
-        .get("class")
-        .unwrap()
-        .split_whitespace()
-        .last()
-        .unwrap()
-        .to_owned()
-}
-
-/// What the class rule of the element `id` in `svg` sets its transform to.
-fn transform_rule(svg: &str, id: &str) -> String {
-    let start = format!(".{}{{transform:", class(svg, id));
-    let rule = &svg[svg.find(&start).unwrap() + start.len()..];
-    rule[..rule.find('}').unwrap()].to_owned()
-}
-
 /// The transform `rule` draws at `time`, each custom property it reads animated by `animations`.
 fn transform_at(animations: &BTreeMap<String, Keyframes>, rule: &str, time: f64) -> Affine {
     let mut value = rule.to_owned();
@@ -171,44 +148,6 @@ fn transform_at(animations: &BTreeMap<String, Keyframes>, rule: &str, time: f64)
         );
     }
     Affine::parse(&value.replace("px", "").replace("deg", "")).unwrap()
-}
-
-/// Keyframes of every animation driving the element `id` in `svg`, by property.
-fn keyframes(svg: &str, id: &str) -> BTreeMap<String, Keyframes> {
-    let class = class(svg, id);
-    let css = svg[svg.find("<style>").unwrap() + 7..svg.find("</style>").unwrap()].to_owned();
-    let rule = format!(".{class}{{animation-name:");
-    let names = &css[css.find(&rule).unwrap() + rule.len()..];
-    let names = &names[..names.find('}').unwrap()];
-    let mut animations = BTreeMap::new();
-    for name in names.split(',') {
-        let start = format!("@keyframes {name}{{");
-        let body = &css[css.find(&start).unwrap() + start.len()..];
-        let mut frames = Keyframes::new();
-        let mut rest = body;
-        while let Some(open) = rest.find('{') {
-            if rest.starts_with('}') {
-                break;
-            }
-            let percent: f64 = rest[..open].trim_end_matches('%').parse().unwrap();
-            let close = rest.find('}').unwrap();
-            let declarations = rest[open + 1..close]
-                .split(';')
-                .map(|declaration| {
-                    let (property, value) = declaration.split_once(':').unwrap();
-                    (property.to_owned(), value.to_owned())
-                })
-                .collect();
-            frames.push((percent, declarations));
-            rest = &rest[close + 1..];
-        }
-        let property = frames[0]
-            .1
-            .keys()
-            .find(|key| *key != "animation-timing-function");
-        animations.insert(property.unwrap().clone(), frames);
-    }
-    animations
 }
 
 /// Numbers of a CSS value in order, with the function names and units between them.

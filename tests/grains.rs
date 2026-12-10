@@ -3,13 +3,14 @@
 
 use core::time::Duration;
 use std::collections::BTreeMap;
+use svgoat_test_support::mechanics::disc;
+use svgoat_test_support::theme::MECHANICS as THEME;
 
 use svgoat::state::{DifferenceKind, PartState};
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Prop;
 use svgoat::{
     BuildError, Built, DiagnosticCode, Fracture, GrainState, Grains, Heap, InstanceSpec, Mechanics,
-    MechanicsError, Params, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    MechanicsError, Params, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset,
 };
 
 /// Radius of a grain in the asset units of its mass, 3 in the scene inside the beaker at twice its size.
@@ -19,37 +20,8 @@ const RADIUS: f64 = 1.5;
 /// fine enough to be drawn as a powder.
 const DUST_RADIUS: f64 = 0.5;
 
-fn theme() -> Theme {
-    let roles = [("ink", "#0F172B"), ("paper", "#FFFFFF")]
-        .into_iter()
-        .map(|(name, color)| {
-            (
-                name.to_owned(),
-                Role {
-                    color: color.parse().expect("A color parses."),
-                    pattern: None,
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
-
-/// A disc of `radius` about its origin.
-fn disc(radius: f64) -> SvgAsset {
-    SvgAsset::parse(&format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-<circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="{radius}" fill="role:ink"/></svg>"#
-    ))
-    .expect("The disc parses.")
-}
-
 /// A tray 200 units wide inside and 50 deep, open along its top, its origin under its middle.
-fn tray() -> SvgAsset {
+fn walled_tray() -> SvgAsset {
     SvgAsset::parse(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 70">
 <defs><path id="inside" d="M10 -100H210V60H10Z"/></defs>
@@ -90,7 +62,7 @@ fn registry() -> Registry {
     registry.register_asset("grain".to_owned(), disc(RADIUS));
     registry.register_asset("bead".to_owned(), disc(12.0));
     registry.register_asset("rod".to_owned(), rod());
-    registry.register_asset("tray".to_owned(), tray());
+    registry.register_asset("tray".to_owned(), walled_tray());
     registry.register_asset("dust".to_owned(), disc(DUST_RADIUS));
     registry.register_asset("cup".to_owned(), cup());
     registry.register_asset(
@@ -211,7 +183,7 @@ fn scene(
     instances: Vec<InstanceSpec>,
     steps: &[(&str, &[&str], f64, f64, Params)],
 ) -> Result<Built<StandardScene>, BuildError> {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let mut builder = SceneBuilder::new(
         "grains",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -521,7 +493,7 @@ fn a_loose_mass_starts_around_its_origin_and_rests_on_a_body_into_the_next_scene
         heap.grains.iter().all(|grain| grain.at[1] < 50.0),
         "a grain falls through the cup"
     );
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let next = SceneBuilder::new(
         "more",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -673,7 +645,7 @@ fn a_scene_continuing_a_mass_starts_with_its_grains_where_they_lie() {
     let first = scene(2.0, vec![beaker(), sand(60)], &[])
         .expect("The scene builds.")
         .output;
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let next = SceneBuilder::new(
         "more",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -1051,7 +1023,7 @@ fn a_mass_is_refused_when_overfull_miscounted_without_grain_or_in_an_unmodelled_
         "{miscounted:?}"
     );
     let unmodelled = {
-        let (registry, theme) = (registry(), theme());
+        let (registry, theme) = (registry(), THEME.build());
         SceneBuilder::new(
             "grains",
             Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -1202,7 +1174,7 @@ fn a_scene_continuing_a_falling_container_keeps_its_grains_falling_with_it() {
     )
     .expect("The scene builds.")
     .output;
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let next = SceneBuilder::new(
         "more",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -1485,7 +1457,7 @@ fn a_scene_continuing_a_mass_fed_grains_starts_with_all_of_them_and_their_fricti
     )
     .expect("The scene builds.")
     .output;
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let tipped = |builder: SceneBuilder| {
         builder
             .step(

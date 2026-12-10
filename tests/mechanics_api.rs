@@ -3,64 +3,15 @@
 
 use core::time::Duration;
 use std::collections::BTreeMap;
+use svgoat_test_support::mechanics::{disc, hinged, instants, plant, posed, tip};
+use svgoat_test_support::theme::MECHANICS as THEME;
 
 use svgoat::asset::AssetError;
-use svgoat::geom::Affine;
 use svgoat::state::PartState;
-use svgoat::theme::{Role, ThemeSpec};
-use svgoat::timeline::Timeline;
 use svgoat::{
     Asset, Bodies, BuildError, Built, Hinge, InstanceSpec, JointState, Mechanics, MechanicsError,
-    Params, Point, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    Params, Point, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset,
 };
-
-/// A stem on its foot that bears a branch, and the branch a round load of the given radius
-/// hanging from its tip. Stem and branch draw the spines they bend along.
-fn plant(radius: f64) -> SvgAsset {
-    let drawing = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
-<circle id="anchor-origin" cx="120" cy="220" r="1"/>
-<circle id="anchor-pivot-load" cx="190" cy="110" r="1"/>
-<g id="part-stem"><path d="M117 220L117 80L123 80L123 220Z" fill="role:ink"/>
-<path id="spine-stem" d="M120 220L120 80" fill="none"/>
-<g id="part-branch"><path d="M120 117L190 107L190 113L120 123Z" fill="role:ink"/>
-<path id="spine-branch" d="M120 120L190 110" fill="none"/>
-<g id="part-load"><circle cx="190" cy="{}" r="{radius}" fill="role:ink"/></g></g></g>
-</svg>"#,
-        110.0 + radius
-    );
-    SvgAsset::parse(&drawing).expect("The plant parses.")
-}
-
-/// A disc of radius 12 about its origin.
-fn disc() -> SvgAsset {
-    SvgAsset::parse(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-<circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="12" fill="role:ink"/></svg>"#,
-    )
-    .expect("The disc parses.")
-}
-
-/// A theme of ink on paper.
-fn theme() -> Theme {
-    let roles = [("ink", "#0F172B"), ("paper", "#FFFFFF")]
-        .into_iter()
-        .map(|(name, color)| {
-            (
-                name.to_owned(),
-                Role {
-                    color: color.parse().expect("A color parses."),
-                    pattern: None,
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
 
 /// The plant with a load of radius 24 as `plant` specifies it, playing `steps` over `seconds`.
 fn planted_as(
@@ -68,7 +19,7 @@ fn planted_as(
     seconds: u64,
     steps: &[(&str, &[&str], f64, f64, Params)],
 ) -> Result<Built<StandardScene>, BuildError> {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
     registry.register_asset("plant".to_owned(), plant(24.0));
     let mut builder = SceneBuilder::new(
@@ -98,11 +49,6 @@ fn planted(
     )
 }
 
-/// The plant with its load swinging on a hinge.
-fn hinged() -> Mechanics {
-    Mechanics::default().hinge("load", Hinge::new(1.5))
-}
-
 /// The error of a build expected to fail.
 fn refused(built: Result<Built<StandardScene>, BuildError>) -> BuildError {
     match built {
@@ -126,44 +72,6 @@ fn refused_mechanics(
     }
 }
 
-/// Map from the units of the element `chain` ends in to the scene at `time`, through the tracks
-/// of `chain`, outermost first.
-fn posed(timeline: &Timeline, chain: &[&str], time: f64) -> Affine {
-    chain.iter().fold(Affine::default(), |map, id| {
-        timeline.tracks.get(*id).map_or(map, |track| {
-            map.then(&track.to_parent)
-                .then(&track.pose_at(time).affine(track.pivot))
-        })
-    })
-}
-
-/// Where the tip of the branch lies at `time`, the corner of its bent outline furthest right at
-/// the start.
-fn tip(timeline: &Timeline, time: f64) -> Point {
-    let track = &timeline.tracks["plant--bend-1"];
-    let start = track.outline_at(0.0).expect("The branch bends.");
-    let furthest = (0..start.len())
-        .max_by(|first, second| {
-            let along = |index: usize| start[index].x - 0.01 * start[index].y;
-            along(*first).total_cmp(&along(*second))
-        })
-        .expect("The outline has corners.");
-    let outline = track.outline_at(time).expect("The branch bends.");
-    posed(
-        timeline,
-        &["plant", "plant--part-stem", "plant--part-branch"],
-        time,
-    )
-    .apply(outline[furthest])
-}
-
-/// Instants from `from` to `to` every hundredth of a second.
-fn instants(from: f64, to: f64) -> impl Iterator<Item = f64> {
-    (0..)
-        .map(move |step| from + 0.01 * f64::from(step))
-        .take_while(move |instant| *instant <= to + 1e-9)
-}
-
 /// The plant under `mechanics` blown by a gust from 0.5 s to 0.8 s, over 3 s.
 fn blown(mechanics: Mechanics) -> Built<StandardScene> {
     let gust: &[(&str, &[&str], f64, f64, Params)] = &[(
@@ -181,7 +89,7 @@ fn blown(mechanics: Mechanics) -> Built<StandardScene> {
 fn ringing(mechanics: Mechanics) -> f64 {
     let built = blown(mechanics);
     let timeline = built.output.timeline();
-    let across: Vec<(f64, f64)> = instants(0.8, 2.8)
+    let across: Vec<(f64, f64)> = instants(0.8, 2.8, 0.01)
         .map(|instant| (instant, tip(timeline, instant).x))
         .collect();
     let peaks: Vec<f64> = across
@@ -197,10 +105,10 @@ fn ringing(mechanics: Mechanics) -> f64 {
 fn swung(mechanics: Mechanics) -> (f64, f64) {
     let built = blown(mechanics);
     let timeline = built.output.timeline();
-    let pushed = instants(0.5, 1.0)
+    let pushed = instants(0.5, 1.0, 0.01)
         .map(|instant| tip(timeline, instant).distance(Point::new(190.0, 107.0)))
         .fold(0.0, f64::max);
-    let turned = instants(0.5, 2.0)
+    let turned = instants(0.5, 2.0, 0.01)
         .map(|instant| {
             timeline.tracks["plant--part-load"]
                 .pose_at(instant)
@@ -239,9 +147,9 @@ fn joint_of(name: &str, part: &str) -> bool {
 
 /// How far a disc released at the start under `mechanics` has fallen by 0.2 s.
 fn fallen(mechanics: Mechanics) -> f64 {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
-    registry.register_asset("load".to_owned(), disc());
+    registry.register_asset("load".to_owned(), disc(12.0));
     let built = SceneBuilder::new(
         "fall",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -293,7 +201,7 @@ fn a_softer_branch_bends_further_under_the_same_gust() {
         let end = (0..drawn.len())
             .max_by(|first, second| drawn[*first].x.total_cmp(&drawn[*second].x))
             .expect("The outline has corners.");
-        instants(0.5, 3.0)
+        instants(0.5, 3.0, 0.01)
             .map(|instant| {
                 track.outline_at(instant).expect("The branch bends.")[end].distance(drawn[end])
             })
@@ -501,7 +409,7 @@ fn a_load_started_turned_swings_back_from_there() {
     let load = &built.output.timeline().tracks["plant--part-load"];
     let start = load.pose_at(0.0).rotate;
     assert!((start - 30.0).abs() < 1.0, "the load starts at {start}");
-    let swung = instants(0.0, 1.0)
+    let swung = instants(0.0, 1.0, 0.01)
         .map(|instant| load.pose_at(instant).rotate)
         .fold(f64::INFINITY, f64::min);
     assert!(swung < -10.0, "the load swings back only to {swung}");
@@ -691,9 +599,9 @@ fn beaker_scene(
     load: InstanceSpec,
     steps: &[(&str, &[&str], f64, f64, Params)],
 ) -> Result<Built<StandardScene>, BuildError> {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
-    registry.register_asset("load".to_owned(), disc());
+    registry.register_asset("load".to_owned(), disc(12.0));
     let mut builder = SceneBuilder::new(
         "beaker",
         Rect::new(0.0, 0.0, 400.0, 300.0),

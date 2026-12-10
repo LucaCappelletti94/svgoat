@@ -5,36 +5,16 @@
 use core::f64::consts::PI;
 use core::time::Duration;
 use std::collections::BTreeMap;
+use svgoat_test_support::theme::MECHANICS as THEME;
 
 use svgoat::state::DifferenceKind;
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
     BuildError, Built, Fracture, GrainState, Grains, InstanceSpec, Mechanics, MechanicsError,
-    Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, StandardScene, SvgAsset,
 };
 
 /// Energy one scene unit of crack takes in every breaking body here.
 const TOUGHNESS: f64 = 1.0e5;
-
-fn theme() -> Theme {
-    let roles = [("ink", "#0F172B"), ("paper", "#FFFFFF")]
-        .into_iter()
-        .map(|(name, color)| {
-            (
-                name.to_owned(),
-                Role {
-                    color: color.parse().expect("A color parses."),
-                    pattern: None,
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
 
 fn parsed(drawing: &str) -> SvgAsset {
     SvgAsset::parse(drawing).expect("The drawing parses.")
@@ -148,7 +128,7 @@ fn scene(
     steps: &[(&str, &[&str], f64, Params)],
 ) -> Result<Built<StandardScene>, BuildError> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let chip = fracture.map_or_else(Mechanics::default, |fracture| {
         Mechanics::default().fracture(fracture)
     });
@@ -267,7 +247,7 @@ fn two_builds_break_alike() {
 fn a_continuing_scene_starts_with_the_pieces() {
     let first = dropped(50.0, 300.0).expect("The scene of the blow builds.");
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let next = SceneBuilder::new(
         "after",
         Rect::new(0.0, 0.0, 240.0, 600.0),
@@ -365,7 +345,7 @@ fn a_piece_named_as_an_instance_fails() {
 #[test]
 fn a_lid_breaks_off_its_jar_in_pieces() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "lid",
         Rect::new(0.0, 0.0, 240.0, 600.0),
@@ -410,7 +390,7 @@ fn a_lid_breaks_off_its_jar_in_pieces() {
 #[test]
 fn a_breaking_body_on_a_hinge_fails() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "hinged",
         Rect::new(0.0, 0.0, 240.0, 600.0),
@@ -441,7 +421,7 @@ fn a_breaking_body_on_a_hinge_fails() {
 #[test]
 fn a_piece_outline_that_is_not_convex_or_not_finite_fails() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     for outline in [
         vec![
             [0.0, 0.0],
@@ -488,7 +468,7 @@ fn a_blow_struck_beside_the_chip_too_weak_to_crack_it_fails() {
 #[test]
 fn a_lid_released_after_it_broke_fails() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "lid",
         Rect::new(0.0, 0.0, 240.0, 600.0),
@@ -537,7 +517,7 @@ fn a_chip_broken_in_a_beaker_that_then_moves_stays_in_pieces_inside_it() {
 <circle id="anchor-origin" cx="8" cy="3" r="1"/><rect x="0" y="0" width="16" height="6" fill="role:ink"/></svg>"#,
         ),
     );
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "beaker",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -608,7 +588,7 @@ fn on_slab(
     steps: &Steps<'_>,
 ) -> Result<Built<StandardScene>, BuildError> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let mut builder = SceneBuilder::new(
         "slab",
         Rect::new(0.0, 0.0, 240.0, 600.0),
@@ -1031,7 +1011,7 @@ fn two_builds_grind_alike() {
 fn a_continuing_scene_starts_with_the_ground_grains() {
     let first = grit_struck(50.0, 300.0).expect("The scene of the blow builds.");
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let next = SceneBuilder::new(
         "after",
         Rect::new(0.0, 0.0, 240.0, 600.0),
@@ -1181,7 +1161,7 @@ fn a_grinding_speck_drawn_over_a_wide_halo_leaves_no_piece_of_its_halo_alone() {
 #[test]
 fn grit_falling_into_a_beaker_grinds_into_the_powder_of_its_mass_there() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "beaker",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -1277,7 +1257,7 @@ fn a_fracture_painting_nothing_fails_without_hanging() {
 <circle id="anchor-origin" cx="20" cy="3" r="1"/>{drawing}</svg>"#
                 )),
             );
-            let theme = theme();
+            let theme = THEME.build();
             let built = SceneBuilder::new(
                 "slab",
                 Rect::new(0.0, 0.0, 240.0, 600.0),

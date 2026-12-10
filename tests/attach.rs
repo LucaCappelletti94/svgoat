@@ -1,13 +1,12 @@
 //! Instances attached at an anchor of another instance.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
+use svgoat_test_support::theme::DEFAULT as THEME;
 
 use svgoat::state::InstanceState;
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
     BuildError, InstanceSpec, MismatchPolicy, Params, Rect, Registry, Scene, SceneBuilder,
-    SequenceBuilder, SvgAsset, Theme,
+    SequenceBuilder, SvgAsset,
 };
 
 const STAND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
@@ -25,21 +24,6 @@ const TAG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"
 </svg>"#;
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
-
-fn theme() -> Theme {
-    let role = |hex: &str| Role {
-        color: hex.parse().unwrap(),
-        pattern: None,
-    };
-    Theme::new(ThemeSpec {
-        min_delta_e: 10.0,
-        roles: BTreeMap::from([
-            ("ink".to_owned(), role("#1A1A1A")),
-            ("paper".to_owned(), role("#FFFFFF")),
-        ]),
-    })
-    .unwrap()
-}
 
 fn registry() -> Registry {
     let mut registry = Registry::standard();
@@ -62,7 +46,7 @@ fn near(state: &InstanceState, x: f64, y: f64) -> bool {
 
 #[test]
 fn attached_instance_follows_its_parent_and_reports_scene_units() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("follow", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(stand())
         .instance_spec(tag("top", [5.0, 0.0]))
@@ -90,7 +74,7 @@ fn attached_instance_follows_its_parent_and_reports_scene_units() {
 
 #[test]
 fn attached_steps_move_in_the_parent_units() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("own", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(stand())
         .instance_spec(tag("top", [0.0, 0.0]))
@@ -110,7 +94,7 @@ fn attached_steps_move_in_the_parent_units() {
 
 #[test]
 fn an_anchor_inside_a_part_rides_that_part() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("ride", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(stand())
         .instance_spec(tag("tip", [0.0, 0.0]))
@@ -135,7 +119,7 @@ fn an_anchor_inside_a_part_rides_that_part() {
 
 #[test]
 fn attachment_needs_a_known_parent_and_anchor_and_no_cycle() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let build = |instances: Vec<InstanceSpec>| {
         instances
             .into_iter()
@@ -164,7 +148,7 @@ fn attachment_needs_a_known_parent_and_anchor_and_no_cycle() {
 
 #[test]
 fn a_continued_scene_keeps_the_attachment() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let first = SceneBuilder::new("first", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(stand())
         .instance_spec(tag("top", [5.0, 0.0]))
@@ -219,7 +203,7 @@ fn unit_scale_attachment_keeps_its_default_stroke_width() {
             .elements()
             .find_map(|child| rect_width(child, width))
     }
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset(
         "tag",
         SvgAsset::parse(&TAG.replace(r#"fill="role:ink""#, r#"fill="none" stroke="role:ink""#))
@@ -238,7 +222,7 @@ fn unit_scale_attachment_keeps_its_default_stroke_width() {
 /// A scene in which a tag at twice its size, its origin at (110, 120), plays `motion`, the tag
 /// attached at the top of the stand when `attached` and free otherwise.
 fn played(motion: &str, attached: bool) -> svgoat::scene::StandardScene {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let builder = SceneBuilder::new("snap", VIEW, Duration::from_secs(4), &registry, &theme)
         .instance_spec(stand());
     let builder = if attached {
@@ -304,7 +288,7 @@ fn flakes_on_an_attached_instance_keep_the_size_they_have_on_a_free_one() {
 
 #[test]
 fn a_framing_bracket_on_a_flattened_instance_does_not_build() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let flattened = svgoat::state::PartState {
         scale_y: 0.0,
         ..svgoat::state::PartState::default()

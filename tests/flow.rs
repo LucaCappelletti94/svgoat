@@ -2,21 +2,19 @@
 //! containers it falls into.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
+use svgoat_test_support::mechanics::disc;
+use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
+use svgoat_test_support::vessels::{DROPPER, FLASK, TUB};
 
 use svgoat::diagnostic::DiagnosticCode;
 use svgoat::liquid::Liquid;
 use svgoat::render::Renderer;
 use svgoat::state::PartState;
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
     BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Point, Rect, Registry, RenderCtx,
-    Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    Scene, SceneBuilder, StandardScene, SvgAsset,
 };
 
-const FLASK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 80"><defs><clipPath id="inner"><path d="M14 0H26V20L40 26V80H0V26L14 20Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="40" height="78" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="20" cy="80" r="1"/><circle id="anchor-mouth" cx="20" cy="2" r="1"/><circle id="anchor-pivot" cx="20" cy="50" r="1"/><circle id="anchor-pivot-liquid" cx="20" cy="80" r="1"/></svg>"#;
-const TUB: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"><defs><clipPath id="inner"><path d="M0 0H60V40H0Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="60" height="38" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="30" cy="40" r="1"/><circle id="anchor-mouth" cx="30" cy="2" r="1"/><circle id="anchor-pivot-liquid" cx="30" cy="40" r="1"/></svg>"#;
-const DROPPER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 60"><defs><clipPath id="inner"><path d="M0 0H10V50L6 60H4L0 50Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="0" width="10" height="60" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="5" cy="60" r="1"/><circle id="anchor-tip" cx="5" cy="60" r="1"/><circle id="anchor-pivot-liquid" cx="5" cy="60" r="1"/></svg>"#;
 /// A holder a flask hangs from by its `grip`.
 const HOLDER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="role:ink"/><circle id="anchor-origin" cx="10" cy="20" r="1"/><circle id="anchor-grip" cx="10" cy="10" r="1"/></svg>"#;
 /// A tub whose mouth lies on the edge of its inside, so nothing falls in through it.
@@ -26,29 +24,10 @@ const NARROW: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 
 const LIQUID: [u8; 3] = [0x70, 0x39, 0xD0];
 const WIDTH: u32 = 960;
 
-fn theme() -> Theme {
-    let roles = [
-        ("ink", "#0F172B"),
-        ("paper", "#FFFFFF"),
-        ("liquid", "#7039D0"),
-    ]
-    .into_iter()
-    .map(|(name, color)| {
-        (
-            name.to_owned(),
-            Role {
-                color: color.parse().expect("A color parses."),
-                pattern: None,
-            },
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[("liquid", "#7039D0", None)],
+    ..MECHANICS
+};
 
 fn full(amount: f64) -> PartState {
     PartState {
@@ -87,7 +66,7 @@ fn turned(
     scale: f64,
 ) -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let builder = SceneBuilder::new(
         "turn",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -123,7 +102,7 @@ fn turned(
 /// holding `held`.
 fn poured(tub: f64, held: f64, seconds: f64) -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     SceneBuilder::new(
         "pour",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -295,7 +274,7 @@ fn a_scene_ending_while_liquid_falls_is_reported() {
 fn a_continued_scene_starts_with_the_poured_amounts() {
     let first = poured(140.0, 0.0, 3.0).output;
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let next = SceneBuilder::new(
         "next",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -320,7 +299,7 @@ fn a_continued_scene_starts_with_the_poured_amounts() {
 /// it, the flask released from the holder at `release` when given.
 fn released_over_tub(release: Option<f64>) -> f64 {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let builder = SceneBuilder::new(
         "release",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -358,7 +337,7 @@ fn released_over_tub(release: Option<f64>) -> f64 {
 /// 120° over it, the tub released from its holder at `release` when given.
 fn released_while_filled(release: Option<f64>) -> f64 {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let builder = SceneBuilder::new(
         "fill",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -428,7 +407,7 @@ fn a_full_container_without_a_mouth_loses_nothing_when_shaken() {
         SvgAsset::parse(&FLASK.replace(r#"<circle id="anchor-mouth" cx="20" cy="2" r="1"/>"#, ""))
             .expect("The sealed flask parses."),
     );
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "shake",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -462,7 +441,7 @@ fn a_full_container_without_a_mouth_loses_nothing_when_shaken() {
 #[test]
 fn a_brim_full_flask_tilted_and_held_spills_and_settles() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "tilt",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -490,7 +469,7 @@ fn a_brim_full_flask_tilted_and_held_spills_and_settles() {
 /// it out.
 fn dropped(tip: [f64; 2], by: [f64; 2], amount: f64) -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     SceneBuilder::new(
         "dropper",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -574,7 +553,7 @@ fn a_tool_whose_liquid_no_clip_confines_fills_by_the_amount_asked() {
         SvgAsset::parse(&DROPPER.replace(r#" clip-path="url(#inner)""#, ""))
             .expect("The dropper parses."),
     );
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "unclipped",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -632,7 +611,7 @@ fn a_tip_inside_a_container_lets_its_liquid_into_it() {
 #[test]
 fn a_dropper_lifted_out_of_its_holder_and_released_keeps_its_liquid() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "lift",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -701,7 +680,7 @@ fn a_dropper_lifted_out_of_its_holder_and_released_keeps_its_liquid() {
 #[test]
 fn a_dispenser_on_a_bottle_doses_into_a_vial() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "dose",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -752,7 +731,7 @@ fn a_dispenser_on_a_bottle_doses_into_a_vial() {
 #[test]
 fn a_dose_outside_the_view_box_lands_in_the_vial_a_camera_shows() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     for [across, down] in [[-300.0, 0.0], [300.0, 0.0], [0.0, 300.0], [0.0, -300.0]] {
         let built = SceneBuilder::new(
             "dose",
@@ -806,7 +785,7 @@ fn a_dose_outside_the_view_box_lands_in_the_vial_a_camera_shows() {
 #[test]
 fn a_pipette_bulb_squeezes_as_it_empties_and_swells_as_it_fills() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "pipette",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -851,7 +830,7 @@ fn a_pipette_bulb_squeezes_as_it_empties_and_swells_as_it_fills() {
 /// up all it holds, moves into a tub 0.6 full and draws half of itself there.
 fn drawn_twice() -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     SceneBuilder::new(
         "twice",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -913,7 +892,7 @@ fn a_dropper_whose_draw_fell_short_draws_its_next_share_in_full() {
 #[test]
 fn a_pour_into_a_destination_whose_mouth_misses_its_inside_does_not_build() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let Err(error) = SceneBuilder::new(
         "sealed",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -947,7 +926,7 @@ fn a_pour_into_a_destination_whose_mouth_misses_its_inside_does_not_build() {
 /// across for 8 seconds until it keeps `keep`.
 fn decanted(flask: [f64; 2], tub: f64, keep: f64) -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     SceneBuilder::new(
         "decant",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -985,7 +964,7 @@ fn poured_between(
     held_tub: bool,
 ) -> Result<Built<StandardScene>, BuildError> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let flask = |at: [f64; 2]| {
         InstanceSpec::new("flask", "flask", at)
             .slot("liquid", "liquid")
@@ -1098,7 +1077,7 @@ fn a_pour_lets_out_all_but_what_it_keeps_into_the_destination() {
 /// into an empty beaker for `length` seconds.
 fn poured_into_beaker(params: Params, length: u32) -> Built<StandardScene> {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     SceneBuilder::new(
         "pour",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -1145,7 +1124,7 @@ fn the_standard_pour_lets_out_only_what_the_destination_holds() {
 /// is a quarter as wide as its base.
 fn poured_into_narrow(seconds: f64) -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     SceneBuilder::new(
         "narrow",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -1192,7 +1171,7 @@ fn a_long_pour_into_a_narrow_mouth_fills_it_into_its_neck() {
 #[test]
 fn a_second_standard_pour_keeps_what_the_first_left_no_room_for() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "twice",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -1294,7 +1273,7 @@ fn the_standard_pour_falls_in_a_smooth_stream() {
 #[test]
 fn a_jolted_flask_breaks_its_stream_instead_of_folding_it() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "jolt",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -1338,14 +1317,6 @@ fn a_jolted_flask_breaks_its_stream_instead_of_folding_it() {
     );
 }
 
-/// A disc of `radius` around its origin.
-fn disc(radius: f64) -> SvgAsset {
-    SvgAsset::parse(&format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="{radius}" fill="role:ink"/></svg>"#
-    ))
-    .expect("The disc parses.")
-}
-
 /// What lies in the vial of [`dosed`] as the scene starts.
 #[derive(Clone, Copy)]
 enum Held {
@@ -1366,7 +1337,7 @@ fn dosed(mechanics: Option<Mechanics>, held: Held) -> Built<StandardScene> {
         SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><circle id="anchor-origin" cx="2" cy="2" r="1"/><path d="M0 0H4V4H0Z" fill="role:ink"/></svg>"#)
             .expect("The grain parses."),
     );
-    let theme = theme();
+    let theme = THEME.build();
     let mut vial = InstanceSpec::new("vial", "vial", [160.0, 200.0])
         .slot("liquid", "liquid")
         .slot("powder", "ink")
@@ -1448,7 +1419,7 @@ fn poured_onto(
     held: Option<f64>,
 ) -> Built<StandardScene> {
     let mut registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let mut bottle = InstanceSpec::new("bottle", "bottle", [60.0, 210.0])
         .scale(1.8)
         .slot("liquid", "liquid")
@@ -1527,7 +1498,7 @@ fn the_standard_pour_leaves_room_for_a_disc_sunk_in_the_destination() {
 /// The pour of [`poured`] into a tub 0.3 full, the flask holding a liquid of `density`.
 fn poured_of_density(density: f64) -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     SceneBuilder::new(
         "pour",
         Rect::new(0.0, 0.0, 240.0, 240.0),

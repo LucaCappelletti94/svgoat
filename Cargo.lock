@@ -628,6 +628,7 @@ dependencies = [
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
+ "svgoat-test-support",
  "svgtypes",
  "thiserror",
 ]
@@ -651,6 +652,14 @@ dependencies = [
  "serde_json",
  "svgoat",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "svgoat-test-support"
+version = "0.1.0"
+dependencies = [
+ "roxmltree 0.21.2",
+ "svgoat",
 ]
 
 [[package]]

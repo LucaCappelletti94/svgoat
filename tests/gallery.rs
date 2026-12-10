@@ -1,47 +1,23 @@
 //! Gallery content and navigation contracts.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use svgoat_test_support::theme::ThemeFixture;
 
 use svgoat::{
     Diagnostic, DiagnosticCode, Point, Rect, Registry, Scene, SceneState, SequenceBuilder,
-    Severity, SvgAsset, Theme, ThemeSpec,
+    Severity, SvgAsset,
     gallery::{Gallery, GalleryConfig, Site},
     state::{InstanceState, OverlayState, PartState},
-    theme::{PaintError, Pattern, Role},
+    theme::{PaintError, Pattern},
     timeline::{Timeline, Track},
     xml::Element,
 };
 
-/// Supplies distinct paper, ink and patterned accent paints.
-fn theme() -> Theme {
-    Theme::new(ThemeSpec {
-        min_delta_e: 0.0,
-        roles: BTreeMap::from([
-            (
-                "ink".into(),
-                Role {
-                    color: "#000000".parse().unwrap(),
-                    pattern: None,
-                },
-            ),
-            (
-                "paper".into(),
-                Role {
-                    color: "#FFFFFF".parse().unwrap(),
-                    pattern: None,
-                },
-            ),
-            (
-                "accent".into(),
-                Role {
-                    color: "#FF0000".parse().unwrap(),
-                    pattern: Some(Pattern::Dots),
-                },
-            ),
-        ]),
-    })
-    .unwrap()
-}
+const THEME: ThemeFixture = ThemeFixture {
+    ink: "#000000",
+    min_delta_e: 0.0,
+    roles: &[("accent", "#FF0000", Some(Pattern::Dots))],
+};
 
 /// Configures a gallery without external destinations.
 fn config() -> GalleryConfig {
@@ -76,8 +52,12 @@ fn asset_cards_list_features_and_render_each_state_with_isolated_paints() {
         <circle id="anchor-tip" cx="20" cy="30" r="1"/>
     </svg>"#).unwrap();
     let mut gallery = Gallery::new(config());
-    gallery.asset(&asset, "vial <&\"'>", &theme()).unwrap();
-    gallery.asset(&asset, "second vial", &theme()).unwrap();
+    gallery
+        .asset(&asset, "vial <&\"'>", &THEME.build())
+        .unwrap();
+    gallery
+        .asset(&asset, "second vial", &THEME.build())
+        .unwrap();
     let site = gallery.build();
     let html = page(&site);
     for expected in [
@@ -146,7 +126,9 @@ fn stateless_asset_and_issue_links_escape_names_without_changing_destinations() 
         settings.issue_url = Some(base.into());
         settings.issue_template = template;
         let mut gallery = Gallery::new(settings);
-        gallery.asset(&asset, "a <&\"'> β-_.~", &theme()).unwrap();
+        gallery
+            .asset(&asset, "a <&\"'> β-_.~", &THEME.build())
+            .unwrap();
         let site = gallery.build();
         let html = page(&site);
         assert!(html.contains(&format!("href=\"{expected}\">Request improvement</a>")));
@@ -165,7 +147,7 @@ fn invalid_asset_paints_return_errors_without_publishing_a_partial_card() {
         .unwrap();
         let mut gallery = Gallery::new(config());
         assert_eq!(
-            gallery.asset(&asset, "invalid", &theme()),
+            gallery.asset(&asset, "invalid", &THEME.build()),
             Err(PaintError::UnknownRole("missing".into()))
         );
         assert!(!page(&gallery.build()).contains("<article"));
@@ -196,9 +178,9 @@ fn sidebar_entries_reach_one_card_each_and_tags_feed_the_search() {
     )
     .unwrap();
     let mut gallery = Gallery::new(config());
-    gallery.asset(&tagged, "Vial <1>", &theme()).unwrap();
+    gallery.asset(&tagged, "Vial <1>", &THEME.build()).unwrap();
     for name in ["vial-1", "β", "γ"] {
-        gallery.asset(&tagged, name, &theme()).unwrap();
+        gallery.asset(&tagged, name, &THEME.build()).unwrap();
     }
     gallery.scene(&scene("vial"), &[]);
     let site = gallery.build();
@@ -563,7 +545,7 @@ fn seamed_gallery_previews_hold_and_fade_with_isolated_ids() {
         )
         .unwrap(),
     );
-    let theme = theme();
+    let theme = THEME.build();
     let scene = svgoat::SceneBuilder::new(
         "looped",
         Rect::new(0.0, 0.0, 400.0, 300.0),

@@ -1,11 +1,10 @@
 //! Standard assets compose through their public geometry contracts.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
+use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 use svgoat::state::PartState;
-use svgoat::theme::{Role, ThemeSpec};
-use svgoat::{InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, Theme};
+use svgoat::{InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder};
 
 type Contract = (
     &'static str,
@@ -102,34 +101,15 @@ const CONTRACTS: &[Contract] = &[
     ("loop-arrow", &[], &[], &[]),
 ];
 
-fn theme() -> Theme {
-    let roles = [
-        ("ink", "#1A1A1A"),
-        ("paper", "#FFFFFF"),
-        ("sample", "#56B4E9"),
-    ]
-    .into_iter()
-    .map(|(name, colour)| {
-        (
-            name.to_owned(),
-            Role {
-                color: colour.parse().unwrap(),
-                pattern: None,
-            },
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 10.0,
-        roles,
-    })
-    .unwrap()
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[("sample", "#56B4E9", None)],
+    ..DEFAULT
+};
 
 #[test]
 fn standard_assets_compose_in_every_state() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     for &(name, parts, states, anchors) in CONTRACTS {
         let asset = registry
             .asset(name)
@@ -176,7 +156,7 @@ fn standard_assets_compose_in_every_state() {
 #[test]
 fn moving_tube_reshapes_its_liquid() {
     let registry = Registry::standard();
-    let theme = theme();
+    let theme = THEME.build();
     let scene = SceneBuilder::new(
         "move",
         Rect::new(0.0, 0.0, 400.0, 200.0),

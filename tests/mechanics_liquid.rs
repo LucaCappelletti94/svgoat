@@ -2,52 +2,25 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use core::time::Duration;
-use std::collections::BTreeMap;
+use svgoat_test_support::mechanics::disc;
+use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 
 use svgoat::liquid::{Carried, Liquid, LiquidError, Sediment, Swing};
 use svgoat::state::PartState;
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Track;
 use svgoat::{
     BuildError, Built, Hinge, Hold, InstanceSpec, Mechanics, Params, Point, Rect, Registry, Scene,
-    SceneBuilder, StandardScene, SvgAsset, Theme,
+    SceneBuilder, StandardScene, SvgAsset,
 };
 
 const WIDTH: f64 = 41.0;
 
 const DISC_AREA: f64 = PI * 12.0 * 12.0;
 
-fn theme() -> Theme {
-    let roles = [
-        ("ink", "#0F172B"),
-        ("paper", "#FFFFFF"),
-        ("liquid", "#7039D0"),
-    ]
-    .into_iter()
-    .map(|(name, color)| {
-        (
-            name.to_owned(),
-            Role {
-                color: color.parse().expect("A color parses."),
-                pattern: None,
-            },
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
-
-fn disc() -> SvgAsset {
-    SvgAsset::parse(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-<circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="12" fill="role:ink"/></svg>"#,
-    )
-    .expect("The disc parses.")
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[("liquid", "#7039D0", None)],
+    ..MECHANICS
+};
 
 /// The standard beaker drawn at twice its size with its bottom at 280, `full` of `liquid`.
 fn beaker(full: f64, liquid: Liquid) -> InstanceSpec {
@@ -72,9 +45,9 @@ fn scene(
     disc: Option<(f64, [f64; 2])>,
     seconds: f64,
 ) -> Result<Built<StandardScene>, BuildError> {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
-    registry.register_asset("disc", self::disc());
+    registry.register_asset("disc", self::disc(12.0));
     let mut builder = SceneBuilder::new(
         "sink",
         Rect::new(0.0, 0.0, 400.0, 300.0),
@@ -328,9 +301,9 @@ fn a_swinging_liquid_pushes_the_disc_floating_on_it() {
 /// How far a disc of density 1.5 resting on the floor of `beaker` rises from it, relative to the
 /// beaker, while the beaker falls at twice gravity for a tenth of a second.
 fn risen_in_a_falling(beaker: InstanceSpec) -> f64 {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
-    registry.register_asset("disc", self::disc());
+    registry.register_asset("disc", self::disc(12.0));
     let built = SceneBuilder::new(
         "fall",
         Rect::new(0.0, 0.0, 400.0, 400.0),
@@ -434,7 +407,7 @@ fn a_modelled_beaker_that_starts_settled_keeps_its_pellet() {
 
 #[test]
 fn a_settled_vial_dropped_into_a_beaker_keeps_its_pellet() {
-    let theme = theme();
+    let theme = THEME.build();
     let registry = Registry::standard();
     let vial = InstanceSpec::new("vial", "beaker", [200.0, 120.0])
         .slot("liquid", "liquid")
@@ -481,7 +454,7 @@ fn a_liquid_in_a_hinged_part_of_a_modelled_instance_sloshes_as_the_part_swings()
 <g id="part-cup"><rect x="176" y="110" width="28" height="42"/>
 <g clip-path="url(#inner)"><g id="part-liquid"><rect x="178" y="130" width="24" height="20" fill="slot:liquid" stroke="none"/></g></g></g></g>
 </svg>"#;
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
     registry.register_asset("lamp", SvgAsset::parse(drawing).expect("The lamp parses."));
     let built = SceneBuilder::new(

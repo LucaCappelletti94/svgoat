@@ -2,23 +2,23 @@
 //! parts carry when cut out, and the containers hold what falls in them with.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
+use svgoat_test_support::mechanics::{apart, disc, instants};
+use svgoat_test_support::theme::MECHANICS as THEME;
 
 use svgoat::asset::{AssetError, cut};
 use svgoat::geom::Point;
 use svgoat::state::PartState;
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::{Contour, Timeline};
 use svgoat::{
     Asset, BuildError, Built, Hinge, Hold, InstanceSpec, Mechanics, MechanicsError, Params, Rect,
-    Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    Registry, Scene, SceneBuilder, StandardScene, SvgAsset,
 };
 
 const STEM_PATH: &str = r#"<path d="M117 220L117 80L123 80L123 220Z" fill="role:ink"/>"#;
 
 /// A stem drawn by `stem` on its foot that bears a branch, and the branch a round load of radius
 /// 24 hanging from its tip. Stem and branch draw the spines they bend along.
-fn plant(stem: &str) -> Result<SvgAsset, AssetError> {
+fn plant_with_stem(stem: &str) -> Result<SvgAsset, AssetError> {
     SvgAsset::parse(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
 <circle id="anchor-origin" cx="120" cy="220" r="1"/>
@@ -32,41 +32,15 @@ fn plant(stem: &str) -> Result<SvgAsset, AssetError> {
     ))
 }
 
-/// A disc of radius 12 about its origin.
-fn disc() -> SvgAsset {
-    SvgAsset::parse(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-<circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="12" fill="role:ink"/></svg>"#,
-    )
-    .expect("The disc parses.")
-}
-
-fn theme() -> Theme {
-    let roles = [("ink", "#0F172B"), ("paper", "#FFFFFF")]
-        .into_iter()
-        .map(|(name, color)| {
-            (
-                name.to_owned(),
-                Role {
-                    color: color.parse().expect("A color parses."),
-                    pattern: None,
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
-
 /// The plant with its stem drawn by `stem` and its load on a hinge, cutting `part` free at 1 s
 /// as `piece` and playing on to 3 s.
 fn cut_free(stem: &str, part: &str, piece: &str) -> Result<Built<StandardScene>, BuildError> {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
-    registry.register_asset("plant".to_owned(), plant(stem).expect("The plant parses."));
+    registry.register_asset(
+        "plant".to_owned(),
+        plant_with_stem(stem).expect("The plant parses."),
+    );
     SceneBuilder::new(
         "spring",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -95,13 +69,6 @@ fn sprung(stem: &str) -> StandardScene {
         .output
 }
 
-/// Instants from `from` to `to` every tenth of a second.
-fn instants(from: f64, to: f64) -> impl Iterator<Item = f64> {
-    (0..)
-        .map(move |step| from + 0.1 * f64::from(step))
-        .take_while(move |instant| *instant <= to + 1e-9)
-}
-
 /// Outline at `time` of the bent shape `shape` of `timeline`.
 fn outline(timeline: &Timeline, shape: &str, time: f64) -> Vec<Point> {
     timeline.tracks[shape]
@@ -109,27 +76,17 @@ fn outline(timeline: &Timeline, shape: &str, time: f64) -> Vec<Point> {
         .expect("The shape bends.")
 }
 
-/// Largest distance between corners of the same index of `first` and `second`.
-fn apart(first: &[Point], second: &[Point]) -> f64 {
-    assert_eq!(first.len(), second.len());
-    first
-        .iter()
-        .zip(second)
-        .map(|(one, other)| one.distance(*other))
-        .fold(0.0, f64::max)
-}
-
 /// Largest distance the stem of `timeline` moves from its drawn outline over the scene.
 fn stem_swing(timeline: &Timeline) -> f64 {
     let drawn = outline(timeline, "plant--bend-0", 0.0);
-    instants(0.0, 3.0)
+    instants(0.0, 3.0, 0.1)
         .map(|instant| apart(&outline(timeline, "plant--bend-0", instant), &drawn))
         .fold(0.0, f64::max)
 }
 
 /// Largest distance between the outlines of the stems of `first` and `second` over the scene.
 fn stems_apart(first: &Timeline, second: &Timeline) -> f64 {
-    instants(0.0, 3.0)
+    instants(0.0, 3.0, 0.1)
         .map(|instant| {
             apart(
                 &outline(first, "plant--bend-0", instant),
@@ -286,9 +243,9 @@ fn a_shape_not_displayed_neither_weighs_on_the_stem_nor_takes_its_place() {
 /// Height at which the middle of a disc released above a tray drawn by `tray` comes to rest, the
 /// tray placed so that its drawing's level 4 lies at 194 in the scene.
 fn rest_on(tray: &str) -> f64 {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
-    registry.register_asset("load".to_owned(), disc());
+    registry.register_asset("load".to_owned(), disc(12.0));
     registry.register_asset(
         "tray".to_owned(),
         SvgAsset::parse(&format!(
@@ -363,7 +320,7 @@ fn stood(
     turn: Option<f64>,
     seconds: f64,
 ) -> StandardScene {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
     registry.register_asset("load".to_owned(), load);
     registry.register_asset("cup".to_owned(), cup);
@@ -428,7 +385,7 @@ fn flask() -> SvgAsset {
 /// Container the disc stands in when the scene of `cup` starts with it at `at`, and whether the
 /// copy drawn over the container's `front` is hidden then.
 fn standing(cup: SvgAsset, at: [f64; 2]) -> (Option<String>, bool) {
-    let scene = stood(cup, disc(), at, false, None, 0.1);
+    let scene = stood(cup, disc(12.0), at, false, None, 0.1);
     let behind = scene
         .timeline()
         .tracks
@@ -467,11 +424,11 @@ fn a_disc_standing_against_the_outer_wall_of_a_cup_is_inside_nothing() {
 
 #[test]
 fn a_disc_released_where_one_dropped_in_comes_to_rest_stays_inside_the_cup() {
-    let fallen = dropped(pocket(52.0), disc(), 200.0, false, None, 2.0);
+    let fallen = dropped(pocket(52.0), disc(12.0), 200.0, false, None, 2.0);
     let rest = &fallen.exit_state().instances["load"];
     assert_eq!(rest.inside.as_deref(), Some("cup"));
     let at = [rest.x, rest.y];
-    let scene = stood(pocket(52.0), disc(), at, false, None, 2.0);
+    let scene = stood(pocket(52.0), disc(12.0), at, false, None, 2.0);
     for state in [scene.entry_state(), scene.exit_state()] {
         assert_eq!(
             state.instances["load"].inside.as_deref(),
@@ -499,7 +456,7 @@ fn bar() -> SvgAsset {
 /// Container the disc released above a cup ends in, `inside` marking where the cup holds things
 /// and its mouth at `mouth`.
 fn cupped(inside: &str, mouth: f64) -> Option<String> {
-    dropped(cup(inside, mouth), disc(), 200.0, false, None, 2.0)
+    dropped(cup(inside, mouth), disc(12.0), 200.0, false, None, 2.0)
         .exit_state()
         .instances["load"]
         .inside
@@ -512,7 +469,7 @@ fn a_disc_is_inside_a_cup_from_when_its_outline_passes_the_mouth() {
     for step in 0..=20 {
         let scene = dropped(
             pocket(52.0),
-            disc(),
+            disc(12.0),
             200.0,
             false,
             None,
@@ -535,7 +492,7 @@ fn a_disc_is_inside_a_cup_from_when_its_outline_passes_the_mouth() {
 
 #[test]
 fn a_disc_rests_on_the_floor_of_a_cup_shallower_than_it_is_high() {
-    let scene = dropped(pocket(10.0), disc(), 200.0, false, None, 2.0);
+    let scene = dropped(pocket(10.0), disc(12.0), 200.0, false, None, 2.0);
     let load = &scene.exit_state().instances["load"];
     assert_eq!(load.inside.as_deref(), Some("cup"));
     let (bottom, middle) = (load.bounds.bottom() - 8.0, load.bounds.x + 20.0);
@@ -558,7 +515,7 @@ fn a_bar_longer_than_its_cup_is_deep_stands_on_the_floor_out_of_the_mouth() {
             load.rotate
         );
         let cup = &scene.timeline().tracks["cup"];
-        let swung = instants(0.0, 2.0)
+        let swung = instants(0.0, 2.0, 0.1)
             .map(|instant| cup.pose_at(instant).rotate.abs())
             .fold(0.0, f64::max);
         assert!(swung < 1.0, "held {held}: the cup turns by {swung}");
@@ -567,7 +524,7 @@ fn a_bar_longer_than_its_cup_is_deep_stands_on_the_floor_out_of_the_mouth() {
 
 #[test]
 fn a_disc_landing_on_the_inner_edge_of_the_rim_falls_in_and_rests_on_the_floor() {
-    let scene = dropped(pocket(52.0), disc(), 236.0, false, None, 2.0);
+    let scene = dropped(pocket(52.0), disc(12.0), 236.0, false, None, 2.0);
     let load = &scene.exit_state().instances["load"];
     assert_eq!(load.inside.as_deref(), Some("cup"));
     let (middle, centre) = (
@@ -586,7 +543,7 @@ fn a_disc_landing_on_the_rim_of_a_cup_rolls_off_outside_its_wall() {
     for step in 0..=30 {
         let scene = dropped(
             pocket(52.0),
-            disc(),
+            disc(12.0),
             262.0,
             false,
             None,
@@ -609,7 +566,7 @@ fn a_disc_landing_on_the_rim_of_a_cup_rolls_off_outside_its_wall() {
 fn a_disc_tipped_out_of_a_cup_falls_free_of_it() {
     for turn in [120.0, 180.0] {
         let [early, late] = [3.5, 4.0].map(|seconds| {
-            let scene = dropped(pocket(52.0), disc(), 200.0, false, Some(turn), seconds);
+            let scene = dropped(pocket(52.0), disc(12.0), 200.0, false, Some(turn), seconds);
             let load = scene.exit_state().instances["load"].clone();
             let middle = (
                 load.bounds.x + load.bounds.width / 2.0,
@@ -646,7 +603,7 @@ fn a_cup_whose_mouth_lies_at_the_floor_of_its_inside_holds_nothing() {
 
 #[test]
 fn cutting_a_part_out_carries_the_spines_it_and_its_parts_bend_along() {
-    let plant = plant(STEM_PATH).expect("The plant parses.");
+    let plant = plant_with_stem(STEM_PATH).expect("The plant parses.");
     let stem = cut(&plant, "stem")
         .expect("The stem cuts out.")
         .expect("The stem draws something.");
@@ -711,7 +668,7 @@ fn a_bending_branch_cut_free_bends_on_as_the_piece_and_rests_as_drawn_on_the_pla
     let built = cut_free(STEM_PATH, "branch", "twig").expect("The scene builds.");
     let timeline = built.output.timeline();
     let left = outline(timeline, "plant--bend-1", 0.0);
-    for instant in instants(1.1, 3.0) {
+    for instant in instants(1.1, 3.0, 0.1) {
         let off = apart(&outline(timeline, "plant--bend-1", instant), &left);
         assert!(
             off < 1e-6,
@@ -719,7 +676,7 @@ fn a_bending_branch_cut_free_bends_on_as_the_piece_and_rests_as_drawn_on_the_pla
         );
     }
     let twig = outline(timeline, "twig--bend-0", 1.0);
-    let bent = instants(1.1, 3.0)
+    let bent = instants(1.1, 3.0, 0.1)
         .map(|instant| apart(&outline(timeline, "twig--bend-0", instant), &twig))
         .fold(0.0, f64::max);
     assert!(bent > 0.5, "the twig bends {bent} once cut free");
@@ -738,11 +695,11 @@ fn scaled_plant(
     pose: PartState,
     tween: Option<Params>,
 ) -> Result<Built<StandardScene>, BuildError> {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = Registry::standard();
     registry.register_asset(
         "plant".to_owned(),
-        plant(STEM_PATH).expect("The plant parses."),
+        plant_with_stem(STEM_PATH).expect("The plant parses."),
     );
     let mut builder = SceneBuilder::new(
         "spring",
