@@ -555,9 +555,9 @@ impl<'a> AnimationContext<'a> {
         (self.earlier)(path, time)
     }
 
-    /// Area of the liquid target `index` holds at `time` in the units of its `liquid` part, as
-    /// earlier steps leave it once liquid has flowed in and out, absent when that part lies in no
-    /// clip.
+    /// Area the liquid target `index` holds and the bodies lying in it take at `time` in the units
+    /// of its `liquid` part, as earlier steps leave them once liquid has flowed in and out and the
+    /// bodies have moved, absent when that part lies in no clip.
     #[must_use]
     pub fn liquid_before(&self, index: usize, time: f64) -> Option<f64> {
         (self.liquid)(index, time)

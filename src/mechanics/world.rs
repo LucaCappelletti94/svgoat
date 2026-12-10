@@ -194,7 +194,7 @@ impl Body {
     }
 
     /// Changes its velocity by the impulse `impulse` at `offset` from its centre of mass.
-    fn kick(&mut self, offset: Point, impulse: Point) {
+    pub(crate) fn kick(&mut self, offset: Point, impulse: Point) {
         self.velocity = add(self.velocity, scaled(impulse, self.inverse_mass()));
         self.spin += cross(offset, impulse) * self.inverse_inertia();
     }

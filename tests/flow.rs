@@ -9,8 +9,8 @@ use svgoat::render::Renderer;
 use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    BuildError, Built, InstanceSpec, Params, Point, Rect, Registry, RenderCtx, Scene, SceneBuilder,
-    StandardScene, SvgAsset, Theme,
+    BuildError, Built, InstanceSpec, Mechanics, Params, Point, Rect, Registry, RenderCtx, Scene,
+    SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
 const FLASK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 80"><defs><clipPath id="inner"><path d="M14 0H26V20L40 26V80H0V26L14 20Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="40" height="78" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="20" cy="80" r="1"/><circle id="anchor-mouth" cx="20" cy="2" r="1"/><circle id="anchor-pivot" cx="20" cy="50" r="1"/><circle id="anchor-pivot-liquid" cx="20" cy="80" r="1"/></svg>"#;
@@ -1281,4 +1281,164 @@ fn a_jolted_flask_breaks_its_stream_instead_of_folding_it() {
         }),
         "the stream never breaks"
     );
+}
+
+/// A disc of `radius` around its origin.
+fn disc(radius: f64) -> SvgAsset {
+    SvgAsset::parse(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="{radius}" fill="role:ink"/></svg>"#
+    ))
+    .expect("The disc parses.")
+}
+
+/// The dose of `a_dispenser_on_a_bottle_doses_into_a_vial` into a vial stating `mechanics`, with a
+/// disc of radius 3 let go into it at the start when `held` holds.
+fn dosed(mechanics: Option<Mechanics>, held: bool) -> Built<StandardScene> {
+    let mut registry = Registry::standard();
+    registry.register_asset("disc", disc(3.0));
+    let theme = theme();
+    let mut vial = InstanceSpec::new("vial", "vial", [160.0, 200.0])
+        .slot("liquid", "liquid")
+        .slot("powder", "ink")
+        .slot("solid", "ink")
+        .part("liquid", full(0.0));
+    if let Some(mechanics) = mechanics {
+        vial = vial.mechanics(mechanics);
+    }
+    let mut builder = SceneBuilder::new(
+        "dose",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("bottle", "bottle", [120.0, 200.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::new("dispenser", "dispenser", [0.0, -93.0])
+            .inside("bottle")
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.0)),
+    )
+    .instance_spec(vial)
+    .step(
+        "draw",
+        &["dispenser"],
+        0.3,
+        0.9,
+        Params::new().with("amount", 0.5),
+    )
+    .step("expel", &["dispenser"], 1.2, 1.8, Params::new());
+    if held {
+        builder = builder
+            .instance_spec(
+                InstanceSpec::new("disc", "disc", [160.0, 150.0])
+                    .mechanics(Mechanics::default().density(3.0)),
+            )
+            .step("release", &["disc"], 0.0, 0.0, Params::new());
+    }
+    builder.build().expect("The scene builds.")
+}
+
+#[test]
+fn a_dose_lands_in_a_vial_that_states_mechanics_as_in_one_that_does_not() {
+    let unmodelled = ends(&dosed(None, false), "vial");
+    assert!(unmodelled > 0.2, "{unmodelled}");
+    for held in [false, true] {
+        let built = dosed(Some(Mechanics::default()), held);
+        let vial = ends(&built, "vial");
+        assert!(
+            (vial - unmodelled).abs() < 0.02,
+            "{vial} against {unmodelled}"
+        );
+        assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
+    }
+}
+
+/// The standard bottle 0.6 full and stating `source` pouring for 12 seconds from 1.5 seconds on
+/// into the standard beaker stating `destination`, a disc of radius `held` let go into the beaker
+/// at the start when given.
+fn poured_onto(
+    source: Option<Mechanics>,
+    destination: Option<Mechanics>,
+    held: Option<f64>,
+) -> Built<StandardScene> {
+    let mut registry = Registry::standard();
+    let theme = theme();
+    let mut bottle = InstanceSpec::new("bottle", "bottle", [60.0, 210.0])
+        .scale(1.8)
+        .slot("liquid", "liquid")
+        .part("liquid", full(0.6));
+    if let Some(mechanics) = source {
+        bottle = bottle.mechanics(mechanics);
+    }
+    let mut beaker = InstanceSpec::new("beaker", "beaker", [190.0, 210.0])
+        .slot("liquid", "liquid")
+        .part("liquid", full(0.0));
+    if let Some(mechanics) = destination {
+        beaker = beaker.mechanics(mechanics);
+    }
+    if let Some(radius) = held {
+        registry.register_asset("disc", disc(radius));
+    }
+    let mut builder = SceneBuilder::new(
+        "pour",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(14),
+        &registry,
+        &theme,
+    )
+    .instance_spec(bottle)
+    .instance_spec(beaker)
+    .step("pour", &["bottle", "beaker"], 1.5, 13.5, Params::new());
+    if held.is_some() {
+        builder = builder
+            .instance_spec(
+                InstanceSpec::new("disc", "disc", [188.0, 140.0])
+                    .mechanics(Mechanics::default().density(3.0)),
+            )
+            .step("release", &["disc"], 0.0, 0.0, Params::new());
+    }
+    builder.build().expect("The scene builds.")
+}
+
+#[test]
+fn a_pour_lands_in_a_beaker_that_states_mechanics_as_in_one_that_does_not() {
+    let unmodelled = ends(&poured_onto(None, None, None), "beaker");
+    let built = poured_onto(None, Some(Mechanics::default()), None);
+    let beaker = ends(&built, "beaker");
+    assert!(
+        (beaker - unmodelled).abs() < 0.02,
+        "{beaker} against {unmodelled}"
+    );
+    assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
+}
+
+#[test]
+fn a_bottle_that_states_mechanics_pours_as_one_that_does_not() {
+    let unmodelled = poured_onto(None, None, None);
+    let built = poured_onto(Some(Mechanics::default()), None, None);
+    for instance in ["bottle", "beaker"] {
+        let (modelled, unmodelled) = (ends(&built, instance), ends(&unmodelled, instance));
+        assert!(
+            (modelled - unmodelled).abs() < 0.02,
+            "{instance} ends {modelled} against {unmodelled}"
+        );
+    }
+    assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
+}
+
+#[test]
+fn the_standard_pour_leaves_room_for_a_disc_sunk_in_the_destination() {
+    let empty = ends(
+        &poured_onto(None, Some(Mechanics::default()), None),
+        "beaker",
+    );
+    let built = poured_onto(None, Some(Mechanics::default()), Some(12.0));
+    let beaker = ends(&built, "beaker");
+    assert!(beaker < empty - 0.1, "{beaker} against {empty}");
+    assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
 }

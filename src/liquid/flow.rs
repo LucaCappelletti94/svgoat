@@ -1,9 +1,9 @@
 //! Liquid leaving a vessel through its opening, falling, and landing in the opening of another.
 
 use super::{
-    Bed, Carried, Extract, Instant, Moment, Motion, Opening, Packing, Pull, Push, STEP, Sediment,
-    Shape, Sloshed, Sloshing, Surface, Vessel, between, clip, determinant, dot, minus, plus,
-    scaled, unit,
+    Bed, Carried, Extract, Instant, Liquid, Moment, Motion, Opening, Packing, Pull, Push, STEP,
+    Sediment, Shape, Sloshed, Sloshing, Surface, Vessel, area, between, clip, determinant, dot,
+    encloses, minus, plus, scaled, unit,
 };
 use core::f64::consts::TAU;
 
@@ -80,8 +80,11 @@ struct Held {
     /// the vessel's inside in the vessel's units.
     dipped: Vec<(usize, Vec<Point>)>,
     /// Where the bodies lying in the liquid's vessel overlap the inside over the pellet, in the
-    /// vessel's units, as last noted.
-    sunk: Vec<Vec<Point>>,
+    /// vessel's units, each with the body it is of, as last noted.
+    sunk: Vec<(usize, Vec<Point>)>,
+    /// The grains lying in the liquid's vessel, each with its centre and radius in the scene, as
+    /// last noted.
+    grains: Vec<(usize, Point, f64)>,
     /// What the liquid carries as it sinks, absent when it carries nothing.
     packing: Option<Packing>,
     /// The solid the liquid carries, absent when it carries none.
@@ -120,6 +123,7 @@ impl Held {
             pushes: Vec::new(),
             dipped: Vec::new(),
             sunk: Vec::new(),
+            grains: Vec::new(),
             initial: packing.as_ref().map(|packing| {
                 sloshed
                     .sediment
@@ -261,12 +265,33 @@ impl Held {
     /// Where the tools `dipped` and the bodies `sunk` lying in the liquid overlap the inside.
     fn displacing<'h>(
         dipped: &'h [(usize, Vec<Point>)],
-        sunk: &'h [Vec<Point>],
+        sunk: &'h [(usize, Vec<Point>)],
     ) -> impl Iterator<Item = &'h [Point]> + Clone {
         dipped
             .iter()
             .map(|(_, piece)| piece.as_slice())
-            .chain(sunk.iter().map(Vec::as_slice))
+            .chain(sunk.iter().map(|(_, piece)| piece.as_slice()))
+    }
+
+    /// The body or grain last noted lying in the vessel that the scene point `at` lies in,
+    /// `local` being that point in the vessel's units when its frame keeps the plane.
+    fn standing(&self, local: Option<Point>, at: Point) -> Option<Landing> {
+        local
+            .and_then(|local| {
+                self.sunk
+                    .iter()
+                    .find(|(_, piece)| encloses(piece, local))
+                    .map(|&(body, _)| Landing::Body(body))
+            })
+            .or_else(|| {
+                self.grains
+                    .iter()
+                    .find(|&&(_, centre, radius)| {
+                        let apart = minus(at, centre);
+                        apart.x.hypot(apart.y) <= radius
+                    })
+                    .map(|&(grain, ..)| Landing::Grain(grain))
+            })
     }
 
     /// The surface the liquid of `sloshed` under `shape` has at `time`, with where what it
@@ -389,7 +414,6 @@ fn dipped<'v>(
                 && sloshed.tool.is_some()
                 && sloshed.present.contains(&time)
                 && vessels[index].present.contains(&time)
-                && !vessels[index].apart
         })
         .filter_map(move |(tool, sloshed)| {
             let local = inverse?.then(&(sloshed.frame)(time));
@@ -435,6 +459,15 @@ fn stirring<'a>(
     })
 }
 
+/// What liquid falling into a vessel lands on over its surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Landing {
+    /// A body, by its index among the bodies noted.
+    Body(usize),
+    /// A grain, by its index among the grains noted.
+    Grain(usize),
+}
+
 /// Liquid that left a vessel and has not landed.
 struct Parcel {
     /// Index of the vessel it left.
@@ -451,6 +484,30 @@ struct Parcel {
     /// Vessel whose opening it fell in through, which it joins once it reaches the liquid or a
     /// wall.
     inside: Option<usize>,
+}
+
+impl Parcel {
+    /// Push the parcel gives `liquid` as it lands in it moving at `relative` to it over a step of
+    /// `step` at `time`, plunging no deeper than `depth`.
+    fn splash(
+        &self,
+        liquid: &Liquid,
+        relative: Point,
+        depth: f64,
+        (time, step): (f64, f64),
+    ) -> Push {
+        let speed = relative.x.hypot(relative.y);
+        Push {
+            at: self.position,
+            force: scaled(
+                relative,
+                STIRRING * liquid.density * self.amount / step * (1.0 + CHURN * churning(time)),
+            ),
+            width: self.amount / (speed * step).max(1e-9),
+            plunge: (speed * speed / (2.0 * liquid.gravity)).min(depth),
+            lasting: false,
+        }
+    }
 }
 
 /// Liquid leaving through an opening over one step.
@@ -685,19 +742,24 @@ impl Flow {
         self.time
     }
 
-    /// Notes the bodies whose hulls in the scene `hulls` gives lying in the liquid of
-    /// `vessels[index]` now, displacing it where they overlap the inside over its pellet, and
-    /// gives that liquid as it lies then, absent while it has no surface. Gives the corners in the
-    /// scene of a polygon whose overlap with the inside is the liquid, the push per square scene
-    /// unit lying under its surface and the unit vector in the scene along it.
+    /// Notes the bodies whose hulls in the scene `hulls` gives, each with the body it is of, and
+    /// the grains `grains` gives, each with its centre and radius in the scene, lying in the
+    /// vessel `vessels[index]` now, and gives its liquid as it lies then, absent while it has no
+    /// surface. The bodies displace the liquid where they overlap the inside over its pellet, and
+    /// liquid falling in lands on what stands over its surface. Gives the corners in the scene of
+    /// a polygon whose overlap with the inside is the liquid, the push per square scene unit lying
+    /// under its surface and the unit vector in the scene along it.
     pub(crate) fn sink(
         &mut self,
         vessels: &[Sloshed<'_>],
         index: usize,
-        hulls: impl IntoIterator<Item = Vec<Point>>,
+        hulls: impl IntoIterator<Item = (usize, Vec<Point>)>,
+        grains: impl IntoIterator<Item = (usize, Point, f64)>,
     ) -> Option<(Vec<Point>, Point, Point)> {
         let (sloshed, held, time) = (&vessels[index], &mut self.held[index], self.time);
         held.sunk.clear();
+        held.grains.clear();
+        held.grains.extend(grains);
         let frame = (sloshed.frame)(time);
         let inverse = frame.inverse()?;
         let amount = held.amount(sloshed, time);
@@ -710,12 +772,12 @@ impl Flow {
         held.sunk.extend(
             hulls
                 .into_iter()
-                .map(|hull| {
+                .map(|(body, hull)| {
                     let local: Vec<Point> =
                         hull.into_iter().map(|point| inverse.apply(point)).collect();
-                    over.within(&local)
+                    (body, over.within(&local))
                 })
-                .filter(|piece| piece.len() >= 3),
+                .filter(|(_, piece)| piece.len() >= 3),
         );
         let shape = held.shape(sloshed, time, amount)?;
         let region = held
@@ -789,6 +851,21 @@ impl Flow {
                 area / determinant(&(sloshed.frame)(self.time)),
                 held.extract.as_mut(),
             )
+    }
+
+    /// Area the liquid of `vessels[index]` and the bodies last noted lying in it take now, in
+    /// the vessel's units.
+    pub(crate) fn occupied(&self, vessels: &[Sloshed<'_>], index: usize) -> f64 {
+        let (sloshed, held) = (&vessels[index], &self.held[index]);
+        held.amount(sloshed, self.time)
+            .min(sloshed.vessel.capacity())
+            + held.sunk.iter().map(|(_, piece)| area(piece)).sum::<f64>()
+    }
+
+    /// What the liquid falling since last asked struck over the liquid it joined, each with the
+    /// point in the scene it struck and the impulse it gave there.
+    pub(crate) fn struck(&mut self) -> impl Iterator<Item = (Landing, Point, Point)> + '_ {
+        self.falling.struck.drain(..)
     }
 
     /// Has `pushes` act on the liquid of the vessel `index` over the next step.
@@ -920,6 +997,7 @@ impl Flow {
 /// What the liquid of each of `vessels` does at every instant of `times`, ascending and at least
 /// one. Liquid leaving one falls under its own gravity until it crosses an open opening inwards,
 /// joining the liquid behind it, or leaves `view` below or to a side for good.
+#[cfg(test)]
 pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sloshing> {
     let mut flow = Flow::new(vessels, times[0], times.len());
     for &until in times {
@@ -1139,9 +1217,7 @@ fn holding(
     vessels
         .iter()
         .enumerate()
-        .filter(|&(index, sloshed)| {
-            index != tool && !sloshed.apart && sloshed.present.contains(&time)
-        })
+        .filter(|&(index, sloshed)| index != tool && sloshed.present.contains(&time))
         .find_map(|(index, sloshed)| {
             let frame = (sloshed.frame)(time);
             let local = frame.inverse()?.apply(point);
@@ -1171,6 +1247,29 @@ struct Receiving {
     surface: Option<(Shape, Surface)>,
 }
 
+impl Receiving {
+    /// How `sloshed`, holding `liquid`, lies at `time`.
+    fn new(sloshed: &Sloshed<'_>, liquid: &mut Held, time: f64) -> Self {
+        let frame = (sloshed.frame)(time);
+        let keyed = (sloshed.amount)(time);
+        let amount = liquid.holds(keyed);
+        Self {
+            inverse: frame.inverse(),
+            scale: determinant(&frame),
+            keyed,
+            surface: liquid.shape(sloshed, time, amount).map(|shape| {
+                let surface = liquid.motion.surface(
+                    &shape,
+                    sloshed.liquid,
+                    &sloshed.pull(time),
+                    sloshed.vessel,
+                );
+                (shape, surface)
+            }),
+        }
+    }
+}
+
 /// What the parcels falling over a step read of the vessels, kept from step to step.
 #[derive(Default)]
 struct Falling {
@@ -1178,6 +1277,9 @@ struct Falling {
     mouths: Vec<Option<Mouth>>,
     /// Each vessel a parcel fell into, absent until one does.
     receiving: Vec<Option<Receiving>>,
+    /// What the parcels landed on over the liquid they joined, with the point in the scene each
+    /// struck and the impulse it gave there.
+    struck: Vec<(Landing, Point, Point)>,
 }
 
 /// Moves every parcel on by `step` to `time`. One crossing inwards an open opening of a vessel
@@ -1194,7 +1296,11 @@ fn fall(
     if parcels.is_empty() {
         return;
     }
-    let Falling { mouths, receiving } = falling;
+    let Falling {
+        mouths,
+        receiving,
+        struck,
+    } = falling;
     mouths.clear();
     mouths.extend(vessels.iter().map(|sloshed| sloshed.mouth(time)));
     receiving.clear();
@@ -1216,54 +1322,39 @@ fn fall(
         }
         if let Some(index) = parcel.inside {
             let sloshed = &vessels[index];
-            let receiver = receiving[index].get_or_insert_with(|| {
-                let frame = (sloshed.frame)(time);
-                let keyed = (sloshed.amount)(time);
-                let liquid = &mut held[index];
-                let amount = liquid.holds(keyed);
-                Receiving {
-                    inverse: frame.inverse(),
-                    scale: determinant(&frame),
-                    keyed,
-                    surface: liquid.shape(sloshed, time, amount).map(|shape| {
-                        let surface = liquid.motion.surface(
-                            &shape,
-                            sloshed.liquid,
-                            &sloshed.pull(time),
-                            sloshed.vessel,
-                        );
-                        (shape, surface)
-                    }),
-                }
-            });
+            let receiver = receiving[index]
+                .get_or_insert_with(|| Receiving::new(sloshed, &mut held[index], time));
             let local = receiver
                 .inverse
                 .map(|inverse| inverse.apply(parcel.position));
-            let reached = local.is_none_or(|local| {
+            let surfaced = local.is_none_or(|local| {
                 !sloshed.vessel.contains(local)
                     || receiver.surface.as_ref().is_some_and(|(shape, surface)| {
                         dot(local, shape.normal) >= surface.level_at(local)
                     })
             });
+            let landed = if surfaced {
+                None
+            } else {
+                held[index].standing(local, parcel.position)
+            };
+            let reached = surfaced || landed.is_some();
             if reached {
                 let moving = local.map_or_else(Point::default, |local| sloshed.moving(local, time));
                 let relative = minus(parcel.velocity, moving);
-                let speed = relative.x.hypot(relative.y);
-                let plunge = receiver.surface.as_ref().map_or(0.0, |(shape, _)| {
-                    (speed * speed / (2.0 * sloshed.liquid.gravity)).min(shape.depth)
-                });
                 let (giver, taker) = both(held, parcel.source, index);
-                taker.pushes.push(Push {
-                    at: parcel.position,
-                    force: scaled(
-                        relative,
-                        STIRRING * sloshed.liquid.density * parcel.amount / step
-                            * (1.0 + CHURN * churning(time)),
-                    ),
-                    width: parcel.amount / (speed * step).max(1e-9),
-                    plunge,
-                    lasting: false,
-                });
+                if let Some(landed) = landed {
+                    let mass = vessels[parcel.source].liquid.density * parcel.amount;
+                    struck.push((landed, parcel.position, scaled(relative, STIRRING * mass)));
+                } else {
+                    let depth = receiver
+                        .surface
+                        .as_ref()
+                        .map_or(0.0, |(shape, _)| shape.depth);
+                    taker
+                        .pushes
+                        .push(parcel.splash(sloshed.liquid, relative, depth, (time, step)));
+                }
                 taker.flowed += parcel.amount / receiver.scale;
                 taker.moved = true;
                 let amount = taker.holds(receiver.keyed);

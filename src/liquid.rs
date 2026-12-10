@@ -21,7 +21,9 @@ use crate::timeline::Pose;
 mod flow;
 mod meniscus;
 
-pub(crate) use flow::{Flow, flow, spilling_rate};
+#[cfg(test)]
+use flow::flow;
+pub(crate) use flow::{Flow, Landing, spilling_rate};
 
 /// Name of the part a container draws its liquid in.
 pub const LIQUID_PART: &str = "liquid";
@@ -1196,9 +1198,6 @@ pub(crate) struct Sloshed<'a> {
     pub(crate) tool: Option<&'a Tool>,
     pub(crate) present: core::ops::Range<f64>,
     pub(crate) succeeds: Option<usize>,
-    /// Whether its liquid lies apart from the others, nothing falling or drawn into it and no tool
-    /// dipping in it.
-    pub(crate) apart: bool,
 }
 
 /// Geometry of the liquid under a surface across one direction.
@@ -2048,7 +2047,6 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
-                apart: false,
                 tool: None,
             },
             &instants(until),
@@ -2159,7 +2157,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 tool: None,
-                apart: false,
             },
             &instants(2.0),
         )
@@ -2225,7 +2222,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 tool: None,
-                apart: false,
             },
             times,
         )
@@ -2521,7 +2517,6 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
-                    apart: false,
                     tool: None,
                 },
                 times,
@@ -2587,7 +2582,6 @@ mod tests {
             closed: &|_| false,
             present: f64::NEG_INFINITY..f64::INFINITY,
             succeeds: None,
-            apart: false,
             tool: None,
         }
     }
@@ -2637,7 +2631,6 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
-                    apart: false,
                     tool: Some(&tool),
                 },
             ],
@@ -2684,7 +2677,6 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
-                    apart: false,
                     tool: Some(&tool),
                 },
             ],
@@ -2720,7 +2712,6 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
-                apart: false,
                 tool: None,
             },
             &(0..=30_u32)
@@ -2751,7 +2742,6 @@ mod tests {
             Sloshed {
                 present: 0.25..f64::INFINITY,
                 succeeds: Some(0),
-                apart: false,
                 ..resting(&vessel, None)
             },
         ];
@@ -3040,7 +3030,6 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
-                    apart: false,
                     tool: Some(&tool),
                 },
             ],
