@@ -353,6 +353,18 @@ pub(crate) fn written_path(
     data
 }
 
+/// Which stroke factors of the elements around an element the stroke widths drawn inside it take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Strokes {
+    /// Those the element around it takes.
+    #[default]
+    Inherited,
+    /// Every one, so a zoom around it leaves its strokes at their width on the screen.
+    Kept,
+    /// None, so its strokes follow the size it is shown at.
+    Sized,
+}
+
 /// Channels driving one element, posed about a fixed pivot in the units `to_parent` maps to the
 /// element's parent units.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -375,6 +387,9 @@ pub struct Track {
     pub outlines: Vec<Outline>,
     /// How the corners of every outline split into runs, in order.
     pub contours: Vec<Contour>,
+    /// Which stroke factors of the elements around it the stroke widths drawn inside take, its
+    /// own taken whatever it holds.
+    pub strokes: Strokes,
 }
 
 impl Track {
@@ -389,6 +404,7 @@ impl Track {
             poster: Vec::new(),
             outlines: Vec::new(),
             contours: Vec::new(),
+            strokes: Strokes::Inherited,
         }
     }
 

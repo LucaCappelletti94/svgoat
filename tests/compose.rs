@@ -511,6 +511,26 @@ fn painted_bounds_match_placement_stroke_compensation() {
 }
 
 #[test]
+fn painted_bounds_widen_strokes_that_follow_the_size() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+        <line x1="5" y1="0" x2="15" y2="0" fill="none" stroke="role:ink" stroke-width="8"/>
+        <circle id="anchor-origin" cx="10" cy="0" r="1"/>
+    </svg>"#;
+    for (scale, height, expected) in [(4.0, 5.0, true), (4.0, 17.0, false), (0.25, 2.0, false)] {
+        assert_eq!(
+            painted_warning(
+                drawing,
+                InstanceSpec::new("drawing", "drawing", [200.0, height])
+                    .scale(scale)
+                    .strokes_follow_size()
+            ),
+            expected,
+            "{scale} {height}"
+        );
+    }
+}
+
+#[test]
 fn painted_bounds_compensate_default_stroke_width() {
     let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
         <line x1="5" y1="0" x2="15" y2="0" fill="none" stroke="role:ink"/>

@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, f64::consts::PI, sync::Arc};
 use svgoat::{
     Ease, Easing, Point, Rect, RenderCtx, compile,
     geom::Affine,
-    timeline::{Basis, Channel, Contour, Key, Outline, Prop, Timeline, Track},
+    timeline::{Basis, Channel, Contour, Key, Outline, Prop, Strokes, Timeline, Track},
     xml::Element,
 };
 
@@ -85,6 +85,7 @@ fn timeline() -> Timeline {
         poster: Vec::new(),
         outlines: Vec::new(),
         contours: Vec::new(),
+        strokes: Strokes::Inherited,
     };
     let slide = Track {
         pivot: Point::new(10.0, 10.0),

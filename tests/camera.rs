@@ -260,6 +260,97 @@ fn strokes_keep_their_scene_width_under_instance_scale_and_zoom() {
     assert!(!start.contains("stroke-width:calc("), "{start}");
 }
 
+/// `stroke-width` of the first `<rect>` inside element `id` of `svg`, rendered with the default
+/// prefix, and whether an animated stroke factor drives it.
+fn rect_stroke(svg: &str, id: &str) -> (f64, bool) {
+    let root = svgoat::xml::Element::parse(svg).unwrap();
+    let mut found = None;
+    let prefixed = format!("{}{id}", RenderCtx::default().prefix);
+    root.find(&prefixed).unwrap().walk(&mut |element| {
+        if element.name == "rect" && found.is_none() {
+            found = Some((
+                element.get("stroke-width").unwrap().parse().unwrap(),
+                element
+                    .get("style")
+                    .is_some_and(|style| style.contains("stroke-width:calc(")),
+            ));
+        }
+    });
+    found.unwrap()
+}
+
+#[test]
+fn strokes_that_follow_the_size_grow_with_the_instance_and_the_zoom() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(
+            svgoat::InstanceSpec::new("small", "box", [100.0, 200.0])
+                .scale(0.5)
+                .strokes_follow_size(),
+        )
+        .instance_spec(svgoat::InstanceSpec::new("kept", "box", [140.0, 200.0]).scale(0.5))
+        .camera("small", 2.0)
+        .step(
+            "camera",
+            &["small"],
+            0.0,
+            2.0,
+            Params::new().with("zoom", 4.0),
+        )
+        .build()
+        .unwrap()
+        .output;
+    for time in [0.0, 1.0, 2.0] {
+        let (_, zoom) = framing(&scene, time);
+        let frame = compile::frame(scene.timeline(), time, &RenderCtx::default()).into_string();
+        assert_eq!(rect_stroke(&frame, "small").0, 2.0, "{time}");
+        let kept = rect_stroke(&frame, "kept").0 * 0.5 * zoom;
+        assert!((kept - 2.0).abs() < 1e-3, "{time}: {kept}");
+    }
+    let svg = compile::animated(scene.timeline(), &RenderCtx::default()).into_string();
+    assert_eq!(rect_stroke(&svg, "small"), (2.0, false));
+    assert!(rect_stroke(&svg, "kept").1, "{svg}");
+}
+
+#[test]
+fn what_rides_on_a_size_following_instance_keeps_its_own_strokes() {
+    let (registry, theme) = (registry(), theme());
+    let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(
+            svgoat::InstanceSpec::new("pin", "pin", [100.0, 200.0])
+                .scale(0.5)
+                .strokes_follow_size(),
+        )
+        .instance_spec(svgoat::InstanceSpec::new("kept", "box", [0.0, 0.0]).attach("pin", "focus"))
+        .instance_spec(
+            svgoat::InstanceSpec::new("sized", "box", [20.0, 0.0])
+                .attach("pin", "focus")
+                .strokes_follow_size(),
+        )
+        .camera("pin", 4.0)
+        .build()
+        .unwrap()
+        .output;
+    let frame = compile::frame(scene.timeline(), 0.0, &RenderCtx::default()).into_string();
+    assert_eq!(rect_stroke(&frame, "kept").0 * 0.5 * 4.0, 2.0);
+    assert_eq!(rect_stroke(&frame, "sized").0, 2.0);
+    let pulsed = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(
+            svgoat::InstanceSpec::new("item", "box", [100.0, 200.0])
+                .scale(2.0)
+                .strokes_follow_size(),
+        )
+        .step("pulse", &["item"], 0.0, 2.0, Params::new())
+        .camera("item", 2.0)
+        .build()
+        .unwrap()
+        .output;
+    let widths = stroke_widths(&pulsed.render(&RenderCtx::default()).into_string());
+    assert!(widths.contains(&0.75), "{widths:?}");
+    assert!(widths.contains(&2.0), "{widths:?}");
+    assert!(!widths.contains(&1.5), "{widths:?}");
+}
+
 #[test]
 fn the_caption_stays_still_while_the_camera_moves() {
     let (registry, theme) = (registry(), theme());
@@ -1282,6 +1373,37 @@ fn a_dissolve_fades_the_next_scene_in_where_the_closing_camera_shows_it() {
         gallery_item(&built, "shot"),
         "<li>shot · reframe to (100.0, 190.0) ×2.00 in 1 s, fading in over 0–0.4 s, fading out pin over 0–0.4 s, fading out item over 0.6–1 s</li>"
     );
+}
+
+#[test]
+fn a_dissolve_leaves_strokes_that_follow_the_size_out_of_its_carrier() {
+    let (registry, theme) = (registry(), theme());
+    let (wide, _) = closing_pair(&registry, &theme);
+    let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(
+            svgoat::InstanceSpec::new("large", "box", [200.0, 170.0])
+                .scale(2.0)
+                .strokes_follow_size(),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let built = SequenceBuilder::new("dissolve")
+        .scene(wide)
+        .reframe(
+            Arc::new(big),
+            dissolving(2.0, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]),
+        )
+        .deny_warnings()
+        .build()
+        .unwrap();
+    let timeline = built.output.timeline();
+    for time in [2.0, 2.5, 3.0] {
+        let frame = compile::frame(timeline, time, &RenderCtx::default()).into_string();
+        assert_eq!(rect_stroke(&frame, "s1-large").0, 2.0, "{time}");
+    }
+    let svg = compile::animated(timeline, &RenderCtx::default()).into_string();
+    assert_eq!(rect_stroke(&svg, "s1-large"), (2.0, false));
 }
 
 #[test]

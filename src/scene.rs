@@ -35,7 +35,9 @@ use crate::state::{CameraState, InstanceState, OverlayState, PartState, SceneSta
 use crate::stdlib::timed::ON_SEAT;
 use crate::theme::{INK, Paint, PaintError, Theme};
 use crate::time::{Easing, fmt_num};
-use crate::timeline::{Basis, Channel, Contour, Key, Outline, Pose, Prop, Timeline, Track};
+use crate::timeline::{
+    Basis, Channel, Contour, Key, Outline, Pose, Prop, Strokes, Timeline, Track,
+};
 use crate::xml::{Element, Node, Svg};
 
 mod bodies;
@@ -237,6 +239,11 @@ pub struct InstanceSpec {
     /// wholly outside it or moving further out at every sample.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exits: bool,
+    /// Draws its strokes in proportion to the size it is shown at, under its `scale`, the scales
+    /// of what carries it and every camera zoom, where they otherwise keep their width on the
+    /// screen. What rides on it or lies inside it keeps its own choice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strokes_follow_size: bool,
     /// How the liquid of its `liquid` part answers the motion of the instance, when that part
     /// sits in a clip that keeps it inside the container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,6 +316,7 @@ impl InstanceSpec {
             released: BTreeSet::new(),
             enters: false,
             exits: false,
+            strokes_follow_size: false,
             liquid: None,
             swing: None,
             sediment: None,
@@ -331,6 +339,13 @@ impl InstanceSpec {
     #[must_use]
     pub fn exits(mut self) -> Self {
         self.exits = true;
+        self
+    }
+
+    /// Draws its strokes in proportion to the size it is shown at.
+    #[must_use]
+    pub fn strokes_follow_size(mut self) -> Self {
+        self.strokes_follow_size = true;
         self
     }
 
@@ -3397,10 +3412,7 @@ impl<'a> Compositor<'a> {
                     .frame
                     .inverse()
                     .expect("parsing refuses a part its groups flatten"),
-                channels: Vec::new(),
-                poster: Vec::new(),
-                outlines: Vec::new(),
-                contours: Vec::new(),
+                ..Track::default()
             });
             tracks.insert(part_id(&placed.key, name), track);
         }
@@ -3475,7 +3487,7 @@ impl<'a> Compositor<'a> {
                 streams.push(stream(&drawing, &id, &outlines[0]));
                 tracks.insert(stream_id(&id), outline_track(outlines));
             }
-            divide_strokes(&mut drawing, self.total_scale(index));
+            divide_strokes(&mut drawing, self.stroke_scale(index));
             let drawing = self.scatter(index, &id, drawing, &mut tracks);
             let affine = placement.affine().matrix();
             let mut placed = Element::new("g").with(
@@ -3492,7 +3504,13 @@ impl<'a> Compositor<'a> {
             let drawing_index = placed.children.len();
             placed.push(drawing);
             pieces.push(Some((placed, front, drawing_index)));
-            tracks.insert(root_id(&id), Track::new(placement.to_scene(info.pivot)));
+            let mut root_track = Track::new(placement.to_scene(info.pivot));
+            root_track.strokes = if self.instances[index].spec.strokes_follow_size {
+                Strokes::Sized
+            } else {
+                Strokes::Kept
+            };
+            tracks.insert(root_id(&id), root_track);
             self.add_part_tracks(index, &animated_parts, &mut tracks);
             self.add_bend_tracks(index, &id, &mut tracks);
             self.add_state_tracks(index, &mut tracks);
@@ -3534,8 +3552,11 @@ impl<'a> Compositor<'a> {
             {
                 continue;
             }
-            let (element, track) = self.overlay_element(index)?;
+            let (element, mut track) = self.overlay_element(index)?;
             let id = element.id().unwrap_or_default().to_owned();
+            if self.overlays[index].parent.is_some() {
+                track.strokes = Strokes::Kept;
+            }
             tracks.insert(id, track);
             let PlacedOverlay {
                 overlay, parent, ..
@@ -4396,6 +4417,7 @@ impl<'a> Compositor<'a> {
                 .filter(|(name, _)| *name != part && carried.contains(name))
                 .map(|(name, role)| (name.clone(), role.clone()))
                 .collect(),
+            strokes_follow_size: source.strokes_follow_size,
             ..InstanceSpec::new(new_id, asset_name.clone(), [0.0, 0.0])
         };
         let index = self.instances.len();
@@ -5235,6 +5257,16 @@ impl<'a> Compositor<'a> {
         scale
     }
 
+    /// Factor the stroke widths of instance `index`'s drawing are divided by, 1 when they follow
+    /// its size.
+    fn stroke_scale(&self, index: usize) -> f64 {
+        if self.instances[index].spec.strokes_follow_size {
+            1.0
+        } else {
+            self.total_scale(index)
+        }
+    }
+
     /// Scene point of instance `index`'s `anchor-focus`, or else its box centre, at `time`.
     fn focus(&self, index: usize, time: f64) -> Point {
         let info = self.instances[index].asset.info();
@@ -5540,7 +5572,7 @@ impl<'a> Compositor<'a> {
             if self.undrawn(index) {
                 continue;
             }
-            let static_scale = self.total_scale(index);
+            let static_scale = self.stroke_scale(index);
             let windows = self.windows(index);
             let samples: Vec<BoundsSample> = times
                 .iter()
