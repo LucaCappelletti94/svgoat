@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::rc::Rc;
 
-use crate::geom::Point;
+use crate::geom::{Point, dot, minus, nearest_on, plus, scaled};
 
 mod grains;
 mod press;
@@ -25,22 +25,6 @@ const PUSH_OUT: f64 = 100.0;
 
 /// Depth in scene units below which bodies drawn into each other count as touching.
 const TOUCHING: f64 = 1e-9;
-
-fn add(first: Point, second: Point) -> Point {
-    Point::new(first.x + second.x, first.y + second.y)
-}
-
-fn sub(first: Point, second: Point) -> Point {
-    Point::new(first.x - second.x, first.y - second.y)
-}
-
-fn scaled(point: Point, factor: f64) -> Point {
-    Point::new(point.x * factor, point.y * factor)
-}
-
-fn dot(first: Point, second: Point) -> f64 {
-    first.x * second.x + first.y * second.y
-}
 
 fn cross(first: Point, second: Point) -> f64 {
     first.x * second.y - first.y * second.x
@@ -68,7 +52,7 @@ pub(crate) struct Placing {
 impl Placing {
     /// Where the point `offset` from the centre of mass, as drawn, lies.
     pub(crate) fn apply(self, offset: Point) -> Point {
-        add(self.position, turned(offset, self.angle))
+        plus(self.position, turned(offset, self.angle))
     }
 }
 
@@ -178,7 +162,7 @@ impl Body {
     /// Moves it by the impulse `impulse` at `offset` from its centre of mass.
     fn push(&mut self, offset: Point, impulse: Point) {
         let inverse_mass = self.inverse_mass();
-        self.placing.position = add(self.placing.position, scaled(impulse, inverse_mass));
+        self.placing.position = plus(self.placing.position, scaled(impulse, inverse_mass));
         self.placing.angle += cross(offset, impulse) * self.inverse_inertia();
     }
 
@@ -187,16 +171,16 @@ impl Body {
     fn shift(&mut self, offset: Point, impulse: Point) {
         let before = self.placing;
         self.push(offset, impulse);
-        self.previous.position = add(
+        self.previous.position = plus(
             self.previous.position,
-            sub(self.placing.position, before.position),
+            minus(self.placing.position, before.position),
         );
         self.previous.angle += self.placing.angle - before.angle;
     }
 
     /// Changes its velocity by the impulse `impulse` at `offset` from its centre of mass.
     pub(crate) fn kick(&mut self, offset: Point, impulse: Point) {
-        self.velocity = add(self.velocity, scaled(impulse, self.inverse_mass()));
+        self.velocity = plus(self.velocity, scaled(impulse, self.inverse_mass()));
         self.spin += cross(offset, impulse) * self.inverse_inertia();
     }
 
@@ -284,6 +268,32 @@ pub(crate) struct Joint {
 }
 
 impl Joint {
+    /// A resting pin between two body anchors.
+    pub(crate) fn pin(
+        parent: usize,
+        child: usize,
+        parent_anchor: Point,
+        child_anchor: Point,
+    ) -> Self {
+        Self {
+            parent,
+            child,
+            parent_anchor,
+            child_anchor,
+            offset: Point::default(),
+            linear_compliance: 0.0,
+            linear_damping: 0.0,
+            compliance: 0.0,
+            damping: 0.0,
+            set: 0.0,
+            rest: 0.0,
+            yield_angle: f64::INFINITY,
+            flow: 0.0,
+            hardening: 0.0,
+            active: true,
+        }
+    }
+
     /// Radians the child is turned from the parent.
     pub(crate) fn angle(&self, bodies: &[Body]) -> f64 {
         bodies[self.child].placing.angle - bodies[self.parent].placing.angle
@@ -330,7 +340,7 @@ impl Container {
 /// `turn` is the sign of the polygon's area.
 fn inward_side(corners: &[Point], index: usize, turn: f64) -> (Point, Point, Point) {
     let (start, end) = (corners[index], corners[(index + 1) % corners.len()]);
-    let along = sub(end, start);
+    let along = minus(end, start);
     let normal = scaled(
         Point::new(-along.y, along.x),
         turn / length(along).max(1e-12),
@@ -346,11 +356,15 @@ fn inward_sides(corners: &[Point]) -> Vec<(Point, Point, Point)> {
         .collect()
 }
 
-/// The point of the side from `start` to `end` nearest `point`.
-pub(crate) fn nearest_on(point: Point, start: Point, end: Point) -> Point {
-    let along = sub(end, start);
-    let fraction = (dot(sub(point, start), along) / dot(along, along).max(1e-24)).clamp(0.0, 1.0);
-    add(start, scaled(along, fraction))
+/// Nearest point and distance on every side except `opening`.
+fn nearest_wall(corners: &[Point], opening: usize, point: Point) -> Option<(Point, f64)> {
+    (0..corners.len())
+        .filter(|side| *side != opening)
+        .map(|side| {
+            let wall = nearest_on(point, corners[side], corners[(side + 1) % corners.len()]);
+            (wall, length(minus(wall, point)))
+        })
+        .min_by(|first, second| first.1.total_cmp(&second.1))
 }
 
 /// The point nearest `point` on the sides of the polygon `corners` but the side `opening`, and how
@@ -359,13 +373,7 @@ fn beyond(corners: &[Point], opening: usize, point: Point) -> Option<(Point, f64
     if super::rig::inside([corners], point) {
         return None;
     }
-    let (wall, depth) = (0..corners.len())
-        .filter(|side| *side != opening)
-        .map(|side| {
-            let wall = nearest_on(point, corners[side], corners[(side + 1) % corners.len()]);
-            (wall, length(sub(wall, point)))
-        })
-        .min_by(|first, second| first.1.total_cmp(&second.1))?;
+    let (wall, depth) = nearest_wall(corners, opening, point)?;
     (depth > 1e-9).then_some((wall, depth))
 }
 
@@ -376,13 +384,13 @@ pub(crate) fn clipped(polygon: &[Point], origin: Point, normal: Point) -> Vec<Po
     for (index, &point) in polygon.iter().enumerate() {
         let next = polygon[(index + 1) % polygon.len()];
         let (here, there) = (
-            dot(sub(point, origin), normal),
-            dot(sub(next, origin), normal),
+            dot(minus(point, origin), normal),
+            dot(minus(next, origin), normal),
         );
         let mut keep = |corner: Point| {
             if kept
                 .last()
-                .is_none_or(|last: &Point| length(sub(*last, corner)) > 1e-9)
+                .is_none_or(|last: &Point| length(minus(*last, corner)) > 1e-9)
             {
                 kept.push(corner);
             }
@@ -391,10 +399,13 @@ pub(crate) fn clipped(polygon: &[Point], origin: Point, normal: Point) -> Vec<Po
             keep(point);
         }
         if here * there < 0.0 {
-            keep(add(point, scaled(sub(next, point), here / (here - there))));
+            keep(plus(
+                point,
+                scaled(minus(next, point), here / (here - there)),
+            ));
         }
     }
-    if kept.len() > 1 && length(sub(kept[0], kept[kept.len() - 1])) <= 1e-9 {
+    if kept.len() > 1 && length(minus(kept[0], kept[kept.len() - 1])) <= 1e-9 {
         kept.pop();
     }
     kept
@@ -403,7 +414,7 @@ pub(crate) fn clipped(polygon: &[Point], origin: Point, normal: Point) -> Vec<Po
 /// Whether the corner at `here` between `before` and `after` turns the positive way or runs on
 /// straight.
 fn bulges(before: Point, here: Point, after: Point) -> bool {
-    let (incoming, outgoing) = (sub(here, before), sub(after, here));
+    let (incoming, outgoing) = (minus(here, before), minus(after, here));
     cross(incoming, outgoing) >= -1e-9 * length(incoming) * length(outgoing)
 }
 
@@ -426,7 +437,10 @@ fn convex_parts(corners: &[Point]) -> Vec<Vec<Point>> {
         };
         let turn = |at: usize| {
             let (before, here, after) = corner(at);
-            cross(sub(ring[here], ring[before]), sub(ring[after], ring[here]))
+            cross(
+                minus(ring[here], ring[before]),
+                minus(ring[after], ring[here]),
+            )
         };
         let ear = |at: usize| {
             let (before, here, after) = corner(at);
@@ -435,8 +449,10 @@ fn convex_parts(corners: &[Point]) -> Vec<Vec<Point>> {
                     [before, here, after].contains(&other)
                         || [(before, here), (here, after), (after, before)].iter().any(
                             |&(start, end)| {
-                                cross(sub(ring[end], ring[start]), sub(ring[other], ring[start]))
-                                    < 0.0
+                                cross(
+                                    minus(ring[end], ring[start]),
+                                    minus(ring[other], ring[start]),
+                                ) < 0.0
                             },
                         )
                 })
@@ -514,12 +530,12 @@ pub(crate) fn walls(hull: &[Point], corners: &[Point], opening: usize) -> Vec<Ve
     let reach = hull
         .iter()
         .chain(corners)
-        .map(|point| length(sub(*point, start)))
+        .map(|point| length(minus(*point, start)))
         .fold(0.0, f64::max)
         + 1.0;
     let outwards = scaled(inward, -reach);
     let (mut open, past) = (corners.to_vec(), opening + 1);
-    open.splice(past..past, [add(start, outwards), add(end, outwards)]);
+    open.splice(past..past, [plus(start, outwards), plus(end, outwards)]);
     let mut pieces = vec![hull.to_vec()];
     for part in convex_parts(&open) {
         pieces = pieces
@@ -553,6 +569,16 @@ fn signed_area(polygon: &[Point]) -> f64 {
 /// Area enclosed by `polygon`, whichever way its corners turn.
 pub(crate) fn area(polygon: &[Point]) -> f64 {
     signed_area(polygon).abs()
+}
+
+/// Adds wind on an instance to its existing force in gust order.
+fn wind(gusts: &[Gust], instance: usize, time: f64, area: f64, force: Point) -> Point {
+    gusts
+        .iter()
+        .filter(|gust| gust.instances.contains(&instance))
+        .fold(force, |force, gust| {
+            plus(force, scaled(gust.heading, gust.strength_at(time) * area))
+        })
 }
 
 /// Wind blowing on the bodies of some instances over a span.
@@ -608,12 +634,12 @@ impl Contact {
         normal: Point,
     ) -> Self {
         let drawn = |body: &Body, point: Point| {
-            turned(sub(point, body.placing.position), -body.placing.angle)
+            turned(minus(point, body.placing.position), -body.placing.angle)
         };
         let (one, other) = (&bodies[first], &bodies[second]);
-        let relative = sub(
-            other.velocity_at(sub(on_second, other.placing.position)),
-            one.velocity_at(sub(on_first, one.placing.position)),
+        let relative = minus(
+            other.velocity_at(minus(on_second, other.placing.position)),
+            one.velocity_at(minus(on_first, one.placing.position)),
         );
         Self {
             first,
@@ -621,7 +647,7 @@ impl Contact {
             normal,
             on_first: drawn(one, on_first),
             on_second: drawn(other, on_second),
-            depth: dot(sub(on_first, on_second), normal),
+            depth: dot(minus(on_first, on_second), normal),
             approach: dot(relative, normal),
             push: 0.0,
         }
@@ -638,9 +664,10 @@ impl Contact {
     /// How far the touching point of the second body has moved from that of the first since the
     /// substep began.
     fn slid(&self, bodies: &[Body]) -> Point {
-        let moved =
-            |body: &Body, drawn: Point| sub(body.placing.apply(drawn), body.previous.apply(drawn));
-        sub(
+        let moved = |body: &Body, drawn: Point| {
+            minus(body.placing.apply(drawn), body.previous.apply(drawn))
+        };
+        minus(
             moved(&bodies[self.second], self.on_second),
             moved(&bodies[self.first], self.on_first),
         )
@@ -728,21 +755,11 @@ impl World {
         anchor.keyed = Some(vec![placing; frames + 1].into());
         self.bodies.push(anchor);
         self.joints.push(Joint {
-            parent: self.bodies.len() - 1,
-            child: body,
-            parent_anchor: Point::default(),
-            child_anchor: offset,
-            offset: Point::default(),
             linear_compliance: 1.0 / stiffness,
             linear_damping: damping,
             compliance: f64::INFINITY,
-            damping: 0.0,
-            set: 0.0,
-            rest: 0.0,
-            yield_angle: f64::INFINITY,
-            flow: 0.0,
-            hardening: 0.0,
             active: false,
+            ..Joint::pin(self.bodies.len() - 1, body, Point::default(), offset)
         });
         self.pulls.push(self.joints.len() - 1);
         self.joints.len() - 1
@@ -837,7 +854,7 @@ impl World {
 
     fn overlap(&self, first: usize, second: usize) -> bool {
         let (one, other) = (&self.bodies[first], &self.bodies[second]);
-        if length(sub(one.placing.position, other.placing.position)) > one.reach + other.reach {
+        if length(minus(one.placing.position, other.placing.position)) > one.reach + other.reach {
             return false;
         }
         let hulls = other.placed_hulls();
@@ -878,7 +895,7 @@ impl World {
                 }
                 let pair = (first.min(second), first.max(second));
                 let reach = one.reach + other.reach + MARGIN + duration * (speed + second_speed);
-                if length(sub(one.placing.position, other.placing.position)) <= reach
+                if length(minus(one.placing.position, other.placing.position)) <= reach
                     && self.may_touch(pair.0, pair.1)
                     && !self.excluded.contains(&pair)
                 {
@@ -1008,27 +1025,25 @@ impl World {
             if let Some(keyed) = &body.keyed {
                 let (from, to) = (keyed[frame], keyed[(frame + 1).min(keyed.len() - 1)]);
                 body.placing = Placing {
-                    position: add(
+                    position: plus(
                         from.position,
-                        scaled(sub(to.position, from.position), progress),
+                        scaled(minus(to.position, from.position), progress),
                     ),
                     angle: from.angle + (to.angle - from.angle) * progress,
                 };
                 body.gained = 0.0;
                 continue;
             }
-            let mut force = Point::new(0.0, body.gravity * body.mass);
-            for gust in &self.gusts {
-                if gust.instances.contains(&body.instance) {
-                    force = add(
-                        force,
-                        scaled(gust.heading, gust.strength_at(time) * body.area),
-                    );
-                }
-            }
+            let force = wind(
+                &self.gusts,
+                body.instance,
+                time,
+                body.area,
+                Point::new(0.0, body.gravity * body.mass),
+            );
             body.gained = length(force) * step / body.mass;
-            body.velocity = add(body.velocity, scaled(force, step / body.mass));
-            body.placing.position = add(body.placing.position, scaled(body.velocity, step));
+            body.velocity = plus(body.velocity, scaled(force, step / body.mass));
+            body.placing.position = plus(body.placing.position, scaled(body.velocity, step));
             body.placing.angle += body.spin * step;
         }
         for tree in &mut self.trees {
@@ -1043,7 +1058,7 @@ impl World {
         }
         for body in &mut self.bodies {
             body.velocity = scaled(
-                sub(body.placing.position, body.previous.position),
+                minus(body.placing.position, body.previous.position),
                 1.0 / step,
             );
             body.spin = (body.placing.angle - body.previous.angle) / step;
@@ -1087,7 +1102,7 @@ impl World {
             turned(joint.parent_anchor, self.bodies[parent].placing.angle),
             turned(joint.child_anchor, self.bodies[child].placing.angle),
         );
-        let relative = sub(
+        let relative = minus(
             self.bodies[child].velocity_at(child_offset),
             self.bodies[parent].velocity_at(parent_offset),
         );
@@ -1112,7 +1127,7 @@ impl World {
         }
         let (first_offset, second_offset) = contact.offsets(&self.bodies);
         let closing = -dot(
-            sub(
+            minus(
                 self.bodies[second].velocity_at(second_offset),
                 self.bodies[first].velocity_at(first_offset),
             ),
@@ -1197,14 +1212,14 @@ impl World {
                 .hulls
                 .iter()
                 .flat_map(|hull| hull.corners.iter().copied())
-                .filter(|&point| dot(sub(point, mouth), inward) > 0.0)
+                .filter(|&point| dot(minus(point, mouth), inward) > 0.0)
             {
                 if let Some((wall, depth)) = beyond(&corners, container.opening, point) {
                     contacts.push(Contact::new(
                         &self.bodies,
                         (container.body, wall),
                         (index, point),
-                        scaled(sub(wall, point), 1.0 / depth),
+                        scaled(minus(wall, point), 1.0 / depth),
                     ));
                 }
             }
@@ -1237,7 +1252,7 @@ impl World {
         self.bodies[second].shift(second_offset, shifted);
         self.bodies[first].shift(first_offset, scaled(shifted, -1.0));
         let slip = contact.slid(&self.bodies);
-        let tangential = sub(slip, scaled(contact.normal, dot(slip, contact.normal)));
+        let tangential = minus(slip, scaled(contact.normal, dot(slip, contact.normal)));
         let distance = length(tangential);
         let friction = self.bodies[first]
             .friction
@@ -1260,12 +1275,12 @@ impl World {
     fn rub(&mut self, contact: &Contact, step: f64) {
         let (first, second) = (contact.first, contact.second);
         let (first_offset, second_offset) = contact.offsets(&self.bodies);
-        let relative = sub(
+        let relative = minus(
             self.bodies[second].velocity_at(second_offset),
             self.bodies[first].velocity_at(first_offset),
         );
         let normal_speed = dot(relative, contact.normal);
-        let tangential = sub(relative, scaled(contact.normal, normal_speed));
+        let tangential = minus(relative, scaled(contact.normal, normal_speed));
         let sliding = length(tangential);
         let (one, other) = (&self.bodies[first], &self.bodies[second]);
         let friction = one.friction.max(other.friction);
@@ -1279,7 +1294,7 @@ impl World {
         let mut change = scaled(contact.normal, parting - normal_speed);
         if sliding > 1e-12 {
             let slowing = (friction * contact.push / step).min(sliding);
-            change = add(change, scaled(tangential, -slowing / sliding));
+            change = plus(change, scaled(tangential, -slowing / sliding));
         }
         let size = length(change);
         if size <= 1e-12 {
@@ -1312,7 +1327,7 @@ impl World {
             let Some((start, inward)) = body.contained.map(|container| openings[container]) else {
                 continue;
             };
-            let within = |point: &Point| dot(sub(*point, start), inward) > 0.0;
+            let within = |point: &Point| dot(minus(*point, start), inward) > 0.0;
             if within(&body.placing.position) || body.placed_hulls().iter().flatten().any(within) {
                 staying.insert(body.group);
             }
@@ -1343,8 +1358,8 @@ impl World {
             .filter(|body| body.contained == Some(container))
             .filter(|body| {
                 let borne =
-                    carrier.velocity_at(sub(body.placing.position, carrier.placing.position));
-                length(sub(body.velocity, borne)) > speed
+                    carrier.velocity_at(minus(body.placing.position, carrier.placing.position));
+                length(minus(body.velocity, borne)) > speed
             })
             .map(|body| body.placing.position)
             .collect()
@@ -1357,14 +1372,15 @@ impl World {
     fn enter_containers(&mut self, before: &[Point]) {
         for (index, container) in self.containers.iter().enumerate() {
             let (corners, (left, right, normal)) = container.placed(&self.bodies);
-            let (span, owner) = (sub(right, left), self.bodies[container.body].group);
-            let past = |point: Point| dot(sub(point, left), normal);
+            let (span, owner) = (minus(right, left), self.bodies[container.body].group);
+            let past = |point: Point| dot(minus(point, left), normal);
             let sunk = |point: Point| {
                 self.bodies
                     .iter()
                     .filter(|body| body.group == owner)
                     .any(|body| {
-                        let drawn = turned(sub(point, body.placing.position), -body.placing.angle);
+                        let drawn =
+                            turned(minus(point, body.placing.position), -body.placing.angle);
                         body.hulls
                             .iter()
                             .any(|hull| super::rig::inside([hull.as_slice()], drawn))
@@ -1373,7 +1389,7 @@ impl World {
             let inside =
                 |point: Point| beyond(&corners, container.opening, point).is_none() || sunk(point);
             let over = |point: Point| {
-                let along = dot(sub(point, left), span);
+                let along = dot(minus(point, left), span);
                 (-1e-9..=dot(span, span) + 1e-9).contains(&along)
             };
             let mut outlined: BTreeMap<usize, (bool, bool)> = BTreeMap::new();
@@ -1432,7 +1448,7 @@ impl Way {
         if let Some(along) = self.along {
             (along, 0.0)
         } else {
-            let arm = sub(position, self.point);
+            let arm = minus(position, self.point);
             (Point::new(-arm.y, arm.x), 1.0)
         }
     }
@@ -1483,7 +1499,7 @@ impl Damper {
             for &index in &children[body] {
                 let joint = &joints[index];
                 let child = &bodies[joint.child];
-                let point = add(
+                let point = plus(
                     child.placing.position,
                     turned(joint.child_anchor, child.placing.angle),
                 );
@@ -1550,7 +1566,7 @@ impl Damper {
                     Some(along) => {
                         let (parent, child) = (&bodies[joint.parent], &bodies[joint.child]);
                         dot(
-                            sub(
+                            minus(
                                 child.velocity_at(turned(joint.child_anchor, child.placing.angle)),
                                 parent
                                     .velocity_at(turned(joint.parent_anchor, parent.placing.angle)),
@@ -1568,7 +1584,7 @@ impl Damper {
             let body = &mut bodies[*body];
             for &way in carried {
                 let (velocity, spin) = self.ways[way].motion(*position);
-                body.velocity = add(body.velocity, scaled(velocity, change[way]));
+                body.velocity = plus(body.velocity, scaled(velocity, change[way]));
                 body.spin += spin * change[way];
             }
         }
@@ -1706,7 +1722,7 @@ impl Tree {
                 match node {
                     Node::Body(body, _) => {
                         let body = &mut bodies[body];
-                        body.placing.position = add(
+                        body.placing.position = plus(
                             body.placing.position,
                             Point::new(share.value[0], share.value[1]),
                         );
@@ -1750,10 +1766,10 @@ impl Tree {
                 Node::Joint(index) | Node::Pull(index) => &joints[index],
             };
             let (parent_offset, child_offset) = offsets(joint, bodies);
-            let gap = sub(
-                add(bodies[joint.child].placing.position, child_offset),
-                add(
-                    add(bodies[joint.parent].placing.position, parent_offset),
+            let gap = minus(
+                plus(bodies[joint.child].placing.position, child_offset),
+                plus(
+                    plus(bodies[joint.parent].placing.position, parent_offset),
                     joint.offset,
                 ),
             );
@@ -1967,8 +1983,8 @@ fn cholesky(mut matrix: Vec<f64>, count: usize) -> Vec<f64> {
 
 /// Whether the segment from `from` to `to` meets the segment from `start` to `end`.
 fn crosses(from: Point, to: Point, start: Point, end: Point) -> bool {
-    let side = |point: Point| cross(sub(end, start), sub(point, start));
-    let across = |point: Point| cross(sub(to, from), sub(point, from));
+    let side = |point: Point| cross(minus(end, start), minus(point, start));
+    let across = |point: Point| cross(minus(to, from), minus(point, from));
     side(from) * side(to) <= 0.0 && across(start) * across(end) <= 0.0
 }
 
@@ -1977,7 +1993,7 @@ fn mean(points: &[Point]) -> Point {
     scaled(
         points
             .iter()
-            .fold(Point::default(), |sum, point| add(sum, *point)),
+            .fold(Point::default(), |sum, point| plus(sum, *point)),
         1.0 / super::rig::real(points.len().max(1)),
     )
 }
@@ -1987,10 +2003,10 @@ fn normals(polygon: &[Point]) -> impl Iterator<Item = Point> + '_ {
     let centre = mean(polygon);
     (0..polygon.len()).map(move |index| {
         let (start, end) = (polygon[index], polygon[(index + 1) % polygon.len()]);
-        let along = sub(end, start);
+        let along = minus(end, start);
         let mut normal = Point::new(along.y, -along.x);
         normal = scaled(normal, 1.0 / length(normal).max(1e-12));
-        if dot(sub(start, centre), normal) < 0.0 {
+        if dot(minus(start, centre), normal) < 0.0 {
             normal = scaled(normal, -1.0);
         }
         normal
@@ -2003,7 +2019,7 @@ fn separation(polygon: &[Point], normals: &[Point], other: &[Point]) -> (f64, us
         .map(|side| {
             let least = other
                 .iter()
-                .map(|point| dot(sub(*point, polygon[side]), normals[side]))
+                .map(|point| dot(minus(*point, polygon[side]), normals[side]))
                 .fold(f64::INFINITY, f64::min);
             (least, side)
         })
@@ -2078,23 +2094,23 @@ fn manifold(
         incident[(incident_side + 1) % incident.len()],
     ];
     let (start, end) = (reference[side], reference[(side + 1) % reference.len()]);
-    let along = sub(end, start);
+    let along = minus(end, start);
     let span = length(along);
     if span <= 1e-12 {
         return None;
     }
     let tangent = scaled(along, 1.0 / span);
     for (origin, sign) in [(start, 1.0), (end, -1.0)] {
-        let inside = |point: Point| sign * dot(sub(point, origin), tangent);
+        let inside = |point: Point| sign * dot(minus(point, origin), tangent);
         let (one, other) = (points[0], points[1]);
         let (one_inside, other_inside) = (inside(one), inside(other));
         if one_inside < 0.0 && other_inside < 0.0 {
             return None;
         }
         if one_inside < 0.0 || other_inside < 0.0 {
-            let cut = add(
+            let cut = plus(
                 one,
-                scaled(sub(other, one), one_inside / (one_inside - other_inside)),
+                scaled(minus(other, one), one_inside / (one_inside - other_inside)),
             );
             if one_inside < 0.0 {
                 points[0] = cut;
@@ -2106,9 +2122,9 @@ fn manifold(
     let touching: Vec<(Point, Point)> = points
         .into_iter()
         .filter_map(|point| {
-            let gap = dot(sub(point, start), normal);
+            let gap = dot(minus(point, start), normal);
             (gap < 0.0).then(|| {
-                let on_reference = sub(point, scaled(normal, gap));
+                let on_reference = minus(point, scaled(normal, gap));
                 if flipped {
                     (point, on_reference)
                 } else {
@@ -2184,7 +2200,7 @@ mod tests {
                             + duration * (length(one.velocity) + length(other.velocity));
                         world.may_touch(first, second)
                             && !world.excluded.contains(&(first, second))
-                            && length(sub(one.placing.position, other.placing.position)) <= reach
+                            && length(minus(one.placing.position, other.placing.position)) <= reach
                     })
                     .collect();
                 let mut actual = Vec::new();
@@ -2247,21 +2263,8 @@ mod tests {
         }
         for (parent, child) in [(0, 1), (2, 3)] {
             world.joints.push(Joint {
-                parent,
-                child,
-                parent_anchor: Point::default(),
-                child_anchor: Point::default(),
                 offset: Point::new(10.0, 0.0),
-                linear_compliance: 0.0,
-                linear_damping: 0.0,
-                compliance: 0.0,
-                damping: 0.0,
-                set: 0.0,
-                rest: 0.0,
-                yield_angle: f64::INFINITY,
-                flow: 0.0,
-                hardening: 0.0,
-                active: true,
+                ..Joint::pin(parent, child, Point::default(), Point::default())
             });
         }
         world.retire(1);
@@ -2288,21 +2291,8 @@ mod tests {
             vec![square(hung, 1.0)],
         ));
         world.joints.push(Joint {
-            parent: 0,
-            child: 1,
-            parent_anchor: Point::default(),
-            child_anchor: Point::default(),
             offset: Point::new(10.0, 0.0),
-            linear_compliance: 0.0,
-            linear_damping: 0.0,
-            compliance: 0.0,
-            damping: 0.0,
-            set: 0.0,
-            rest: 0.0,
-            yield_angle: f64::INFINITY,
-            flow: 0.0,
-            hardening: 0.0,
-            active: true,
+            ..Joint::pin(0, 1, Point::default(), Point::default())
         });
         let mut trees = world.trees();
         trees[0].solve(&mut world.bodies, &world.joints, 1e-3);
@@ -2314,11 +2304,11 @@ mod tests {
     fn the_sides_of_an_inside_face_inwards_whichever_way_its_corners_turn_and_bend() {
         for corners in [bottle(), reversed(bottle())] {
             for (start, end, normal) in inward_sides(&corners) {
-                let middle = scaled(add(start, end), 0.5);
+                let middle = scaled(plus(start, end), 0.5);
                 assert!((length(normal) - 1.0).abs() < 1e-9, "{normal:?}");
                 assert!(
-                    inside([corners.as_slice()], add(middle, scaled(normal, 0.01)))
-                        && !inside([corners.as_slice()], add(middle, scaled(normal, -0.01))),
+                    inside([corners.as_slice()], plus(middle, scaled(normal, 0.01)))
+                        && !inside([corners.as_slice()], plus(middle, scaled(normal, -0.01))),
                     "{normal:?} at {middle:?}"
                 );
             }
@@ -2543,12 +2533,12 @@ mod tests {
     #[test]
     fn a_square_cut_along_its_diagonal_keeps_each_corner_once() {
         let normal = scaled(Point::new(1.0, -1.0), 1.0 / 2.0_f64.sqrt());
-        let origin = sub(Point::new(-1.0, -1.0), scaled(normal, 1e-12));
+        let origin = minus(Point::new(-1.0, -1.0), scaled(normal, 1e-12));
         let kept = clipped(&square(Point::default(), 1.0), origin, normal);
         assert_eq!(kept.len(), 3, "{kept:?}");
         for (index, corner) in kept.iter().enumerate() {
             let next = kept[(index + 1) % kept.len()];
-            assert!(length(sub(next, *corner)) > 1.0, "{kept:?}");
+            assert!(length(minus(next, *corner)) > 1.0, "{kept:?}");
         }
     }
 
@@ -2599,7 +2589,7 @@ mod tests {
     /// Whether each pair of touching points has passed each other along `normal` by `depth`.
     fn pass(normal: Point, points: &[(Point, Point)], depth: f64) -> bool {
         points.iter().all(|&(on_first, on_second)| {
-            (dot(sub(on_first, on_second), normal) - depth).abs() < 1e-9
+            (dot(minus(on_first, on_second), normal) - depth).abs() < 1e-9
         })
     }
 }

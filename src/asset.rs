@@ -1007,7 +1007,7 @@ const SAMPLE_BUDGET: u32 = 65_536;
 pub(crate) fn geometry_within_budget(root: &Element) -> bool {
     fn visit(element: &Element, transform: Affine, remaining: &mut u32) -> bool {
         let transform = transform.then(&local_transform(element));
-        let cost = sampling_cost(element, 0.025 / transform_scale(transform).max(1.0));
+        let cost = sampling_cost(element, 0.025 / transform.stretch().max(1.0));
         let Some(left) = remaining.checked_sub(cost) else {
             return false;
         };
@@ -1170,7 +1170,7 @@ pub(crate) fn drawn_shapes(root: &Element) -> Vec<DrawnShape> {
         if SHAPES.contains(&element.name.as_str()) {
             let filled = inner.paint.fill && element.name != "line";
             if inner.paint.visible && (filled || inner.paint.stroke) {
-                let tolerance = FLATTENING / transform_scale(inner.transform).max(1e-9);
+                let tolerance = FLATTENING / inner.transform.stretch().max(1e-9);
                 shapes.push(DrawnShape {
                     order: *count,
                     part: inner.part.map(str::to_owned),
@@ -1386,7 +1386,7 @@ pub fn bounds(element: &Element, transform: Affine) -> Option<Rect> {
         return None;
     }
     let transform = transform.then(&local_transform(element));
-    let outline = outline(element, None, 0.025 / transform_scale(transform), false);
+    let outline = outline(element, None, 0.025 / transform.stretch(), false);
     let own = Rect::from_points(
         outline
             .points
@@ -1412,19 +1412,6 @@ fn skips_geometry(element: &Element) -> bool {
             | "symbol"
             | "marker"
     )
-}
-
-pub(crate) fn transform_scale(transform: Affine) -> f64 {
-    let [horizontal, vertical, cross_horizontal, cross_vertical, _, _] = transform.matrix();
-    let sum =
-        horizontal.powi(2) + vertical.powi(2) + cross_horizontal.powi(2) + cross_vertical.powi(2);
-    let determinant = horizontal * cross_vertical - vertical * cross_horizontal;
-    sum.midpoint(
-        (sum * sum - 4.0 * determinant * determinant)
-            .max(0.0)
-            .sqrt(),
-    )
-    .sqrt()
 }
 
 pub(crate) fn stroke_width(value: &str) -> Option<f64> {
@@ -1584,7 +1571,7 @@ impl Painter<'_> {
                 || matches!(element.name.as_str(), "use" | "text"))
         {
             let fallback = element.name == "use";
-            let scale = transform_scale(transform);
+            let scale = transform.stretch();
             let outline = outline(
                 element,
                 Some(self.view_box),
@@ -1708,12 +1695,7 @@ fn shape_points(element: &Element, transform: Affine, view_box: Rect, points: &m
     } else {
         transform
     };
-    let outline = outline(
-        element,
-        Some(view_box),
-        0.025 / transform_scale(transform),
-        false,
-    );
+    let outline = outline(element, Some(view_box), 0.025 / transform.stretch(), false);
     points.extend(outline.points.into_iter().map(|point| mapping.apply(point)));
 }
 

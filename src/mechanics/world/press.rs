@@ -4,7 +4,7 @@
 
 use crate::geom::{Point, clip_convex, moments};
 
-use super::{Body, length, scaled, sub, turned};
+use super::{Body, length, minus, scaled, turned};
 
 /// A liquid in a container of the world as it lies over one frame.
 #[derive(Debug, Clone)]
@@ -51,12 +51,12 @@ impl Press {
                 let Some((area, centre, spread)) = moments(&under) else {
                     continue;
                 };
-                let offset = sub(centre, bodies[index].placing.position);
-                let held = sub(centre, bodies[carrier].placing.position);
+                let offset = minus(centre, bodies[index].placing.position);
+                let held = minus(centre, bodies[carrier].placing.position);
                 let lifted = scaled(lift, area * step);
                 bodies[index].kick(offset, lifted);
                 bodies[carrier].kick(held, scaled(lifted, -1.0));
-                let relative = sub(
+                let relative = minus(
                     bodies[index].velocity_at(offset),
                     bodies[carrier].velocity_at(held),
                 );

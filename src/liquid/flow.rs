@@ -2,8 +2,8 @@
 
 use super::{
     Bed, Carried, Extract, Instant, Moment, Motion, Opening, Packing, Pull, Push, STEP, Sediment,
-    Shape, Sloshed, Sloshing, Surface, Vessel, area, between, clip, determinant, dot, encloses,
-    minus, plus, scaled, unit,
+    Shape, Sloshed, Sloshing, Surface, Vessel, area, between, clip, dot, encloses, minus, plus,
+    scaled, unit,
 };
 use core::f64::consts::TAU;
 
@@ -449,7 +449,10 @@ fn stirring<'a>(
         );
         Some(Push {
             at,
-            force: scaled(relative, sloshed.liquid.drag * area * determinant(&frame)),
+            force: scaled(
+                relative,
+                sloshed.liquid.drag * area * frame.determinant().abs(),
+            ),
             width: shape.breadth(under.iter().map(|&corner| frame.apply(corner))),
             plunge: 0.0,
             lasting: true,
@@ -533,7 +536,7 @@ struct Mouth {
 impl Mouth {
     /// `opening` as `frame` places it, absent while the frame flattens the plane.
     fn placed(opening: &Opening, frame: &Affine) -> Option<Self> {
-        let determinant = determinant(frame);
+        let determinant = frame.determinant().abs();
         if determinant <= 1e-9 {
             return None;
         }
@@ -855,7 +858,7 @@ impl Flow {
             .expect("a liquid that takes up grains carries a solid")
             .take_in(
                 amount,
-                area / determinant(&(sloshed.frame)(self.time)),
+                area / (sloshed.frame)(self.time).determinant().abs(),
                 held.extract.as_mut(),
             )
     }
@@ -1131,7 +1134,7 @@ fn exchange(
         let capacity = sloshed.vessel.capacity();
         let demand = (sloshed.amount)(time + step) - (sloshed.amount)(time);
         let frame = (sloshed.frame)(time);
-        let scale = determinant(&frame);
+        let scale = frame.determinant().abs();
         if demand.abs() <= capacity * 1e-12 || scale <= 1e-9 {
             continue;
         }
@@ -1241,7 +1244,7 @@ fn holding(
                     return None;
                 }
             }
-            Some((index, determinant(&frame), local))
+            Some((index, frame.determinant().abs(), local))
         })
 }
 
@@ -1265,7 +1268,7 @@ impl Receiving {
         let amount = liquid.holds(keyed);
         Self {
             inverse: frame.inverse(),
-            scale: determinant(&frame),
+            scale: frame.determinant().abs(),
             keyed,
             surface: liquid.shape(sloshed, time, amount).map(|shape| {
                 let surface = liquid.motion.surface(

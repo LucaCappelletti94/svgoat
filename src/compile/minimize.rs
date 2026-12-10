@@ -136,20 +136,6 @@ fn posed(pose: &Pose, track: &Track) -> Affine {
         .then(&Affine::translate(-pivot.x, -pivot.y))
 }
 
-/// Largest factor by which the linear part of `transform` stretches a length.
-pub(super) fn stretch(transform: &Affine) -> f64 {
-    let [a, b, c, d, _, _] = transform.matrix();
-    let sum = a * a + b * b + c * c + d * d;
-    let determinant = a * d - b * c;
-    f64::midpoint(
-        sum,
-        (sum * sum - 4.0 * determinant * determinant)
-            .max(0.0)
-            .sqrt(),
-    )
-    .sqrt()
-}
-
 /// Indices of the keyframes to keep out of `count`, at least one. Each one left out lies between
 /// kept ones joined by segments eased linearly, as `linear(index)` tells of the segment starting at
 /// `index`, and `reproduces(first, index, last)` holds for it between them.

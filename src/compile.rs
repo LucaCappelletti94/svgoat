@@ -10,7 +10,7 @@ use crate::geom::{Affine, Point};
 use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Pose, Prop, Strokes, Timeline, Track, path_data, written_path};
 use crate::xml::{Element, Node, Svg};
-use minimize::{Precision, kept, number, stretch};
+use minimize::{Precision, kept, number};
 
 /// Class of caption groups, which [`RenderCtx::captions`] can drop.
 pub const CAPTION_CLASS: &str = "svgoat-caption";
@@ -823,7 +823,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         }
         pose_attributes(element, &still, track);
         outline_attribute(element, track, poster);
-        let precision = Precision::new(options.tolerance, reach, stretch(&track.to_parent));
+        let precision = Precision::new(options.tolerance, reach, track.to_parent.stretch());
         let stem = format!("{prefix}k{counter}");
         let Keyframed {
             names,

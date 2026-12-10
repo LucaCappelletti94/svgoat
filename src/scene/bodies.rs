@@ -11,7 +11,7 @@ use super::{
     swap_channel, thinned, thinned_by,
 };
 use crate::animation::{Placement, parse_easing};
-use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline, transform_scale};
+use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
 use crate::liquid::{Flow, LIQUID_PART, Landing, Moment, Push, Sloshing, liquid_corners};
@@ -2086,7 +2086,7 @@ impl<'a> Compositor<'a> {
                 if region.bodies.len() < 2 {
                     continue;
                 }
-                let longest = spine.step() / 4.0 / transform_scale(shape.transform).max(1e-9);
+                let longest = spine.step() / 4.0 / shape.transform.stretch().max(1e-9);
                 let runs: Vec<(Vec<Point>, bool)> = shape
                     .runs
                     .iter()

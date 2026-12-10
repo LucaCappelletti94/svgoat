@@ -10,14 +10,14 @@ use super::{
     Compositor, GEOMETRY, Mount, Slot, StepSpec, clip_id, closed, painted_like, thinned,
     thinned_by, toggle_channel,
 };
-use crate::asset::{drawn_shapes, transform_scale};
+use crate::asset::drawn_shapes;
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, Severity};
-use crate::geom::{Affine, Point, convex_hull};
+use crate::geom::{Affine, Point, convex_hull, nearest_on};
 use crate::grains::{GrainState, Heap};
 use crate::mechanics::Mechanics;
 use crate::mechanics::fracture;
 use crate::mechanics::rig::{Rig, carried, inside, real};
-use crate::mechanics::world::{Body, Grain, Placing, World, nearest_on};
+use crate::mechanics::world::{Body, Grain, Placing, World};
 use crate::params::ParamValue;
 use crate::time::fmt_num;
 use crate::timeline::{Basis, Channel, Key, Outline, Prop, Track, path_data};
@@ -1343,7 +1343,7 @@ impl Compositor<'_> {
             let (centre, area) = grain_shape(&placed.asset.render())
                 .ok_or_else(|| error(MechanicsError::Grainless))?;
             let radius = (area / PI).sqrt();
-            let scale = transform_scale(to_scene);
+            let scale = to_scene.stretch();
             let scene_radius = radius * scale;
             if !(scene_radius.is_finite() && scene_radius > 0.0) {
                 return Err(error(MechanicsError::OutOfRange("scale")));

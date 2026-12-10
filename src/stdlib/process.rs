@@ -401,7 +401,7 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     };
     let turning = Turning::new(context, towards)?;
     let frame = move |turn: f64| turning.scene(turn);
-    let scale = area_scale(&frame(0.0));
+    let scale = frame(0.0).determinant().abs();
     let asked = if let Some(keep) = keep {
         covered(
             &vessel,
@@ -415,7 +415,8 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let filled = context
             .liquid_before(1, context.start())
             .unwrap_or_default();
-        let room = (receiver_vessel.capacity() - filled).max(0.0) * area_scale(&receiver_frame);
+        let room =
+            (receiver_vessel.capacity() - filled).max(0.0) * receiver_frame.determinant().abs();
         (held - room / scale).max(0.0)
     };
     let [lower, upper] = opening.ends().map(|end| frame(0.0).apply(end));
@@ -496,11 +497,10 @@ impl Turning {
         let from_scene = carrier
             .inverse()
             .ok_or_else(|| AnimError("what carries the source is flattened".into()))?;
-        let [a, b, c, d, ..] = carrier.matrix();
         Ok(Self {
             carrier,
             from_scene,
-            side: if a * d - b * c < 0.0 {
+            side: if carrier.determinant() < 0.0 {
                 -towards
             } else {
                 towards
@@ -601,12 +601,6 @@ fn key_pour(
         keyed.push(Key::new(context.at(1.0), 0.0));
         context.change(TargetPath::Root(0), property, keyed);
     }
-}
-
-/// Factor by which `frame` scales areas.
-fn area_scale(frame: &Affine) -> f64 {
-    let [a, b, c, d, ..] = frame.matrix();
-    (a * d - b * c).abs()
 }
 
 /// Quadratic easing in and out of `progress`.
