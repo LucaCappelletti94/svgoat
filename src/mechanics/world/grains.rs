@@ -311,10 +311,58 @@ fn place_insides(containers: &[Container], bodies: &[Body], insides: &mut Vec<In
     }
 }
 
+/// Grain indices in grid cells intersecting the expanded hull bounds.
+fn wall_candidates(
+    cells: &[((i64, i64), usize)],
+    cell: f64,
+    bounds: crate::geom::Rect,
+    around: f64,
+) -> impl Iterator<Item = usize> + '_ {
+    let (left, top) = cell_of(Point::new(bounds.x - around, bounds.y - around), cell);
+    let (right, bottom) = cell_of(
+        Point::new(bounds.right() + around, bounds.bottom() + around),
+        cell,
+    );
+    let start = cells.partition_point(|((column, _), _)| *column < left);
+    let end = cells.partition_point(|((column, _), _)| *column <= right);
+    cells[start..end]
+        .iter()
+        .filter(move |((_, row), _)| *row >= top && *row <= bottom)
+        .map(|(_, index)| *index)
+}
+
 impl Granular {
+    /// Builds the grid and returns its cell size and greatest grain reach.
+    fn grid(&mut self, length: f64) -> (f64, f64) {
+        let widest = self
+            .taking_part
+            .iter()
+            .map(|&index| self.grains[index].radius)
+            .fold(0.0, f64::max);
+        let fastest = self
+            .taking_part
+            .iter()
+            .map(|&index| super::length(self.grains[index].velocity))
+            .fold(0.0, f64::max);
+        let cell = 2.0 * widest * (1.0 + PAIR_MARGIN) + 2.0 * fastest * length;
+        self.cells.clear();
+        self.cells.extend(
+            self.taking_part
+                .iter()
+                .map(|&index| (cell_of(self.grains[index].position, cell), index)),
+        );
+        self.cells.sort_unstable();
+        let farthest = self
+            .taking_part
+            .iter()
+            .map(|&index| reach(&self.grains[index], length))
+            .fold(0.0, f64::max);
+        (cell, farthest)
+    }
+
     /// Gathers the pairs of the grains taking part that may meet over `length` seconds, the
     /// lowest first.
-    fn pair(&mut self, length: f64) {
+    fn pair(&mut self, length: f64, cell: f64) {
         let Self {
             grains,
             pairs,
@@ -323,22 +371,6 @@ impl Granular {
             ..
         } = self;
         pairs.clear();
-        let widest = taking_part
-            .iter()
-            .map(|&index| grains[index].radius)
-            .fold(0.0, f64::max);
-        let fastest = taking_part
-            .iter()
-            .map(|&index| super::length(grains[index].velocity))
-            .fold(0.0, f64::max);
-        let cell = 2.0 * widest * (1.0 + PAIR_MARGIN) + 2.0 * fastest * length;
-        cells.clear();
-        cells.extend(
-            taking_part
-                .iter()
-                .map(|&index| (cell_of(grains[index].position, cell), index)),
-        );
-        cells.sort_unstable();
         for &first in taking_part.iter() {
             let one = &grains[first];
             let (column, row) = cell_of(one.position, cell);
@@ -392,6 +424,8 @@ impl World {
         granular.taking_part.extend(
             (0..granular.grains.len()).filter(|&index| granular.grains[index].present(end)),
         );
+        let (cell, farthest) = granular.grid(length);
+        let mut nearby = Vec::new();
 
         let Granular {
             grains,
@@ -400,6 +434,7 @@ impl World {
             near_inside,
             insides,
             taking_part,
+            cells,
             ..
         } = granular;
         walls.clear();
@@ -413,7 +448,10 @@ impl World {
                 .expect("a hull has corners");
                 let slot = walls.len();
                 let mut met = false;
-                for &grain_index in taking_part.iter() {
+                nearby.clear();
+                nearby.extend(wall_candidates(cells, cell, bounds, farthest + speed));
+                nearby.sort_unstable();
+                for &grain_index in &nearby {
                     let grain = &mut grains[grain_index];
                     let carrier = grain
                         .contained
@@ -474,7 +512,7 @@ impl World {
                 near_inside.push((index, container));
             }
         }
-        granular.pair(length);
+        granular.pair(length, cell);
     }
 
     /// Wakes the grains of each container that turned or shook, over a frame of `length` seconds,

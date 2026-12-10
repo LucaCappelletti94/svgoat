@@ -744,14 +744,22 @@ impl World {
     /// Leaves every pair of bodies of different groups that overlap now out of contact until
     /// they come apart, among pairs holding a body of `groups`, or every pair when empty.
     pub(crate) fn exclude_overlapping(&mut self, groups: &[usize]) {
-        for first in 0..self.bodies.len() {
-            for second in first + 1..self.bodies.len() {
-                if !groups.is_empty()
-                    && !groups.contains(&self.bodies[first].group)
-                    && !groups.contains(&self.bodies[second].group)
+        let members: Vec<usize> = self
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| groups.is_empty() || groups.contains(&body.group))
+            .map(|(index, _)| index)
+            .collect();
+        for &member in &members {
+            for other in 0..self.bodies.len() {
+                if other == member
+                    || (other < member
+                        && (groups.is_empty() || groups.contains(&self.bodies[other].group)))
                 {
                     continue;
                 }
+                let (first, second) = (member.min(other), member.max(other));
                 if self.may_touch(first, second) && self.overlap(first, second) {
                     self.excluded.insert((first, second));
                 }
