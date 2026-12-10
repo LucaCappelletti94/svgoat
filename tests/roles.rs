@@ -11,6 +11,14 @@ use svgoat::{
     StandardScene, SvgAsset, Theme,
 };
 
+#[test]
+fn translucent_literals_are_outside_the_theme() {
+    assert!(matches!(
+        theme().resolve("#1A1A1A80", true, &str::to_owned),
+        Err(PaintError::NotInTheme(_))
+    ));
+}
+
 const FLOWER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
   <g id="body" stroke="role:ink" fill="role:ink/40">
     <rect id="pot" x="10" y="30" width="20" height="10"/>

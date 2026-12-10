@@ -32,8 +32,8 @@ pub enum XmlError {
     /// The parser rejected the text.
     #[error("invalid XML: {0}")]
     Syntax(String),
-    /// The root element is not `<svg>`.
-    #[error("root element is `{0}`, expected `svg`")]
+    /// The root element is outside the SVG namespace or is not `<svg>`.
+    #[error("root element is `{0}`, expected `svg` in the SVG namespace")]
     NotSvg(String),
     /// The document has more nodes than [`NODES_LIMIT`].
     #[error("document has more than {0} nodes")]
@@ -227,7 +227,7 @@ impl Element {
                 },
             )?;
         let root = document.root_element();
-        if root.tag_name().name() != "svg" {
+        if root.tag_name().name() != "svg" || root.tag_name().namespace() != Some(SVG_NS) {
             return Err(XmlError::NotSvg(root.tag_name().name().to_owned()));
         }
         Ok(convert(root))
@@ -322,7 +322,8 @@ fn convert(node: roxmltree::Node<'_, '_>) -> Element {
                 element.children.push(Node::Element(convert(child)));
             }
         } else if let Some(text) = child.text().filter(|_| child.is_text())
-            && !text.trim().is_empty()
+            && (!text.trim().is_empty()
+                || matches!(element.name.as_str(), "text" | "tspan" | "textPath"))
         {
             element.children.push(Node::Text(text.to_owned()));
         }
@@ -388,6 +389,25 @@ impl fmt::Display for Svg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_run_separators_survive_parsing() {
+        let root = Element::parse(r#"<svg xmlns="http://www.w3.org/2000/svg"><text><tspan>a</tspan> <tspan>b</tspan></text></svg>"#).unwrap();
+        assert_eq!(
+            root.to_string(),
+            "<svg><text><tspan>a</tspan> <tspan>b</tspan></text></svg>"
+        );
+    }
+
+    #[test]
+    fn root_requires_the_svg_namespace() {
+        for text in [
+            r#"<svg><rect width="5" height="5"/></svg>"#,
+            r#"<svg xmlns="urn:other"/>"#,
+        ] {
+            assert!(Element::parse(text).is_err());
+        }
+    }
 
     #[test]
     fn round_trips_and_drops_foreign_namespaces() {

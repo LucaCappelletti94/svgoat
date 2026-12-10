@@ -228,24 +228,49 @@ const ROOT_ATTRIBUTES: &[&str] = &[
 pub(crate) fn check(root: &mut Element) -> Result<(), AssetError> {
     drop_inert(root);
     let mut ids = BTreeSet::new();
-    root.walk(&mut |element| {
-        if let Some(id) = element.id()
-            && !id.starts_with("anchor-")
-        {
-            ids.insert(id.to_owned());
-        }
-    });
+    referenceable_ids(root, &mut ids);
     let mut offences = Vec::new();
+    let mut arc_budget = ARC_PIECES;
     for (name, value) in &root.attrs {
         if !ROOT_ATTRIBUTES.contains(&name.as_str()) {
-            check_attribute(root, name, value, &ids, &root.name, &mut offences);
+            check_attribute(
+                root,
+                name,
+                value,
+                &ids,
+                &root.name,
+                &mut offences,
+                &mut arc_budget,
+            );
         }
     }
-    check_children(root, &root.name, &ids, &mut offences);
+    check_children(root, &root.name, &ids, &mut offences, &mut arc_budget);
+    if offences.is_empty() && !crate::asset::geometry_within_budget(root) {
+        offences.push(Offence {
+            path: root.name.clone(),
+            kind: OffenceKind::GeometryBudget,
+        });
+    }
     if offences.is_empty() {
         Ok(())
     } else {
         Err(AssetError::Unsafe(offences))
+    }
+}
+
+/// Collects ids outside marker subtrees removed by asset loading.
+fn referenceable_ids(element: &Element, ids: &mut BTreeSet<String>) {
+    if let Some(id) = element.id() {
+        if ["anchor", "spine"]
+            .iter()
+            .any(|kind| crate::asset::marker_name(id, kind).is_some())
+        {
+            return;
+        }
+        ids.insert(id.to_owned());
+    }
+    for child in element.elements() {
+        referenceable_ids(child, ids);
     }
 }
 
@@ -287,6 +312,7 @@ fn check_children(
     path: &str,
     ids: &BTreeSet<String>,
     offences: &mut Vec<Offence>,
+    arc_budget: &mut f64,
 ) {
     let children: Vec<&Element> = element
         .children
@@ -318,9 +344,9 @@ fn check_children(
             continue;
         }
         for (name, value) in &child.attrs {
-            check_attribute(child, name, value, ids, &child_path, offences);
+            check_attribute(child, name, value, ids, &child_path, offences, arc_budget);
         }
-        check_children(child, &child_path, ids, offences);
+        check_children(child, &child_path, ids, offences, arc_budget);
     }
 }
 
@@ -332,6 +358,7 @@ fn check_attribute(
     ids: &BTreeSet<String>,
     path: &str,
     offences: &mut Vec<Offence>,
+    arc_budget: &mut f64,
 ) {
     let kind = if name == "style" {
         for declaration in value
@@ -366,7 +393,7 @@ fn check_attribute(
             reference(name, value)
         }
     } else if ATTRIBUTES.contains(&name) || PROPERTIES.contains(&name) {
-        if name == "d" && element.name == "path" && arc_too_large(value) {
+        if name == "d" && element.name == "path" && arc_too_large(value, arc_budget) {
             OffenceKind::OversizedArc
         } else if value_stays_inside(value, ids) {
             return;
@@ -395,10 +422,8 @@ const ARC_PIECES: f64 = 65_536.0;
 /// Must match the tolerance `svgtypes::SimplifyingPathParser` flattens arcs with.
 const ARC_TOLERANCE: f64 = 0.1;
 
-/// Whether an arc of the path data `data` flattens into more than [`ARC_PIECES`] cubic curves
-/// in `svgtypes::SimplifyingPathParser`, counted as `kurbo::Arc::append_iter` counts them.
-/// The walk reproduces the parser's current point, arcs included.
-fn arc_too_large(data: &str) -> bool {
+/// Whether any arc exceeds the parser's cubic expansion budget.
+fn arc_too_large(data: &str, remaining: &mut f64) -> bool {
     use svgtypes::PathSegment as Segment;
     let mut current = kurbo::Point::ZERO;
     let mut start = current;
@@ -452,9 +477,11 @@ fn arc_too_large(data: &str) -> bool {
                 let per_turn = (1.1163 * arc.radii.x.max(arc.radii.y) / ARC_TOLERANCE)
                     .powf(1.0 / 6.0)
                     .max(3.999_999);
-                if per_turn * arc.sweep_angle.abs() / std::f64::consts::TAU > ARC_PIECES {
+                let pieces = (per_turn * arc.sweep_angle.abs() / std::f64::consts::TAU).ceil();
+                if !pieces.is_finite() || pieces > *remaining {
                     return true;
                 }
+                *remaining -= pieces;
                 arc.to_cubic_beziers(ARC_TOLERANCE, |_, _, point| current = point);
                 current
             }

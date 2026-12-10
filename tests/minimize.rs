@@ -9,6 +9,33 @@ use svgoat::{
     xml::Element,
 };
 
+#[test]
+fn referenced_shapes_preserve_explicit_inherited_widths() {
+    for shape in [
+        r##"<path id="dot" stroke="#000" stroke-width="3" d="M0 0L1 0"/>"##,
+        r##"<g id="dot"><path stroke="#000" stroke-width="3" d="M0 0L1 0"/></g>"##,
+    ] {
+        let mut root = Element::parse(&format!(r##"<svg xmlns="http://www.w3.org/2000/svg"><g stroke-width="3">{shape}</g><g stroke-width="1"><use href="#dot" y="5"/></g></svg>"##)).unwrap();
+        root.name = "g".into();
+        let timeline = Timeline {
+            view_box: Rect::new(0.0, 0.0, 10.0, 10.0),
+            duration: 0.0,
+            defs: Vec::new(),
+            root,
+            tracks: BTreeMap::new(),
+        };
+        let rendered = compile::frame(&timeline, 0.0, &RenderCtx::default());
+        let root = Element::parse(rendered.as_str()).unwrap();
+        let referenced = root.find("svgoat-dot").unwrap();
+        let shape = if referenced.name == "g" {
+            referenced.elements().next().unwrap()
+        } else {
+            referenced
+        };
+        assert_eq!(shape.get("stroke-width"), Some("3"));
+    }
+}
+
 /// Seconds the fixture plays.
 const DURATION: f64 = 2.0;
 

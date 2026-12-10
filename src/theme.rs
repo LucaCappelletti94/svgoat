@@ -281,6 +281,9 @@ impl Theme {
         let parsed: svgtypes::Color = value
             .parse()
             .map_err(|_| PaintError::NotInTheme(value.to_owned()))?;
+        if parsed.alpha != 255 {
+            return Err(PaintError::NotInTheme(value.to_owned()));
+        }
         let color = Color::new(parsed.red, parsed.green, parsed.blue);
         let (name, _) = self
             .spec
