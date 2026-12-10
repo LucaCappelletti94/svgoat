@@ -5582,7 +5582,8 @@ impl<'a> Compositor<'a> {
     fn check_bounds(&mut self) {
         let times = self.sample_times();
         let mut found = Vec::new();
-        let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
+        let tracks = self.slot_tracks();
+        let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
         for (index, placed) in self.instances.iter().enumerate() {
             if self.undrawn(index) {
                 continue;

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
+use std::rc::Rc;
 
 use super::Mechanics;
 use super::world::{Body, Joint, Placing, World, intersection};
@@ -976,7 +977,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         .collect();
     if mechanics.hold.is_none() {
         let root = rig.root();
-        world.bodies[root].keyed = Some(Vec::new());
+        world.bodies[root].keyed = Some(Rc::default());
     }
     // Where each sprung joint sits and how stiff it is.
     let mut sprung: BTreeMap<usize, (Point, f64)> = BTreeMap::new();
@@ -1044,7 +1045,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         );
         body.group = instance;
         body.instance = instance;
-        body.keyed = Some(Vec::new());
+        body.keyed = Some(Rc::default());
         world.bodies.push(body);
         let root = rig.root();
         let mut joint = pinned(anchor, root, pivot, &world.bodies);

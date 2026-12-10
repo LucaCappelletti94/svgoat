@@ -1060,7 +1060,10 @@ fn slosh(
         if let Some(shape) = &shape {
             pushes.extend(stirring(vessels, source, &held.dipped, shape, time));
         }
-        let ahead = held.ahead(sloshed, time, amount);
+        let ahead = shape
+            .as_ref()
+            .filter(|shape| shape.swings())
+            .and_then(|_| held.ahead(sloshed, time, amount));
         held.advance(
             sloshed,
             (shape.as_ref(), ahead.as_ref()),

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::rc::Rc;
 
 use crate::geom::Point;
 
@@ -86,7 +87,7 @@ pub(crate) struct Body {
     pub(crate) spin: f64,
     previous: Placing,
     /// Placings the scene keys at each frame boundary, followed exactly while present.
-    pub(crate) keyed: Option<Vec<Placing>>,
+    pub(crate) keyed: Option<Rc<[Placing]>>,
     /// Bodies of one group never touch each other.
     pub(crate) group: usize,
     /// Instance whose drawing the body is part of, for wind.
@@ -724,7 +725,7 @@ impl World {
         let mut anchor = Body::new(1.0, 1.0, placing.position, placing, Vec::new());
         anchor.group = pulled.group;
         anchor.instance = pulled.instance;
-        anchor.keyed = Some(vec![placing; frames + 1]);
+        anchor.keyed = Some(vec![placing; frames + 1].into());
         self.bodies.push(anchor);
         self.joints.push(Joint {
             parent: self.bodies.len() - 1,
@@ -2199,7 +2200,7 @@ mod tests {
             angle: 0.0,
         };
         let mut body = Body::new(1.0, 1.0, position, placing, hulls);
-        body.keyed = keyed.then(|| vec![placing]);
+        body.keyed = keyed.then(|| vec![placing].into());
         body
     }
 
