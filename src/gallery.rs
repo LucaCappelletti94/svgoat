@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn gallery_paints_preserve_theme_variables() {
         let mut drawing = Element::new("rect");
-        drawing.set("fill", "role:ink");
+        drawing.set("fill", "slot:accent");
         drawing.set("style", "stroke:role:paper");
         resolve_paints(&mut drawing, &paint_theme(), &|_| {
             String::from(UNBOUND_SLOT)
