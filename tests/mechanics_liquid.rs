@@ -517,3 +517,14 @@ fn a_liquid_in_a_hinged_part_of_a_modelled_instance_sloshes_as_the_part_swings()
     assert!(swung > 5.0, "the cup swings by {swung} degrees");
     assert!(timeline.tracks["lamp--surface-liquid"].reshapes());
 }
+
+#[test]
+fn a_scene_of_no_length_keeps_a_modelled_beaker_as_full_as_it_starts() {
+    let built = scene(beaker(0.6, Liquid::default()), None, 0.0).expect("The scene builds.");
+    let exit = &built.output.exit_state().instances["beaker"];
+    assert!(
+        (exit.parts["liquid"].scale_y - 0.6).abs() < 1e-9,
+        "{:?}",
+        exit.parts
+    );
+}
