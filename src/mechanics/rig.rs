@@ -671,10 +671,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let density = mechanics.density_of(shape.part.as_deref());
         let own_region = rig.regions.contains_key(&shape.part);
         let cell = spacing * spacing;
-        let mut y = top + spacing / 2.0;
-        while y < bottom {
-            let mut x = left + spacing / 2.0;
-            while x < right {
+        let offsets = |extent: f64| {
+            (0..)
+                .map(move |index| (real(index) + 0.5) * spacing)
+                .take_while(move |offset| *offset < extent)
+        };
+        for y in offsets(height).map(|offset| top + offset) {
+            for x in offsets(width).map(|offset| left + offset) {
                 let point = Point::new(x, y);
                 if ((shape.filled && inside(corners.iter().map(Vec::as_slice), point))
                     || (half > 0.0 && near(&runs, point, half)))
@@ -699,9 +702,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                             .push((spine.arc(point), cell));
                     }
                 }
-                x += spacing;
             }
-            y += spacing;
         }
         let longest = rig.regions[&shape.part.clone().filter(|_| own_region)]
             .spine
@@ -1118,6 +1119,44 @@ fn swing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_shape_rigging_terminates() {
+        use crate::asset::{Asset, SvgAsset, drawn_shapes};
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let asset = SvgAsset::parse(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+<circle id="anchor-origin" cx="120" cy="220" r="1"/>
+<rect x="1e17" y="0" width="12" height="12" fill="role:ink"/>
+<rect x="0" y="1e17" width="12" height="12" fill="role:ink"/></svg>"#,
+            )
+            .expect("The drawing parses.");
+            let mut world = World::default();
+            let rigged = rig(
+                &mut world,
+                &Drawing {
+                    info: asset.info(),
+                    shapes: &drawn_shapes(&asset.render()),
+                    mechanics: &Mechanics::default(),
+                    placement: Affine::default(),
+                    separate: &BTreeSet::new(),
+                    absent: &BTreeSet::new(),
+                    instance: 0,
+                    piece: None,
+                },
+            )
+            .is_ok();
+            sender.send(rigged).ok();
+        });
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok(),
+            "rigging never ends"
+        );
+    }
 
     #[test]
     fn a_spine_bent_at_one_joint_turns_evenly_between_the_middles_of_the_segments_it_joins() {

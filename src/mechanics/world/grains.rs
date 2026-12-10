@@ -388,7 +388,6 @@ impl World {
         granular.taking_part.extend(
             (0..granular.grains.len()).filter(|&index| granular.grains[index].present(end)),
         );
-        granular.pair(length);
 
         let Granular {
             grains,
@@ -471,6 +470,7 @@ impl World {
                 near_inside.push((index, container));
             }
         }
+        granular.pair(length);
     }
 
     /// Wakes the grains of each container that turned or shook, over a frame of `length` seconds,
@@ -1082,6 +1082,33 @@ mod tests {
             let time = frame as f64 * World::FRAME;
             world.frame(time, World::FRAME, frame);
         }
+    }
+
+    #[test]
+    fn body_woken_grain_collides_with_sleeping_neighbour() {
+        let mut world = World::default();
+        let mut pusher = body_at(
+            Point::new(-4.0, 0.0),
+            1000.0,
+            vec![vec![
+                Point::new(-2.0, -2.0),
+                Point::new(2.0, -2.0),
+                Point::new(2.0, 2.0),
+                Point::new(-2.0, 2.0),
+            ]],
+            None,
+        );
+        pusher.velocity = Point::new(600.0, 0.0);
+        world.bodies.push(pusher);
+        let mut struck = grain_at(Point::new(-1.0, 0.0), 0.0);
+        struck.lay_asleep(None);
+        let mut beyond = grain_at(Point::new(1.0, 0.0), 0.0);
+        beyond.lay_asleep(None);
+        world.granular.grains.extend([struck, beyond]);
+        play(&mut world, 1);
+        let grains = &world.granular.grains;
+        let apart = length(sub(grains[1].position, grains[0].position));
+        assert!(apart > 1.5, "the grains overlap by {}", 2.0 - apart);
     }
 
     #[test]

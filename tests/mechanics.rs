@@ -1110,9 +1110,9 @@ fn a_part_cut_off_while_pulled_hangs_on_the_pull_until_it_lets_go() {
     assert!(fallen > 50.0, "the berry falls by {fallen} once let go");
 }
 
-/// A stem 90 units tall on its foot that bends along its spine and bears a round head 20 units
-/// past its paint, turning about the middle of the head, where the stem marks `tip`. The stem
-/// marks its top `top`.
+/// A stem 90 units tall on its foot that bends along its spine and bears a round head centred 20
+/// units past its paint and drawn 2 units into it, turning about the middle of the head, where the
+/// stem marks `tip`. The stem marks its top `top`.
 fn sprout() -> SvgAsset {
     SvgAsset::parse(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
@@ -1121,7 +1121,7 @@ fn sprout() -> SvgAsset {
 <g id="part-stem"><path d="M117 220L117 130L123 130L123 220Z" fill="role:ink"/>
 <path id="spine-stem" d="M120 220L120 130" fill="none"/>
 <circle id="anchor-tip" cx="120" cy="110" r="1"/><circle id="anchor-top" cx="120" cy="130" r="1"/>
-<g id="part-head"><circle cx="120" cy="110" r="20" fill="role:ink"/></g></g>
+<g id="part-head"><circle cx="120" cy="110" r="22" fill="role:ink"/></g></g>
 </svg>"#,
     )
     .expect("The sprout parses.")
