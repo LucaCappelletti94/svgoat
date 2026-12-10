@@ -183,12 +183,10 @@ impl Channel {
     /// Times between which the value changes, `None` when constant.
     #[must_use]
     pub fn active_span(&self) -> Option<(f64, f64)> {
-        let changing: Vec<&[Key]> = self
-            .keys
-            .windows(2)
-            .filter(|pair| (pair[0].value - pair[1].value).abs() >= 1e-9)
-            .collect();
-        Some((changing.first()?[0].time, changing.last()?[1].time))
+        let changing = |pair: &[Key]| (pair[0].value - pair[1].value).abs() >= 1e-9;
+        let first = self.keys.windows(2).position(changing)?;
+        let last = self.keys.windows(2).rposition(changing)?;
+        Some((self.keys[first].time, self.keys[last + 1].time))
     }
 
     /// The key pair surrounding an interval, when that interval lies inside one segment.
