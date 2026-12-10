@@ -139,15 +139,16 @@ pub struct Carried {
     pub paint: String,
 }
 
-/// A mass of grains a liquid takes up into the solid it carries, grain by grain as each lies
-/// under the liquid while stirred, by its container shaken or by bodies moving through it.
+/// A mass of grains a liquid takes up into the solid it carries, grain by grain from the top of
+/// the heap down while the liquid is stirred, by its container shaken or by bodies moving through
+/// it. A grain counts its stirring only while no grain of the mass under the liquid lies over it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Uptake {
     /// Id of the instance of the mass, lying inside the container of the liquid.
     pub mass: String,
-    /// Seconds a grain under the liquid moves while the liquid is stirred before the liquid takes
-    /// it up.
+    /// Seconds a grain of the mean area of the mass moves under the stirred liquid with no grain
+    /// over it before the liquid takes it up, a grain of another area taking them in proportion.
     pub seconds: f64,
 }
 

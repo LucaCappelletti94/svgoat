@@ -10,6 +10,9 @@ use crate::mechanics::rig::carried;
 
 use super::{Body, World, length, scaled, sub, turned};
 
+/// Share of the pull of gravity by which a container speeding up shakes the liquid in it.
+const SHAKEN: f64 = 0.25;
+
 /// Where a liquid sits in the world.
 #[derive(Debug, Clone)]
 pub(crate) struct Holder {
@@ -46,6 +49,9 @@ struct Readied {
     region: Vec<Point>,
     /// Push per square scene unit lying under the surface, turned back likewise.
     lift: Point,
+    /// Whether the container speeds up, other than by whirling, by more than [`SHAKEN`] of the
+    /// pull of gravity.
+    shaken: bool,
 }
 
 /// A liquid in a container of the world.
@@ -137,7 +143,8 @@ impl Pool {
             (bent(older, old, now), carrier.spin)
         };
         let whirled = self.boundaries[frame.min(self.boundaries.len() - 1)].1;
-        let pull = Pull::new(self.liquid.gravity, sub(acceleration, whirled), turn);
+        let speeding = sub(acceleration, whirled);
+        let pull = Pull::new(self.liquid.gravity, speeding, turn);
         let frame_map = map(carrier.placing);
         let amount = self.boundaries[frame.min(self.boundaries.len() - 1)].0;
         self.pack(amount, &frame_map, &pull);
@@ -196,6 +203,7 @@ impl Pool {
             bed,
             region,
             lift,
+            shaken: length(speeding) > SHAKEN * self.liquid.gravity,
         });
     }
 
@@ -285,10 +293,16 @@ impl Pool {
         ))
     }
 
-    /// Whether the liquid swings at the frame boundary last readied, as a container shaken or
-    /// bodies pushing through it stir it.
+    /// Whether the liquid is stirred at the frame boundary last readied, swinging as bodies
+    /// pushing through it or its container moving stir it, or shaken.
     pub(crate) fn stirred(&self) -> bool {
-        self.swing().is_some()
+        self.readied.as_ref().is_some_and(|readied| readied.shaken) || self.swing().is_some()
+    }
+
+    /// Unit vector in the scene from the straight surface of the liquid into it.
+    pub(crate) fn down(&self) -> Point {
+        let (sin, cos) = self.motion.angle().sin_cos();
+        Point::new(cos, sin)
     }
 
     /// Corners in the scene of a polygon whose overlap with the inside is the liquid at the frame

@@ -116,15 +116,31 @@ fn powder(count: u32) -> InstanceSpec {
         .mechanics(Mechanics::default())
 }
 
+/// How the tube is stirred.
+#[derive(Clone, Copy, PartialEq)]
+enum Stir {
+    Still,
+    /// Shaken with nothing in its liquid but the powder.
+    Shaken,
+    /// Shaken with three heavy discs in it.
+    ShakenWithDiscs,
+}
+
 /// The tube 0.45 deep in `liquid` with its lid and a powder of 40 grains in it, and three heavy
 /// discs when `shaken`, which moves the tube and lid 5 units up and down eight times a second
 /// from 0.5 s to 3 s of a scene of 4 s.
 fn scene(liquid: Liquid, shaken: bool) -> Built<StandardScene> {
-    filled(liquid, 0.45, 40, shaken)
+    let stir = if shaken {
+        Stir::ShakenWithDiscs
+    } else {
+        Stir::Still
+    };
+    filled(liquid, 0.45, 40, stir)
 }
 
-/// The scene of [`scene`] with the tube `depth` deep and a powder of `count` grains.
-fn filled(liquid: Liquid, depth: f64, count: u32, shaken: bool) -> Built<StandardScene> {
+/// The scene of [`scene`] with the tube `depth` deep, a powder of `count` grains and stirred
+/// as `stir` says.
+fn filled(liquid: Liquid, depth: f64, count: u32, stir: Stir) -> Built<StandardScene> {
     let registry = registry();
     let theme = theme();
     let tube = InstanceSpec::new("tube", "tube", [120.0, 206.0])
@@ -147,7 +163,7 @@ fn filled(liquid: Liquid, depth: f64, count: u32, shaken: bool) -> Built<Standar
     .instance_spec(tube)
     .instance_spec(InstanceSpec::new("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()))
     .instance_spec(powder(count));
-    if shaken {
+    if stir == Stir::ShakenWithDiscs {
         for (id, at) in [
             ("disc-0", [120.0, 188.0]),
             ("disc-1", [113.5, 175.5]),
@@ -160,6 +176,8 @@ fn filled(liquid: Liquid, depth: f64, count: u32, shaken: bool) -> Built<Standar
                 )
                 .step("release", &[id], 0.0, 0.0, Params::new());
         }
+    }
+    if stir != Stir::Still {
         let quarter = 1.0 / 32.0;
         let (mut instant, mut offset, mut heading) = (0.5, 0.0, -1.0);
         while instant + 2.0 * quarter <= 3.0 {
@@ -289,6 +307,49 @@ fn the_grains_and_the_solid_taken_up_keep_their_area() {
 }
 
 #[test]
+fn a_deep_liquid_takes_up_its_powder_grain_by_grain() {
+    let built = filled(extracting(STIRRED_SECONDS), 0.7, 200, Stir::ShakenWithDiscs);
+    let track = &built.output.timeline().tracks["tube--turbid-liquid"];
+    let veils: Vec<f64> = (0..=240)
+        .map(|frame| track.pose_at(f64::from(frame) / 60.0).opacity)
+        .collect();
+    let deepest = veils.iter().copied().fold(0.0, f64::max);
+    assert!(deepest > 0.1, "{deepest}");
+    let steepest = veils
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold(0.0, f64::max);
+    assert!(steepest < deepest / 4.0, "{steepest} of {deepest}");
+    let shows = veils.iter().position(|&veil| veil > 0.0);
+    let most = veils.iter().position(|&veil| veil >= 0.9 * deepest);
+    assert!(
+        shows
+            .zip(most)
+            .is_some_and(|(shows, most)| most - shows >= 30),
+        "{shows:?} {most:?}"
+    );
+}
+
+#[test]
+fn a_tube_shaken_without_bodies_in_it_takes_up_its_powder() {
+    let built = filled(extracting(STIRRED_SECONDS), 0.45, 40, Stir::Shaken);
+    let left = grains_left(&built);
+    assert!(left < 40, "{left}");
+}
+
+#[test]
+fn a_liquid_under_the_top_of_its_powder_takes_up_what_it_covers() {
+    let built = filled(
+        extracting(STIRRED_SECONDS),
+        0.25,
+        300,
+        Stir::ShakenWithDiscs,
+    );
+    let left = grains_left(&built);
+    assert!(left < 300, "{left}");
+}
+
+#[test]
 fn the_veil_and_the_tint_deepen_as_the_liquid_takes_up_the_powder() {
     let built = scene(extracting(STIRRED_SECONDS), true);
     let tracks = &built.output.timeline().tracks;
@@ -316,9 +377,9 @@ fn the_veil_and_the_tint_deepen_as_the_liquid_takes_up_the_powder() {
 fn a_liquid_takes_up_no_more_powder_than_it_can_hold() {
     let clear = Liquid {
         extract: None,
-        ..extracting(STIRRED_SECONDS)
+        ..extracting(0.03)
     };
-    let built = filled(clear, 0.2, 160, true);
+    let built = filled(clear, 0.2, 160, Stir::ShakenWithDiscs);
     let left = grains_left(&built);
     assert!(0 < left && left < 160, "{left}");
     let tube = &built.output.exit_state().instances["tube"];
