@@ -693,6 +693,78 @@ fn a_settled_jar_jolted_keeps_its_clear_liquid_clear() {
     }
 }
 
+/// Height in the jar's units of the top of the outline the track `name` holds at `time`, at `x`
+/// across the jar.
+fn top(built: &Built<StandardScene>, name: &str, time: f64, x: f64) -> f64 {
+    let outline = built.output.timeline().tracks[name]
+        .outline_at(time)
+        .expect("The track holds an outline.");
+    outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .filter(|(from, to)| (to.x - from.x).abs() > 1e-9 && (from.x - x) * (to.x - x) <= 0.0)
+        .map(|(from, to)| from.y + (to.y - from.y) * (x - from.x) / (to.x - from.x))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The jar `instance` jolted sideways, with the tops of its surface and of its veil at every
+/// tenth of a second and at nine places across its inside.
+fn jolted(instance: InstanceSpec) -> Vec<[f64; 2]> {
+    let built = scene(
+        2,
+        [instance],
+        &[(
+            "move",
+            &["jar"],
+            0.2,
+            0.5,
+            Params::new().with("by", [80.0, 0.0]),
+        )],
+    );
+    (0..=20)
+        .flat_map(|tenth| (0..=8).map(move |step| (f64::from(tenth) / 10.0, step)))
+        .map(|(time, step)| {
+            let x = 4.0 + 4.0 * f64::from(step);
+            ["jar--surface-liquid", "jar--turbid-liquid"].map(|name| top(&built, name, time, x))
+        })
+        .collect()
+}
+
+#[test]
+fn a_liquid_turbid_up_to_its_surface_veils_its_crests_and_troughs() {
+    let tops = jolted(jar().liquid(still()));
+    let waved = tops
+        .chunks(9)
+        .map(|across| {
+            let (left, right) = (across[0][0], across[8][0]);
+            across
+                .iter()
+                .zip(0_u8..)
+                .map(|([surface, _], step)| {
+                    let straight = left + (right - left) * f64::from(step) / 8.0;
+                    (surface - straight).abs()
+                })
+                .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max);
+    assert!(waved > 2.0, "{waved}");
+    for [surface, veil] in tops {
+        near(veil, surface, 0.03);
+    }
+}
+
+#[test]
+fn a_thin_clear_layer_keeps_the_veil_under_the_waving_surface() {
+    let tops = jolted(turbid(0.08, 0.3));
+    let clear_depth = 0.02 * 52.0;
+    for [surface, veil] in &tops[..9] {
+        near(veil - surface, clear_depth, 0.03);
+    }
+    for [surface, veil] in tops {
+        assert!(surface - 0.03 <= veil, "{surface} {veil}");
+    }
+}
+
 #[test]
 fn a_jar_let_go_of_by_a_rotor_that_stopped_keeps_its_liquid_swinging() {
     let [rotor, jar] = mounted();
