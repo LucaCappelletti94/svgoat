@@ -748,3 +748,228 @@ fn releasing_a_part_its_asset_declares_but_never_draws_fails() {
         "{built:?}"
     );
 }
+
+const BADGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+  <rect width="10" height="10" fill="role:ink"/>
+  <circle id="anchor-origin" cx="5" cy="5" r="1"/>
+  <circle id="anchor-display" cx="5" cy="0" r="1"/>
+</svg>"#;
+
+fn placeholder() -> svgoat::PlaceholderSpec {
+    svgoat::PlaceholderSpec {
+        key: "load.mass".into(),
+        unit: String::new(),
+        display: svgoat::scene::DisplayStyle::Lcd,
+        instance: Some("tag".into()),
+        anchor: None,
+        at: None,
+        scale: 1.0,
+    }
+}
+
+#[test]
+fn placeholder_follows_instance_through_release() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset("badge", SvgAsset::parse(BADGE).unwrap());
+    let values = svgoat::Values::new().with("load.mass", svgoat::Value::Number(4242.5));
+    let scene = SceneBuilder::new("label", VIEW, Duration::from_secs(2), &registry, &theme)
+        .values(&values)
+        .instance_spec(stand())
+        .instance_spec(InstanceSpec::new("tag", "badge", [0.0, 0.0]).attach("stand", "tip"))
+        .step("release", &["tag"], 1.0, 1.0, Params::new())
+        .placeholder(placeholder())
+        .build()
+        .unwrap()
+        .output;
+    let root = &scene.timeline().root;
+    let free = root.find("tag").unwrap();
+    assert!(
+        free.to_string().contains("4242"),
+        "placeholder left in tag--held1"
+    );
+    assert!(
+        root.find("tag--held1")
+            .unwrap()
+            .to_string()
+            .contains("4242")
+    );
+    assert_eq!(scene.entry_state().overlays, scene.exit_state().overlays);
+}
+
+#[test]
+fn placeholder_size_independent_of_scale_source() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset("badge", SvgAsset::parse(BADGE).unwrap());
+    let values = svgoat::Values::new().with("load.mass", svgoat::Value::Number(1.0));
+    let transform = |scene: &dyn Scene| {
+        let overlay = scene.timeline().root.find("tag--ov0").unwrap();
+        overlay
+            .elements()
+            .next()
+            .unwrap()
+            .get("transform")
+            .unwrap()
+            .to_owned()
+    };
+    let free = SceneBuilder::new("free", VIEW, Duration::from_secs(1), &registry, &theme)
+        .values(&values)
+        .instance_spec(InstanceSpec::new("tag", "badge", [100.0, 100.0]).scale(2.0))
+        .placeholder(placeholder())
+        .build()
+        .unwrap()
+        .output;
+    let attached = SceneBuilder::new("attached", VIEW, Duration::from_secs(1), &registry, &theme)
+        .values(&values)
+        .instance_spec(stand())
+        .instance_spec(InstanceSpec::new("tag", "badge", [0.0, 0.0]).attach("stand", "top"))
+        .placeholder(placeholder())
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(transform(&free), transform(&attached));
+}
+
+#[test]
+fn overlapping_moves_report_each_property_once() {
+    let (registry, theme) = (registry(), theme());
+    let to = |x: f64, y: f64| Params::new().with("to", [x, y]);
+    let built = SceneBuilder::new("busy", VIEW, Duration::from_secs(3), &registry, &theme)
+        .instance("tag", "tag", [100.0, 150.0])
+        .step("move", &["tag"], 0.0, 2.0, to(200.0, 200.0))
+        .step("move", &["tag"], 0.5, 2.5, to(250.0, 100.0))
+        .step("move", &["tag"], 1.0, 3.0, to(300.0, 250.0))
+        .build()
+        .unwrap();
+    let conflicts: Vec<_> = built
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == svgoat::DiagnosticCode::PropertyConflict)
+        .collect();
+    assert_eq!(conflicts.len(), 2);
+    for conflict in conflicts {
+        assert!(conflict.message.starts_with("steps 0 and 1 "));
+    }
+}
+
+#[test]
+fn unknown_parent_asset_reported_as_such() {
+    let (registry, theme) = (registry(), theme());
+    let error = SceneBuilder::new("orphan", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "tip"))
+        .instance_spec(InstanceSpec::new("stand", "no-such-asset", [100.0, 200.0]))
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(&error, BuildError::UnknownAsset { name, .. } if name == "no-such-asset"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn placeholders_follow_repeated_containment_and_release() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset("badge", SvgAsset::parse(BADGE).unwrap());
+    registry.register_asset(
+        "jar",
+        SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+      <defs><path id="inside" d="M4 -40H36V56H4Z"/></defs>
+      <rect x="2" y="10" width="36" height="48" fill="role:ink"/>
+      <g id="front"><rect x="2" y="30" width="36" height="28" fill="role:paper"/></g>
+      <circle id="anchor-mouth" cx="20" cy="10" r="1"/>
+      <circle id="anchor-inside" cx="20" cy="56" r="1"/>
+    </svg>"#,
+        )
+        .unwrap(),
+    );
+    let values = svgoat::Values::new().with("load.mass", svgoat::Value::Number(4242.5));
+    for animation in ["contain", "place-into"] {
+        let scene = SceneBuilder::new("swaps", VIEW, Duration::from_secs(4), &registry, &theme)
+            .values(&values)
+            .instance("tag", "badge", [100.0, 100.0])
+            .instance("jar", "jar", [200.0, 200.0])
+            .step(animation, &["tag", "jar"], 0.5, 1.0, Params::new())
+            .step("release", &["tag"], 2.0, 2.0, Params::new())
+            .step(animation, &["tag", "jar"], 2.5, 3.0, Params::new())
+            .placeholder(placeholder())
+            .build()
+            .unwrap()
+            .output;
+        let timeline = scene.timeline();
+        for key in ["tag", "tag--held1", "tag--held2", "tag--held3"] {
+            assert!(
+                timeline
+                    .root
+                    .find(key)
+                    .unwrap()
+                    .to_string()
+                    .contains("4242")
+            );
+        }
+        for time in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0] {
+            assert_eq!(visible_displays(&timeline.root, timeline, time, 1.0), 1);
+        }
+        assert_eq!(scene.entry_state().overlays, scene.exit_state().overlays);
+    }
+}
+
+fn visible_displays(
+    element: &svgoat::xml::Element,
+    timeline: &svgoat::timeline::Timeline,
+    time: f64,
+    inherited_opacity: f64,
+) -> usize {
+    let opacity = inherited_opacity
+        * element
+            .id()
+            .and_then(|identifier| timeline.tracks.get(identifier))
+            .map_or(1.0, |track| track.pose_at(time).opacity);
+    if opacity <= 0.01 {
+        return 0;
+    }
+    usize::from(
+        element
+            .id()
+            .is_some_and(|identifier| identifier.ends_with("--ov0")),
+    ) + element
+        .elements()
+        .map(|child| visible_displays(child, timeline, time, opacity))
+        .sum::<usize>()
+}
+
+#[test]
+fn exit_state_omits_overlays_on_hidden_instance_copies() {
+    struct Marker;
+
+    impl svgoat::Animation for Marker {
+        fn requirements(&self, _: &Params) -> svgoat::Requirements {
+            svgoat::Requirements::exactly(vec![svgoat::TargetReq::new("subject")])
+        }
+
+        fn params(&self) -> Vec<svgoat::ParamSpec> {
+            Vec::new()
+        }
+
+        fn apply(
+            &self,
+            context: &mut svgoat::AnimationContext<'_>,
+        ) -> Result<(), svgoat::AnimError> {
+            context.overlay(svgoat::Overlay::asset("tag", Point::default()).on(0));
+            Ok(())
+        }
+    }
+
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_animation("marker", Marker);
+    let scene = SceneBuilder::new("marked", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance_spec(stand())
+        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
+        .step("marker", &["tag"], 0.0, 0.5, Params::new())
+        .step("release", &["tag"], 1.0, 1.0, Params::new())
+        .build()
+        .unwrap()
+        .output;
+    assert_eq!(scene.entry_state().overlays.len(), 1);
+    assert!(scene.exit_state().instances.contains_key("tag"));
+    assert!(scene.exit_state().overlays.is_empty());
+}
