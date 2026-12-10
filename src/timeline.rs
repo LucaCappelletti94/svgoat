@@ -248,7 +248,7 @@ impl Default for Pose {
 }
 
 impl Pose {
-    fn field(&mut self, prop: Prop) -> &mut f64 {
+    pub(crate) fn field(&mut self, prop: Prop) -> &mut f64 {
         match prop {
             Prop::TranslateX => &mut self.translate_x,
             Prop::TranslateY => &mut self.translate_y,
@@ -327,6 +327,15 @@ pub struct Contour {
 /// SVG path data through `corners`, split into the runs `contours` gives in order.
 #[must_use]
 pub fn path_data(contours: &[Contour], corners: &[Point]) -> String {
+    written_path(contours, corners, crate::time::fmt_num)
+}
+
+/// [`path_data`] with every coordinate written by `number`.
+pub(crate) fn written_path(
+    contours: &[Contour],
+    corners: &[Point],
+    number: impl Fn(f64) -> String,
+) -> String {
     use std::fmt::Write as _;
     let mut data = String::new();
     let mut remaining = corners;
@@ -335,12 +344,7 @@ pub fn path_data(contours: &[Contour], corners: &[Point]) -> String {
         remaining = rest;
         for (index, corner) in run.iter().enumerate() {
             let command = if index == 0 { 'M' } else { 'L' };
-            let _ = write!(
-                data,
-                "{command}{} {}",
-                crate::time::fmt_num(corner.x),
-                crate::time::fmt_num(corner.y)
-            );
+            let _ = write!(data, "{command}{} {}", number(corner.x), number(corner.y));
         }
         if contour.closed && !run.is_empty() {
             data.push('Z');

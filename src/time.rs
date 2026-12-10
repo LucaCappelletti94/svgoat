@@ -206,30 +206,108 @@ impl Easing {
         }
     }
 
-    /// Whether a sub-interval of this curve is still the same curve, so splitting needs no sampling.
-    #[must_use]
-    pub fn is_linear(&self) -> bool {
-        matches!(self, Self::Linear)
+    /// The curve this one follows from progress `start` to `end`, rescaled to run from 0 to 1,
+    /// `None` when no CSS timing function draws it.
+    pub(crate) fn section(&self, start: f64, end: f64) -> Option<Self> {
+        if start <= 1e-6 && end >= 1.0 - 1e-6 {
+            return Some(self.clone());
+        }
+        match self {
+            Self::Linear => Some(Self::Linear),
+            Self::Steps(count) => {
+                let count = f64::from((*count).max(1));
+                let (from, to) = (start * count, end * count);
+                let aligned = |step: f64| (step - step.round()).abs() < 1e-6;
+                let jumps = to.round()
+                    - if aligned(from) {
+                        from.round()
+                    } else {
+                        from.floor()
+                    };
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a whole number of steps, at least one"
+                )]
+                let jumps_written = jumps as u32;
+                (aligned(to) && (aligned(from) || jumps_written == 1))
+                    .then_some(Self::Steps(jumps_written))
+            }
+            other => {
+                let [x1, y1, x2, y2] = other.bezier()?;
+                let (early, late) = (parameter(x1, x2, start), parameter(x1, x2, end));
+                let point = |first: f64, second: f64, third: f64| {
+                    (
+                        polar(x1, x2, first, second, third),
+                        polar(y1, y2, first, second, third),
+                    )
+                };
+                let (origin, target) = (point(early, early, early), point(late, late, late));
+                let (width, height) = (target.0 - origin.0, target.1 - origin.1);
+                if width <= 0.0 || height.abs() < 1e-9 {
+                    return None;
+                }
+                let scaled = |(x, y): (f64, f64)| ((x - origin.0) / width, (y - origin.1) / height);
+                let (near, far) = (
+                    scaled(point(early, early, late)),
+                    scaled(point(early, late, late)),
+                );
+                let inside = |x: f64| (-1e-9..=1.0 + 1e-9).contains(&x);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "control points are written to four decimals"
+                )]
+                let points = [
+                    near.0.clamp(0.0, 1.0) as f32,
+                    near.1 as f32,
+                    far.0.clamp(0.0, 1.0) as f32,
+                    far.1 as f32,
+                ];
+                (inside(near.0) && inside(far.0)).then_some(Self::CubicBezier(
+                    points[0], points[1], points[2], points[3],
+                ))
+            }
+        }
+    }
+
+    /// Whether eased progress stays put from progress `start` to `end`.
+    pub(crate) fn holds(&self, start: f64, end: f64) -> bool {
+        self.is_monotone() && (self.apply(end) - self.apply(start)).abs() < 1e-12
+    }
+
+    /// Whether eased progress never moves back, so equal progress at two points holds between them.
+    fn is_monotone(&self) -> bool {
+        match self.bezier() {
+            Some([_, y1, _, y2]) => 0.0 <= y1 && y1 <= y2 && y2 <= 1.0,
+            None => matches!(self, Self::Steps(_)),
+        }
     }
 }
 
 /// Solves the CSS cubic Bézier timing function for `x`.
 fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
-    let sample = |a: f64, b: f64, t: f64| {
+    sample(y1, y2, parameter(x1, x2, x))
+}
+
+/// One coordinate at `t` of a cubic Bézier from 0 to 1 with control values `a` and `b`.
+fn sample(a: f64, b: f64, t: f64) -> f64 {
+    let u = 1.0 - t;
+    3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+}
+
+/// Parameter at which a timing curve with horizontal control points `x1` and `x2` reaches `x`.
+fn parameter(x1: f64, x2: f64, x: f64) -> f64 {
+    let slope = |t: f64| {
         let u = 1.0 - t;
-        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
-    };
-    let slope = |a: f64, b: f64, t: f64| {
-        let u = 1.0 - t;
-        3.0 * u * u * a + 6.0 * u * t * (b - a) + 3.0 * t * t * (1.0 - b)
+        3.0 * u * u * x1 + 6.0 * u * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2)
     };
     let mut t = x;
     for _ in 0..8 {
         let error = sample(x1, x2, t) - x;
         if error.abs() < 1e-7 {
-            return sample(y1, y2, t);
+            return t;
         }
-        let derivative = slope(x1, x2, t);
+        let derivative = slope(t);
         if derivative.abs() < 1e-6 {
             break;
         }
@@ -249,7 +327,15 @@ fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
         }
         t = f64::midpoint(low, high);
     }
-    sample(y1, y2, t)
+    t
+}
+
+/// Polar form at `first`, `second` and `third` of one coordinate of a cubic Bézier from 0 to 1
+/// with control values `a` and `b`, its point at `t` when all three are `t`.
+fn polar(a: f64, b: f64, first: f64, second: f64, third: f64) -> f64 {
+    let mix = |from: f64, to: f64, weight: f64| from + (to - from) * weight;
+    let (start, middle, end) = (first * a, mix(a, b, first), mix(b, 1.0, first));
+    mix(mix(start, middle, second), mix(middle, end, second), third)
 }
 
 /// Formats a number for SVG and CSS output: at most four decimals, no trailing zeros.
@@ -319,6 +405,37 @@ mod tests {
         let custom = Easing::Custom(Arc::new(|x: f64| x * x));
         assert!(custom.css().is_none());
         assert!((custom.apply(0.5) - 0.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_section_follows_the_curve_it_is_cut_from() {
+        for (easing, start, end) in [
+            (Easing::Linear, 0.3, 0.6),
+            (Easing::SMOOTH, 0.2, 0.7),
+            (Easing::Cubic(Ease::Out), 0.0, 0.4),
+            (Easing::CubicBezier(0.37, 0.0, 0.63, 1.0), 0.75, 1.0),
+            (Easing::Steps(4), 0.375, 0.5),
+            (Easing::Steps(4), 0.25, 0.75),
+        ] {
+            let section = easing.section(start, end).unwrap();
+            let (low, high) = (easing.apply(start), easing.apply(end));
+            for step in 0..=100 {
+                let progress = f64::from(step) / 100.0;
+                let expected =
+                    (easing.apply(start + (end - start) * progress) - low) / (high - low);
+                assert!(
+                    (section.apply(progress) - expected).abs() < 1e-4,
+                    "{easing:?} from {start} to {end} at {progress}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_section_along_which_progress_barely_moves_has_no_timing_function() {
+        let flat_start = Easing::CubicBezier(0.3, 0.0, 0.7, 0.0);
+        assert!(flat_start.section(0.0, 1e-4).is_none());
+        assert!(flat_start.section(0.0, 0.1).is_some());
     }
 
     #[test]

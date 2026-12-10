@@ -1858,25 +1858,21 @@ fn infinite_renders_hold_the_last_frame_then_fade_through_the_loop() {
     assert!(svg.contains("animation-duration:4s"), "{svg}");
     let fade = keyframes_of(&svg, "svgoat-looped--scene--seam");
     for expected in [
-        "0%{opacity:0;",
-        "12.5%{opacity:1;",
-        "87.5%{opacity:1;",
-        "100%{opacity:0;",
+        "0%{opacity:0}",
+        "12.5%{opacity:1}",
+        "87.5%{opacity:1}",
+        "100%{opacity:0}",
     ] {
         assert!(fade.contains(expected), "{expected} missing from {fade}");
     }
-    let travel = keyframes_of(&svg, "svgoat-looped--jar");
-    let transforms: Vec<(&str, &str)> = travel
-        .split('}')
-        .filter_map(|frame| frame.split_once("%{transform:"))
-        .map(|(percent, rest)| (percent, rest.split(';').next().unwrap()))
-        .collect();
+    let transforms = keyframe_transforms(&svg, "svgoat-looped--jar");
     let at = |percent: &str| {
         transforms
             .iter()
-            .find(|(time, _)| *time == percent)
-            .unwrap_or_else(|| panic!("no {percent}% in {travel}"))
+            .find(|(time, _)| time == percent)
+            .unwrap_or_else(|| panic!("no {percent}% in {transforms:?}"))
             .1
+            .as_str()
     };
     assert_eq!(at("0"), at("12.5"), "the jar waits for the fade in");
     assert_ne!(
@@ -2041,15 +2037,57 @@ fn assert_shifted(
     }
 }
 
-/// Transform values of each keyframe driving the element with `id`, in SVG attribute syntax.
-fn keyframe_transforms(svg: &str, id: &str) -> Vec<String> {
-    keyframes_of(svg, id)
-        .split("transform:")
-        .skip(1)
-        .map(|frame| {
-            frame[..frame.find(';').unwrap()]
-                .replace("px", "")
-                .replace("deg", "")
+/// What the class rule of the element with `id` sets its transform to.
+fn transform_rule(svg: &str, id: &str) -> String {
+    let document = roxmltree::Document::parse(svg).unwrap();
+    let class = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some(id))
+        .and_then(|node| node.attribute("class"))
+        .and_then(|class| class.split_whitespace().last())
+        .unwrap();
+    let start = format!(".{class}{{transform:");
+    let rule = &svg[svg.find(&start).unwrap() + start.len()..];
+    rule[..rule.find('}').unwrap()].to_owned()
+}
+
+/// Percentage and transform, in SVG attribute syntax, of each keyframe driving the element with
+/// `id`, every part its transform rule reads taken at that keyframe.
+fn keyframe_transforms(svg: &str, id: &str) -> Vec<(String, String)> {
+    let mut parts: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for frame in keyframes_of(svg, id).split('}') {
+        let Some((percent, declarations)) = frame.split_once('{') else {
+            continue;
+        };
+        let (property, value) = declarations
+            .split(';')
+            .next()
+            .and_then(|declaration| declaration.split_once(':'))
+            .unwrap();
+        parts
+            .entry(property.to_owned())
+            .or_default()
+            .push((percent.trim_end_matches('%').to_owned(), value.to_owned()));
+    }
+    let rule = transform_rule(svg, id);
+    let read: Vec<&str> = parts
+        .keys()
+        .map(String::as_str)
+        .filter(|property| rule.contains(&format!("var({property})")))
+        .collect();
+    parts[read[0]]
+        .iter()
+        .map(|(percent, _)| {
+            let transform = read.iter().fold(rule.clone(), |transform, property| {
+                let value = &parts[*property]
+                    .iter()
+                    .find(|(at, _)| at == percent)
+                    .unwrap_or_else(|| panic!("{property} has no {percent}%"))
+                    .1;
+                transform.replace(&format!("var({property})"), value)
+            });
+            let transform = transform.replace("px", "").replace("deg", "");
+            (percent.clone(), transform)
         })
         .collect()
 }
@@ -2094,7 +2132,7 @@ fn parts_under_transformed_groups_pose_and_carry_in_asset_units() {
     let in_group = keyframe_transforms(&svg, "svgoat-lids--grouped--part-lid");
     assert_eq!(at_root.len(), in_group.len());
     let mut animated = svgoat::xml::Element::parse(&svg).unwrap();
-    for (at_root, in_group) in at_root.into_iter().zip(in_group) {
+    for ((_, at_root), (_, in_group)) in at_root.into_iter().zip(in_group) {
         for (id, transform) in [
             ("svgoat-lids--plain--part-lid", at_root),
             ("svgoat-lids--grouped--part-lid", in_group),

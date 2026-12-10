@@ -598,6 +598,7 @@ fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
         sample_rate: 2.0,
         size: Some((200.0, 100.0)),
         prefix: "p-".into(),
+        tolerance: 0.0,
     };
     let svg = compile::animated(&timeline, &options);
     let root = Element::parse(svg.as_str()).unwrap();
@@ -613,7 +614,10 @@ fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
         Some("original p-a p-a0")
     );
     assert!(root.find("p-paint").is_some());
-    assert!(svg.as_str().contains("25%{transform:translate(2.5px,3px)"));
+    assert!(svg.as_str().contains("25%{--p-k0x:2.5px}"));
+    assert!(svg.as_str().contains(
+        ".p-a0{transform:translate(var(--p-k0x),3px) skewX(15deg) translate(-2px,-3px)}"
+    ));
     assert!(svg.as_str().contains("animation-iteration-count:1;"));
     assert!(svg.as_str().contains("translate(-10 -20)"));
     assert!(!svg.as_str().contains("caption"));
@@ -653,7 +657,9 @@ fn styled_width(svg: &str, style: &str, frame: &str) -> f64 {
             {
                 Some(property) => {
                     let value = svg.split(&format!("{frame}{{{property}:")).nth(1).unwrap();
-                    value[..value.find(';').unwrap()].parse::<f64>().unwrap()
+                    value[..value.find([';', '}']).unwrap()]
+                        .parse::<f64>()
+                        .unwrap()
                 }
                 None => term.parse::<f64>().unwrap(),
             }
