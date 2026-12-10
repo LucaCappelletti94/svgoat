@@ -346,7 +346,7 @@ fn inward_sides(corners: &[Point]) -> Vec<(Point, Point, Point)> {
 }
 
 /// The point of the side from `start` to `end` nearest `point`.
-fn nearest_on(point: Point, start: Point, end: Point) -> Point {
+pub(crate) fn nearest_on(point: Point, start: Point, end: Point) -> Point {
     let along = sub(end, start);
     let fraction = (dot(sub(point, start), along) / dot(along, along).max(1e-24)).clamp(0.0, 1.0);
     add(start, scaled(along, fraction))

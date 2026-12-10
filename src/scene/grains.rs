@@ -17,7 +17,7 @@ use crate::grains::{GrainState, Heap};
 use crate::mechanics::Mechanics;
 use crate::mechanics::fracture;
 use crate::mechanics::rig::{Rig, carried, inside, real};
-use crate::mechanics::world::{Body, Grain, Placing, World};
+use crate::mechanics::world::{Body, Grain, Placing, World, nearest_on};
 use crate::params::ParamValue;
 use crate::time::fmt_num;
 use crate::timeline::{Basis, Channel, Key, Outline, Prop, Track, path_data};
@@ -51,6 +51,18 @@ const COLUMN_GRAINS: f64 = 2.0;
 /// the outlines kept around it.
 const SURFACE_SHARE: f64 = 0.25;
 
+/// Share of the sum of their radii two grains of a powder may lie apart and still touch, and of
+/// its radius a grain may lie from the inside of its container and still rest on it.
+const TOUCHING_SHARE: f64 = 0.25;
+
+/// Least share of the distance from a grain to the inside of its container by which the point it
+/// touches lies below it for the inside to bear it.
+const BEARING_SLOPE: f64 = 0.1;
+
+/// Fewest grains of a powder touching one another, none borne by the inside of their container,
+/// that are drawn as powder in flight rather than each alone.
+const CLUMP_GRAINS: usize = 6;
+
 /// Grains an `add-grains` step adds to a mass.
 struct Addition {
     mass: usize,
@@ -79,14 +91,28 @@ struct Scatter {
     powder: Option<Powder>,
 }
 
-/// The grains a mass holds in its container, drawn as one shape.
+/// The grains a mass holds in its container, drawn as a band lying on its inside and a band
+/// flying clear of it.
 struct Powder {
     /// Instance whose inside clips it.
     container: usize,
     /// Map from the asset units of the mass to its parent's.
     placement: Affine,
-    /// Its outline in the asset units of the mass through the scene.
-    outlines: Vec<Outline>,
+    /// The outline of its lying band in the asset units of the mass through the scene.
+    lying: Vec<Outline>,
+    /// That of its flying band, absent when none of its grains fly.
+    flying: Option<Vec<Outline>>,
+}
+
+/// How a grain of a powder is drawn at an instant.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Held {
+    /// Alone, out of the powder.
+    Alone,
+    /// In the band of the powder lying on the inside of its container.
+    Lying,
+    /// In the band of the powder flying clear of that inside.
+    Flying,
 }
 
 /// A mass whose grains the world steps.
@@ -411,19 +437,25 @@ fn column_spans(inside: &[Point], middles: &[f64]) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Top of the discs `grains` across each column of `width` about `middles`, averaged with its
-/// neighbours', infinite across one no disc reaches.
+/// Top, or bottom when `bottom`, of the discs `grains` across each column of `width` about
+/// `middles`, with the disc reaching it, absent across a column no disc reaches.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "column counts and indices lie within the range of columns"
 )]
-fn surface_tops(grains: &[(Point, f64)], middles: &[f64], width: f64) -> Vec<f64> {
+fn reaches(
+    grains: &[(Point, f64)],
+    middles: &[f64],
+    width: f64,
+    bottom: bool,
+) -> Vec<Option<(f64, usize)>> {
     let columns = middles.len();
     let left = middles[0] - width / 2.0;
-    let mut tops = vec![f64::INFINITY; columns];
-    for &(centre, radius) in grains {
+    let mut edges: Vec<Option<(f64, usize)>> = vec![None; columns];
+    for (disc, &(centre, radius)) in grains.iter().enumerate() {
+        debug_assert!(centre.x.is_finite(), "a grain lies at {centre:?}");
         let reach = radius.max(width / 2.0);
         let first = ((centre.x - reach - left) / width - 0.5).ceil().max(0.0);
         let last = ((centre.x + reach - left) / width - 0.5)
@@ -431,30 +463,81 @@ fn surface_tops(grains: &[(Point, f64)], middles: &[f64], width: f64) -> Vec<f64
             .min(columns as f64 - 1.0);
         for column in first as usize..=last as usize {
             let across = middles[column] - centre.x;
-            let top = centre.y - (radius * radius - across * across).max(0.0).sqrt();
-            tops[column] = tops[column].min(top);
+            let half = (radius * radius - across * across).max(0.0).sqrt();
+            let edge = if bottom {
+                centre.y + half
+            } else {
+                centre.y - half
+            };
+            if edges[column].is_none_or(|(kept, _)| (edge > kept) == bottom) {
+                edges[column] = Some((edge, disc));
+            }
         }
     }
-    (0..columns)
+    edges
+}
+
+/// Each of `edges` averaged with its neighbours, absent where it is.
+fn smoothed(edges: &[Option<(f64, usize)>]) -> Vec<Option<f64>> {
+    (0..edges.len())
         .map(|column| {
-            if !tops[column].is_finite() {
-                return f64::INFINITY;
-            }
-            let (sum, count) = tops[column.saturating_sub(1)..(column + 2).min(columns)]
+            edges[column]?;
+            let (sum, count) = edges[column.saturating_sub(1)..(column + 2).min(edges.len())]
                 .iter()
-                .filter(|top| top.is_finite())
-                .fold((0.0, 0.0), |(sum, count), top| (sum + top, count + 1.0));
-            sum / count
+                .flatten()
+                .fold((0.0, 0.0), |(sum, count), (edge, _)| {
+                    (sum + edge, count + 1.0)
+                });
+            Some(sum / count)
         })
         .collect()
 }
 
-/// Corners of the outline of a powder covering `area` of the polygon `inside`, as the surface the
-/// discs `grains` give it, each column's height averaged with its neighbours' and the whole
-/// lowered or raised as one, the column of the highest grain kept within its radius of its top,
-/// across `columns` columns spanning the inside, each held at its middle and the outer two out to
-/// the edges, then back along the bottom of the inside below them, gravity pointing down the
-/// scene.
+/// Bottom of a band of powder across each column of `spans` of the polygon `inside`, whose side
+/// `opening` things enter through: that of the inside where it bears the lowest of the discs
+/// `grains` across the column, which `lowest` gives, the bottom of the discs averaged with its
+/// neighbours' elsewhere, that of the nearest column they reach across one they miss, within the
+/// span of the column, and the bottom of the inside across every column when they reach none.
+fn floors(
+    (inside, opening): (&[Point], usize),
+    grains: &[(Point, f64)],
+    lowest: &[Option<(f64, usize)>],
+    spans: &[(f64, f64)],
+) -> Vec<f64> {
+    let reached: Vec<(usize, f64)> = lowest
+        .iter()
+        .zip(smoothed(lowest))
+        .zip(spans)
+        .enumerate()
+        .filter_map(|(column, ((lowest, bottom), &(_, low)))| {
+            let (_, disc) = (*lowest)?;
+            let (centre, radius) = grains[disc];
+            let floor = if borne(inside, opening, centre, radius) {
+                low
+            } else {
+                bottom?
+            };
+            Some((column, floor))
+        })
+        .collect();
+    spans
+        .iter()
+        .enumerate()
+        .map(|(column, &(high, low))| {
+            reached
+                .iter()
+                .min_by_key(|(other, _)| other.abs_diff(column))
+                .map_or(low, |&(_, floor)| floor.clamp(high, low))
+        })
+        .collect()
+}
+
+/// Corners of the outline of a band of powder covering `area` of the polygon `inside`, whose
+/// side `opening` things enter through, as the surface the discs `grains` give it, each column's
+/// height averaged with its neighbours' and the whole lowered or raised as one, the column of the
+/// highest grain kept within its radius of its top, across `columns` columns spanning the inside,
+/// each held at its middle and the outer two out to the edges, then back along the bottom
+/// [`floors`] gives it, gravity pointing down the scene.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -462,7 +545,7 @@ fn surface_tops(grains: &[(Point, f64)], middles: &[f64], width: f64) -> Vec<f64
     reason = "column counts and indices lie within the range of columns"
 )]
 fn powder_outline(
-    inside: &[Point],
+    (inside, opening): (&[Point], usize),
     grains: &[(Point, f64)],
     area: f64,
     columns: usize,
@@ -476,31 +559,40 @@ fn powder_outline(
         .map(|column| left + (column as f64 + 0.5) * width)
         .collect();
     let spans = column_spans(inside, &middles);
-    let tops = surface_tops(grains, &middles, width);
+    let tops: Vec<f64> = smoothed(&reaches(grains, &middles, width, false))
+        .into_iter()
+        .map(|top| top.unwrap_or(f64::INFINITY))
+        .collect();
+    let floors = floors(
+        (inside, opening),
+        grains,
+        &reaches(grains, &middles, width, true),
+        &spans,
+    );
     let peak = grains
         .iter()
         .min_by(|(one, first), (other, second)| (one.y - first).total_cmp(&(other.y - second)))
         .map(|&(centre, _)| {
+            debug_assert!(centre.x.is_finite(), "a grain lies at {centre:?}");
             let column = (((centre.x - left) / width).floor().max(0.0) as usize).min(columns - 1);
             (column, centre.y)
         });
     let surface = |shift: f64| {
-        tops.iter()
-            .zip(&spans)
-            .enumerate()
-            .map(move |(column, (top, &(high, low)))| {
+        tops.iter().zip(spans.iter().zip(&floors)).enumerate().map(
+            move |(column, (top, (&(high, _), &floor)))| {
                 if !top.is_finite() {
-                    return low;
+                    return floor;
                 }
                 let level = match peak {
                     Some((peaked, centre)) if peaked == column => (top + shift).min(centre),
                     _ => top + shift,
                 };
-                level.clamp(high, low)
-            })
+                level.clamp(high, floor)
+            },
+        )
     };
     let covered = |shift: f64| -> f64 {
-        let mut depths = surface(shift).zip(&spans).map(|(y, (_, low))| low - y);
+        let mut depths = surface(shift).zip(&floors).map(|(y, floor)| floor - y);
         let first = depths.next().unwrap_or_default();
         let (between, last) = depths.fold((0.0, first), |(sum, previous), depth| {
             (sum + f64::midpoint(previous, depth) * width, depth)
@@ -509,12 +601,12 @@ fn powder_outline(
     };
     let (mut raised, mut lowered) = tops
         .iter()
-        .zip(&spans)
+        .zip(spans.iter().zip(&floors))
         .filter(|(top, _)| top.is_finite())
         .fold(
             (f64::INFINITY, f64::NEG_INFINITY),
-            |(raised, lowered), (top, (high, low))| {
-                (raised.min(high - top), lowered.max(low - top))
+            |(raised, lowered), (top, (&(high, _), floor))| {
+                (raised.min(high - top), lowered.max(floor - top))
             },
         );
     let shift = if raised.is_finite() {
@@ -539,21 +631,78 @@ fn powder_outline(
         surface_corners[0],
         surface_corners[surface_corners.len() - 1],
     );
-    let (first_low, last_low) = (spans[0].1, spans[spans.len() - 1].1);
+    let (first_floor, last_floor) = (floors[0], floors[floors.len() - 1]);
     let mut corners = Vec::with_capacity(2 * surface_corners.len() + 4);
     corners.push(Point::new(left, first.y));
     corners.extend_from_slice(&surface_corners);
     corners.push(Point::new(right, last.y));
-    corners.push(Point::new(right, last_low));
+    corners.push(Point::new(right, last_floor));
     corners.extend(
         middles
             .iter()
-            .zip(&spans)
+            .zip(&floors)
             .rev()
-            .map(|(&x, &(_, low))| Point::new(x, low)),
+            .map(|(&x, &floor)| Point::new(x, floor)),
     );
-    corners.push(Point::new(left, first_low));
+    corners.push(Point::new(left, first_floor));
     corners
+}
+
+/// Whether the polygon `inside`, but its side `opening`, bears from below a disc of `radius`
+/// about `centre`, gravity pointing down the scene.
+fn borne(inside: &[Point], opening: usize, centre: Point, radius: f64) -> bool {
+    (0..inside.len())
+        .filter(|side| *side != opening)
+        .any(|side| {
+            let wall = nearest_on(centre, inside[side], inside[(side + 1) % inside.len()]);
+            let distance = centre.distance(wall);
+            distance <= radius * (1.0 + TOUCHING_SHARE)
+                && wall.y - centre.y >= BEARING_SLOPE * distance
+        })
+}
+
+/// How each of the discs `grains` in the polygon `inside`, whose side `opening` things enter
+/// through, is drawn, gravity pointing down the scene. Discs touching one another form a clump,
+/// which lies in the powder when the inside bears one of its discs, flies in it when it holds at
+/// least [`CLUMP_GRAINS`] discs, and is drawn disc by disc otherwise.
+fn held(inside: &[Point], opening: usize, grains: &[(Point, f64)]) -> Vec<Held> {
+    let root = |parents: &mut Vec<usize>, mut index: usize| {
+        while parents[index] != index {
+            parents[index] = parents[parents[index]];
+            index = parents[index];
+        }
+        index
+    };
+    let mut parents: Vec<usize> = (0..grains.len()).collect();
+    let mut across: Vec<usize> = (0..grains.len()).collect();
+    across.sort_by(|one, other| grains[*one].0.x.total_cmp(&grains[*other].0.x));
+    let widest = grains.iter().map(|(_, radius)| *radius).fold(0.0, f64::max);
+    for (place, &one) in across.iter().enumerate() {
+        let (centre, radius) = grains[one];
+        for &other in &across[place + 1..] {
+            let (next, other_radius) = grains[other];
+            if next.x - centre.x > (radius + widest) * (1.0 + TOUCHING_SHARE) {
+                break;
+            }
+            if centre.distance(next) <= (radius + other_radius) * (1.0 + TOUCHING_SHARE) {
+                let (first, second) = (root(&mut parents, one), root(&mut parents, other));
+                parents[first] = second;
+            }
+        }
+    }
+    let mut clumps = vec![(0_usize, false); grains.len()];
+    for (index, &(centre, radius)) in grains.iter().enumerate() {
+        let clump = &mut clumps[root(&mut parents, index)];
+        clump.0 += 1;
+        clump.1 |= borne(inside, opening, centre, radius);
+    }
+    (0..grains.len())
+        .map(|index| match clumps[root(&mut parents, index)] {
+            (_, true) => Held::Lying,
+            (count, false) if count >= CLUMP_GRAINS => Held::Flying,
+            _ => Held::Alone,
+        })
+        .collect()
 }
 
 /// Element id of the powder of mass `key`.
@@ -784,67 +933,104 @@ impl Seeded {
         self.grains.extend(first..world.granular.grains.len());
     }
 
-    /// Whether grain `index` of `world` lies in the powder of this mass at `time`, the grains of
-    /// the world then at `places`.
-    fn powdered(
+    /// The inside of its container placed as `placings` place the bodies of `world`.
+    fn inside(&self, world: &World, placings: &[Placing]) -> Option<(Vec<Point>, usize)> {
+        let container = &world.containers[self.container?];
+        let inside = container
+            .corners
+            .iter()
+            .map(|corner| placings[container.body].apply(*corner))
+            .collect();
+        Some((inside, container.opening))
+    }
+
+    /// How each of its grains is drawn at each of `snapshots` of the bodies of `world`, the
+    /// grains of the world then at `grains`, a grain out of the inside of its container alone,
+    /// and none when this mass is drawn as no powder.
+    fn holds(
         &self,
         world: &World,
-        index: usize,
-        time: f64,
-        places: &[(Point, Option<usize>)],
-    ) -> bool {
-        self.powder.is_some()
-            && world.granular.grains[index].present(time)
-            && places[index].1 == self.container
+        snapshots: &[(f64, Vec<Placing>)],
+        grains: &[Vec<(Point, Option<usize>)>],
+    ) -> Vec<Vec<Held>> {
+        if self.powder.is_none() {
+            return Vec::new();
+        }
+        snapshots
+            .iter()
+            .zip(grains)
+            .filter_map(|((time, placings), places)| {
+                let (inside, opening) = self.inside(world, placings)?;
+                let contained: Vec<usize> = (0..self.grains.len())
+                    .filter(|&order| {
+                        let index = self.grains[order];
+                        world.granular.grains[index].present(*time)
+                            && places[index].1 == self.container
+                    })
+                    .collect();
+                let discs: Vec<(Point, f64)> = contained
+                    .iter()
+                    .map(|&order| {
+                        let index = self.grains[order];
+                        (places[index].0, world.granular.grains[index].radius)
+                    })
+                    .collect();
+                let mut holds = vec![Held::Alone; self.grains.len()];
+                for (order, hold) in contained.into_iter().zip(held(&inside, opening, &discs)) {
+                    holds[order] = hold;
+                }
+                Some(holds)
+            })
+            .collect()
     }
 
     /// The powder of this mass, when it is drawn as one, through `snapshots` of the bodies of
-    /// `world`, the maps `backs` from the scene to its asset units and `grains` of the places and
-    /// containers of the grains of the world at the same instants.
+    /// `world`, the maps `backs` from the scene to its asset units, `grains` of the places and
+    /// containers of the grains of the world and `holds` of how each of its grains is drawn at
+    /// the same instants.
     fn powder_of(
         &self,
         world: &World,
         snapshots: &[(f64, Vec<Placing>)],
         backs: &[Affine],
         grains: &[Vec<(Point, Option<usize>)>],
+        holds: &[Vec<Held>],
     ) -> Option<Powder> {
-        let (columns, container, (owner, _)) = (self.powder?, self.container?, self.holder?);
-        let container = &world.containers[container];
-        let outlines =
-            snapshots
-                .iter()
-                .zip(backs)
-                .zip(grains)
-                .map(|(((time, placings), back), places)| {
-                    let inside: Vec<Point> = container
-                        .corners
-                        .iter()
-                        .map(|corner| placings[container.body].apply(*corner))
-                        .collect();
-                    let lying: Vec<(Point, f64)> = self
-                        .grains
-                        .iter()
-                        .copied()
-                        .filter(|&index| self.powdered(world, index, *time, places))
-                        .map(|index| (places[index].0, world.granular.grains[index].radius))
-                        .collect();
-                    let area = lying
-                        .iter()
-                        .map(|(_, radius)| PI * radius * radius)
-                        .sum::<f64>()
-                        / PACKING;
-                    Outline {
-                        time: *time,
-                        corners: powder_outline(&inside, &lying, area, columns)
-                            .into_iter()
-                            .map(|corner| back.apply(corner))
-                            .collect(),
-                    }
+        let (columns, (owner, _)) = (self.powder?, self.holder?);
+        let mut bands: [Vec<Outline>; 2] = Default::default();
+        for ((((time, placings), back), places), holds) in
+            snapshots.iter().zip(backs).zip(grains).zip(holds)
+        {
+            let (inside, opening) = self.inside(world, placings)?;
+            for (band, outlines) in [Held::Lying, Held::Flying].into_iter().zip(&mut bands) {
+                let discs: Vec<(Point, f64)> = self
+                    .grains
+                    .iter()
+                    .zip(holds)
+                    .filter(|(_, hold)| **hold == band)
+                    .map(|(&index, _)| (places[index].0, world.granular.grains[index].radius))
+                    .collect();
+                let area = discs
+                    .iter()
+                    .map(|(_, radius)| PI * radius * radius)
+                    .sum::<f64>()
+                    / PACKING;
+                outlines.push(Outline {
+                    time: *time,
+                    corners: powder_outline((&inside, opening), &discs, area, columns)
+                        .into_iter()
+                        .map(|corner| back.apply(corner))
+                        .collect(),
                 });
+            }
+        }
+        let flown = holds.iter().flatten().any(|hold| *hold == Held::Flying);
+        let [lying, flying] = bands.map(|outlines| thinned(outlines, SURFACE_SHARE * self.radius));
         Some(Powder {
             container: owner,
             placement: self.placement,
-            outlines: thinned(outlines, SURFACE_SHARE * self.radius),
+            lying,
+            flying: flown.then_some(flying),
         })
     }
 }
@@ -1269,6 +1455,7 @@ impl Compositor<'_> {
                 .map(|(_, placings)| frame(placings))
                 .collect();
             let tolerance = KEY_SHARE * mass.radius;
+            let holds = mass.holds(world, snapshots, grains);
             let mut channels = Vec::new();
             let mut ends = Vec::with_capacity(mass.grains.len());
             let mut settling = false;
@@ -1282,9 +1469,12 @@ impl Compositor<'_> {
                     .collect();
                 let alone: Vec<bool> = snapshots
                     .iter()
-                    .zip(grains)
-                    .map(|((time, _), places)| {
-                        grain.present(*time) && !mass.powdered(world, grain_index, *time, places)
+                    .enumerate()
+                    .map(|(instant, (time, _))| {
+                        grain.present(*time)
+                            && holds
+                                .get(instant)
+                                .is_none_or(|held| held[order] == Held::Alone)
                     })
                     .collect();
                 let path = &course[course
@@ -1319,7 +1509,7 @@ impl Compositor<'_> {
                     backs.last().copied().unwrap_or_default(),
                 ));
             }
-            let powder = mass.powder_of(world, snapshots, &backs, grains);
+            let powder = mass.powder_of(world, snapshots, &backs, grains, &holds);
             self.model.masses.drawn.insert(
                 mass.mass,
                 Scatter {
@@ -1363,29 +1553,33 @@ impl Compositor<'_> {
         let mut group = Element::new("g");
         if let Some(powder) = scatter.powder {
             let id = powder_id(key);
-            let mut surface = painted_like(&drawing, id.clone());
-            for (name, value) in &drawing.attrs {
-                if !GEOMETRY.contains(&name.as_str()) && surface.get(name).is_none() {
-                    surface.set(name.as_str(), value.as_str());
-                }
-            }
-            let first = &powder.outlines[0];
-            surface.set("d", path_data(&[closed(first)], &first.corners));
-            surface.set("stroke", "none");
             let clip = clip_id(&id);
             let clip_path = self
                 .inside_clip(powder.container, &clip, powder.placement)
                 .expect("a powder lies in a container with an inside, placed at a scale");
-            group.push(
-                Element::new("g")
-                    .with("clip-path", format!("url(#{clip})"))
-                    .child(clip_path)
-                    .child(surface),
-            );
-            let mut track = Track::new(Point::default());
-            track.contours = powder.outlines.first().map(closed).into_iter().collect();
-            track.outlines = powder.outlines;
-            tracks.insert(id, track);
+            let mut clipped = Element::new("g")
+                .with("clip-path", format!("url(#{clip})"))
+                .child(clip_path);
+            let flying = powder
+                .flying
+                .map(|outlines| (format!("{id}-flying"), outlines));
+            for (id, outlines) in core::iter::once((id, powder.lying)).chain(flying) {
+                let mut surface = painted_like(&drawing, id.clone());
+                for (name, value) in &drawing.attrs {
+                    if !GEOMETRY.contains(&name.as_str()) && surface.get(name).is_none() {
+                        surface.set(name.as_str(), value.as_str());
+                    }
+                }
+                let first = &outlines[0];
+                surface.set("d", path_data(&[closed(first)], &first.corners));
+                surface.set("stroke", "none");
+                clipped.push(surface);
+                let mut track = Track::new(Point::default());
+                track.contours = vec![closed(first)];
+                track.outlines = outlines;
+                tracks.insert(id, track);
+            }
+            group.push(clipped);
         }
         if scatter.grains.is_empty() {
             return group;
@@ -1465,11 +1659,96 @@ mod tests {
             .collect();
         grains.push((Point::new(10.0, 17.0), 1.0));
         let area = 7.0 * PI / PACKING;
-        let outline = powder_outline(&inside, &grains, area, 12);
+        let outline = powder_outline((&inside, 0), &grains, area, 12);
         let surface = outline[1..=12]
             .iter()
             .map(|corner| corner.y)
             .fold(f64::INFINITY, f64::min);
         assert!(surface <= 17.0 + 1e-9, "the surface lies at {surface}");
+    }
+
+    /// A box 24 wide and 20 deep entered through its top side.
+    const BOX: [Point; 4] = [
+        Point::new(0.0, 0.0),
+        Point::new(24.0, 0.0),
+        Point::new(24.0, 20.0),
+        Point::new(0.0, 20.0),
+    ];
+
+    /// Seven grains of radius 1, one about `centre` and six around it touching it.
+    fn clump(centre: Point) -> Vec<(Point, f64)> {
+        core::iter::once((centre, 1.0))
+            .chain((0..6).map(|turn| {
+                let angle = f64::from(turn) * PI / 3.0;
+                (
+                    Point::new(centre.x + 2.0 * angle.cos(), centre.y + 2.0 * angle.sin()),
+                    1.0,
+                )
+            }))
+            .collect()
+    }
+
+    #[test]
+    fn a_grain_falling_over_a_heap_is_drawn_alone_and_the_heap_lies() {
+        let mut grains: Vec<(Point, f64)> = (0..12)
+            .map(|index| (Point::new(1.0 + 2.0 * f64::from(index), 19.0), 1.0))
+            .collect();
+        grains.push((Point::new(12.0, 5.0), 1.0));
+        let holds = held(&BOX, 0, &grains);
+        assert_eq!(holds[12], Held::Alone);
+        assert!(
+            holds[..12].iter().all(|hold| *hold == Held::Lying),
+            "{holds:?}"
+        );
+    }
+
+    #[test]
+    fn a_grain_touching_only_a_side_wall_is_drawn_alone() {
+        assert_eq!(
+            held(&BOX, 0, &[(Point::new(1.0, 10.0), 1.0)]),
+            [Held::Alone]
+        );
+    }
+
+    #[test]
+    fn a_clump_clear_of_the_floor_flies_where_it_is() {
+        let grains = clump(Point::new(12.0, 8.0));
+        assert!(
+            held(&BOX, 0, &grains)
+                .iter()
+                .all(|hold| *hold == Held::Flying)
+        );
+        let area = 7.0 * PI / PACKING;
+        let outline = powder_outline((&BOX, 0), &grains, area, 12);
+        let (surface, bottom) = outline.split_at(outline.len() / 2);
+        let lowest = bottom.iter().map(|corner| corner.y).fold(0.0, f64::max);
+        let highest = surface.iter().map(|corner| corner.y).fold(20.0, f64::min);
+        assert!(
+            lowest < 12.0 && highest > 3.0,
+            "the band spans {highest} to {lowest} about grains from 5.3 to 10.7"
+        );
+    }
+
+    #[test]
+    fn a_clump_wedged_between_sloping_walls_is_drawn_where_it_is() {
+        let funnel = [
+            Point::new(0.0, 0.0),
+            Point::new(24.0, 0.0),
+            Point::new(12.0, 24.0),
+        ];
+        let grains: Vec<(Point, f64)> = (0..7)
+            .map(|index| (Point::new(5.2 + 13.6 * f64::from(index) / 6.0, 8.0), 1.0))
+            .collect();
+        assert!(
+            held(&funnel, 0, &grains)
+                .iter()
+                .all(|hold| *hold == Held::Lying)
+        );
+        let outline = powder_outline((&funnel, 0), &grains, 7.0 * PI / PACKING, 12);
+        let lowest = outline.iter().map(|corner| corner.y).fold(0.0, f64::max);
+        assert!(
+            lowest < 14.0,
+            "the band reaches {lowest} under grains at 8 in a funnel 24 deep"
+        );
     }
 }
