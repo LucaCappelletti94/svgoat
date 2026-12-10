@@ -261,6 +261,16 @@ pub enum BuildError {
         /// Why.
         error: CameraError,
     },
+    /// A light the scene states, or a `light` step, cannot be played.
+    #[error("scene `{scene}`: {}light {error}", step.map(|step| format!("step {step}: ")).unwrap_or_default())]
+    Light {
+        /// Scene id.
+        scene: String,
+        /// Index of the `light` step, `None` for the lights the scene states.
+        step: Option<usize>,
+        /// Why.
+        error: LightError,
+    },
     /// A param names a mark the scene does not define.
     #[error("scene `{scene}`: step {step} names unknown mark `{mark}`")]
     UnknownMark {
@@ -498,6 +508,33 @@ pub enum BuildError {
     /// Warnings were promoted to errors.
     #[error("{} warning(s) denied, first: {}", .0.len(), .0[0])]
     DeniedWarnings(Vec<Diagnostic>),
+}
+
+/// Why a light cannot be stated or changed.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum LightError {
+    /// Two lights share an id, or an id is not a lowercase identifier.
+    #[error("id `{0}` is duplicated or not [a-z][a-z0-9-]*")]
+    InvalidId(String),
+    /// A step targets a light the scene does not state.
+    #[error("`{0}` is no light of the scene")]
+    UnknownLight(String),
+    /// A light far away points nowhere, or a coordinate is not finite.
+    #[error("`{0}` comes from no direction or place")]
+    Nowhere(String),
+    /// A strength outside 0 to 1.
+    #[error("strength {0} is not between 0 and 1")]
+    Strength(f64),
+    /// A step moves a light far away to a place, or a light at a place to a direction.
+    #[error("`{0}` cannot change between a direction and a place")]
+    KindChange(String),
+    /// The step starts before the previous `light` step on the same light ends.
+    #[error("`{0}` changes before the previous step changing it ends")]
+    Overlap(String),
+    /// A param has the wrong kind of value, `strength` taking a number, `from` and `at` a point
+    /// and `easing` an easing name.
+    #[error("param `{0}` has the wrong kind of value")]
+    Param(String),
 }
 
 /// Why the camera cannot frame or move.

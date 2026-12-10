@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::geom::{Affine, Ellipse, Point, Rect, convex_hull};
+use crate::light::{self, Lamp, Mark, Painted, Taken, is_lamp, mark_kind};
 use crate::time::fmt_num;
 use crate::xml::{Element, Node, XmlError};
 
@@ -88,6 +89,12 @@ pub struct AssetInfo {
     /// `spine` path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spine: Option<Vec<Point>>,
+    /// Shines and shades the drawing marks, each an empty group in the drawing.
+    #[serde(skip)]
+    pub(crate) marks: Vec<Mark>,
+    /// Lights the drawing carries at `anchor-light` and `anchor-light-NAME` markers.
+    #[serde(skip)]
+    pub(crate) lamps: Vec<Lamp>,
 }
 
 impl AssetInfo {
@@ -181,6 +188,18 @@ pub enum AssetError {
     /// A spine that does not start at the pivot its part's anchor sets.
     #[error("spine `{0}` does not start at the pivot of part `{0}`")]
     SpineOffPivot(String),
+    /// A `shine`, `shade`, `shine-NAME` or `shade-NAME` mark on an element that is neither a
+    /// group nor a shape, or on a group holding a `use` or `text`.
+    #[error("mark `{id}` cannot be a `{element}`")]
+    MarkElement {
+        /// The mark's id.
+        id: String,
+        /// The element carrying it.
+        element: String,
+    },
+    /// A mark on a part, or on the drawing outside parts, that paints no area for it to lie on.
+    #[error("mark `{0}` lies on nothing painted")]
+    MarkWithoutBody(String),
     /// Active content, references leaving the asset, or arcs too large to flatten.
     #[error("asset content is not allowed:{}", Offence::list(.0))]
     Unsafe(Vec<Offence>),
@@ -242,9 +261,12 @@ pub enum OffenceKind {
 /// An asset parsed from SVG text.
 ///
 /// Conventions: `id="part-NAME"` groups are parts, `id="state-NAME"` groups are states,
-/// elements with `id="anchor-NAME"` mark points and are removed, a `spine-NAME` path marks the
+/// elements with `id="anchor-NAME"` mark points and are removed, an anchor named `light` or
+/// `light-NAME` carries a light shining while its state group shows, a `spine-NAME` path marks the
 /// centre line along which part `NAME` bends and `spine` the one of the drawing outside parts,
-/// both removed, `data-default-state` on the root
+/// both removed, a group or shape with `id="shine"`, `shine-NAME`, `shade` or `shade-NAME` draws
+/// the reflection of a light on the body it lies on or the side the lights leave dark, as they
+/// look with the light on the side the mark lies on, `data-default-state` on the root
 /// picks the default state, `data-closure="plug"` on the root marks a closure seated without a turn,
 /// `data-act` on the root names the animation the drawing plays, `data-tags` on the root lists
 /// whitespace-separated words the drawing is filed under, and colours use `role:NAME`,
@@ -283,23 +305,7 @@ impl SvgAsset {
         let mut root = Element::parse(text)?;
         crate::sanitise::check(&mut root)?;
         root.walk_mut(&mut normalise_stroke_width);
-        let view_box = root
-            .get("viewBox")
-            .and_then(|text| {
-                let numbers: Vec<f64> = text
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|piece| !piece.is_empty())
-                    .map(str::parse)
-                    .collect::<Result<_, _>>()
-                    .ok()?;
-                match numbers.as_slice() {
-                    [x, y, width, height] if *width > 0.0 && *height > 0.0 => {
-                        Some(Rect::new(*x, *y, *width, *height))
-                    }
-                    _ => None,
-                }
-            })
-            .ok_or(AssetError::MissingViewBox)?;
+        let view_box = view_box_of(&root)?;
         let default_state = root.remove("data-default-state");
         let act = root.remove("data-act");
         let tags = root
@@ -321,12 +327,16 @@ impl SvgAsset {
         }
         "g".clone_into(&mut root.name);
 
+        let lamp_states = light::lamp_states(&root);
         let FoundAnchors {
             points: anchors,
             carried,
         } = anchors_of(&mut root)?;
+        let lamps = lamps_of(&anchors, &carried, &lamp_states);
         let mut spines = BTreeMap::new();
         extract_spines(&mut root, Affine::default(), &mut spines)?;
+        let mut taken = Vec::new();
+        take_marks(&mut root, Affine::default(), None, &mut taken)?;
 
         let mut parts = Vec::new();
         let mut states = Vec::new();
@@ -347,6 +357,7 @@ impl SvgAsset {
         }
         let spine = attach_spines(spines, &mut parts, &anchors)?;
         let painted_hulls = painted_hulls(&root, view_box);
+        let marks = marks_on(taken, &painted_hulls)?;
         hide_stumps(&mut root, &parts)?;
 
         let slots = slots_of(&root);
@@ -381,10 +392,35 @@ impl SvgAsset {
                 tags,
                 inside,
                 spine,
+                marks,
+                lamps,
             },
             root,
         })
     }
+}
+
+/// The `viewBox` of `root`.
+///
+/// # Errors
+/// [`AssetError::MissingViewBox`] when it is absent, malformed or empty.
+fn view_box_of(root: &Element) -> Result<Rect, AssetError> {
+    root.get("viewBox")
+        .and_then(|text| {
+            let numbers: Vec<f64> = text
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|piece| !piece.is_empty())
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .ok()?;
+            match numbers.as_slice() {
+                [x, y, width, height] if *width > 0.0 && *height > 0.0 => {
+                    Some(Rect::new(*x, *y, *width, *height))
+                }
+                _ => None,
+            }
+        })
+        .ok_or(AssetError::MissingViewBox)
 }
 
 /// Moves inline stroke widths into attributes and converts pixel widths to numbers.
@@ -506,6 +542,208 @@ fn interior(
     }
     Ok(())
 }
+
+/// The lights the anchors among `anchors` carry, each on the part `carried` names and shining in
+/// the state `states` names.
+fn lamps_of(
+    anchors: &BTreeMap<String, Point>,
+    carried: &BTreeMap<String, String>,
+    states: &BTreeMap<String, String>,
+) -> Vec<Lamp> {
+    anchors
+        .iter()
+        .filter(|(name, _)| is_lamp(name))
+        .map(|(name, &at)| Lamp {
+            name: name.clone(),
+            at,
+            part: carried.get(name).cloned(),
+            state: states.get(name).cloned(),
+        })
+        .collect()
+}
+
+/// Each of `taken` lying on the outline of what its body paints among `painted_hulls`.
+///
+/// # Errors
+/// [`AssetError::MarkWithoutBody`] when a body paints nothing.
+fn marks_on(taken: Vec<Taken>, painted_hulls: &[PaintedHull]) -> Result<Vec<Mark>, AssetError> {
+    taken
+        .into_iter()
+        .map(|taken| {
+            let outline = painted_hulls
+                .iter()
+                .filter(|hull| hull.part == taken.part)
+                .flat_map(|hull| hull.points.iter().copied())
+                .collect();
+            let id = taken.id.clone();
+            taken.on(outline).ok_or(AssetError::MarkWithoutBody(id))
+        })
+        .collect()
+}
+
+/// Takes every shine and shade mark below `element`, whose units `transform` maps to the
+/// asset's and which lies in `part`, out of the drawing into `found`, leaving its group empty.
+/// Definitions, clips, masks, paint servers and filters hold no mark.
+fn take_marks(
+    element: &mut Element,
+    transform: Affine,
+    part: Option<&str>,
+    found: &mut Vec<Taken>,
+) -> Result<(), AssetError> {
+    let transform = transform.then(&local_transform(element));
+    let part = element
+        .id()
+        .and_then(|id| id.strip_prefix("part-"))
+        .or(part)
+        .map(str::to_owned);
+    for child in element.elements_mut() {
+        if skips_geometry(child) || child.name == "filter" {
+            continue;
+        }
+        let Some((id, kind)) = child
+            .id()
+            .and_then(|id| Some((id.to_owned(), mark_kind(id)?)))
+        else {
+            take_marks(child, transform, part.as_deref(), found)?;
+            continue;
+        };
+        if found.iter().any(|taken| taken.id == id) {
+            return Err(AssetError::Duplicate {
+                kind: "mark",
+                name: id,
+            });
+        }
+        let to_asset = transform.then(&local_transform(child));
+        let tolerance = FLATTENING / transform_scale(to_asset).max(1e-9);
+        let mut shapes = Vec::new();
+        if child.name == "g" {
+            let mut unshaped = None;
+            child.walk(&mut |element| {
+                if matches!(element.name.as_str(), "use" | "text") {
+                    unshaped.get_or_insert_with(|| element.name.clone());
+                }
+            });
+            if let Some(element) = unshaped {
+                return Err(AssetError::MarkElement { id, element });
+            }
+            let own: Vec<(String, String)> = child
+                .attrs
+                .iter()
+                .filter(|(name, _)| !GEOMETRY.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            mark_shapes(child, Affine::default(), &own, tolerance, &mut shapes);
+        } else if SHAPES.contains(&child.name.as_str()) {
+            shapes.push((mark_paint(&[], child), shape_runs(child, tolerance)));
+        } else {
+            return Err(AssetError::MarkElement {
+                id,
+                element: child.name.clone(),
+            });
+        }
+        let mut group = Element::new("g").with("id", id.as_str());
+        if let Some(transform) = child.get("transform") {
+            group.set("transform", transform);
+        }
+        *child = group;
+        found.push(Taken {
+            id,
+            kind,
+            part: part.clone(),
+            to_asset,
+            shapes,
+        });
+    }
+    Ok(())
+}
+
+/// Collects into `shapes` each shape below mark group `group`, its paint and its runs of corners
+/// in the group's units, which `transform` maps the units of `group` to, with the paints of the
+/// groups around it, `inherited`, those of the innermost last.
+fn mark_shapes(
+    group: &Element,
+    transform: Affine,
+    inherited: &[(String, String)],
+    tolerance: f64,
+    shapes: &mut Vec<Painted>,
+) {
+    for child in group.elements() {
+        if skips_geometry(child) || property(child, "display") == Some("none") {
+            continue;
+        }
+        let inner = transform.then(&local_transform(child));
+        if SHAPES.contains(&child.name.as_str()) {
+            let runs = shape_runs(child, tolerance / transform_scale(inner).max(1e-9))
+                .into_iter()
+                .map(|(corners, closed)| {
+                    (
+                        corners
+                            .into_iter()
+                            .map(|corner| inner.apply(corner))
+                            .collect(),
+                        closed,
+                    )
+                })
+                .collect();
+            shapes.push((mark_paint(inherited, child), runs));
+        } else {
+            let mut passed = inherited.to_vec();
+            passed.extend(
+                child
+                    .attrs
+                    .iter()
+                    .filter(|(name, _)| name == "opacity" || !UNINHERITED.contains(&name.as_str()))
+                    .filter(|(name, _)| !GEOMETRY.contains(&name.as_str()))
+                    .cloned(),
+            );
+            mark_shapes(child, inner, &passed, tolerance, shapes);
+        }
+    }
+}
+
+/// A `path` painted as `shape` with the paints `inherited` from the groups around it, without
+/// geometry.
+fn mark_paint(inherited: &[(String, String)], shape: &Element) -> Element {
+    let mut paint = Element::new("path");
+    for (name, value) in inherited.iter().chain(&shape.attrs) {
+        if GEOMETRY.contains(&name.as_str()) {
+            continue;
+        }
+        let merged = match (name.as_str(), paint.get(name)) {
+            ("opacity", Some(outer)) => outer
+                .parse::<f64>()
+                .ok()
+                .zip(value.parse::<f64>().ok())
+                .map_or_else(|| value.clone(), |(outer, inner)| fmt_num(outer * inner)),
+            ("style", Some(outer)) => format!("{outer};{value}"),
+            _ => value.clone(),
+        };
+        paint.set(name.as_str(), merged);
+    }
+    paint
+}
+
+/// Attributes of a shape that place or name it rather than paint it.
+pub(crate) const GEOMETRY: [&str; 18] = [
+    "id",
+    "transform",
+    "x",
+    "y",
+    "width",
+    "height",
+    "rx",
+    "ry",
+    "cx",
+    "cy",
+    "r",
+    "d",
+    "points",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "pathLength",
+];
 
 /// Removes the root's `data-closure`, true when it marks a plug.
 fn is_plug(root: &mut Element) -> Result<bool, AssetError> {
@@ -663,6 +901,7 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
         return Ok(None);
     };
     let mut drawing = asset.render();
+    light::restore(&mut drawing, &info.marks);
     let mut defs = Vec::new();
     take_defs(&mut drawing, &mut defs);
     let mut path = Vec::new();
@@ -738,7 +977,12 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
                 continue;
             }
             if let Some(&at) = info.anchors.get(anchor) {
-                svg.push(marker(format!("anchor-{anchor}"), at));
+                push_anchor(
+                    &mut svg,
+                    &info.lamps,
+                    anchor,
+                    marker(format!("anchor-{anchor}"), at),
+                );
             }
         }
     }
@@ -751,6 +995,41 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
         }
     }
     SvgAsset::parse(&svg.to_string()).map(Some)
+}
+
+/// Puts `placed`, the marker of `anchor`, into `svg`, inside the state group the light among
+/// `lamps` it carries shines in.
+fn push_anchor(svg: &mut Element, lamps: &[Lamp], anchor: &str, placed: Element) {
+    match lamps
+        .iter()
+        .find(|lamp| lamp.name == anchor)
+        .and_then(|lamp| lamp.state.as_deref())
+    {
+        Some(state) => push_within(svg, &format!("state-{state}"), placed),
+        None => svg.push(placed),
+    }
+}
+
+/// Puts `marker`, drawn in the units of `svg`, inside the group of `svg` with `id`, undoing the
+/// transforms around that group, or into `svg` itself when it lacks the group.
+fn push_within(svg: &mut Element, id: &str, marker: Element) {
+    let mut path = Vec::new();
+    let undone = path_to(svg, id, &mut path)
+        .then(|| {
+            path.iter()
+                .fold(Affine::default(), |transform, group| {
+                    transform.then(&local_transform(group))
+                })
+                .inverse()
+        })
+        .flatten();
+    match (undone, svg.find_mut(id)) {
+        (Some(undone), Some(group)) => group.push(marker.with(
+            "transform",
+            format!("matrix({})", undone.matrix().map(fmt_num).join(" ")),
+        )),
+        _ => svg.push(marker),
+    }
 }
 
 /// Moves definitions and paint servers into `defs`.

@@ -312,6 +312,7 @@ fn scene(name: &str) -> ReportScene {
             },
         )]),
         camera: None,
+        lights: BTreeMap::new(),
     };
     ReportScene {
         name: name.into(),
@@ -340,6 +341,7 @@ fn scene(name: &str) -> ReportScene {
             )]),
             overlays: BTreeMap::new(),
             camera: None,
+            lights: BTreeMap::new(),
         },
     }
 }

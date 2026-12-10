@@ -13,7 +13,7 @@ use crate::animation::{
     StepOutput, Target, TargetPath, parse_easing,
 };
 use crate::asset::{
-    Asset, AssetInfo, PaintedHull, Part, covering_outlines, paint_attributes, shape_hull,
+    Asset, AssetInfo, GEOMETRY, PaintedHull, Part, covering_outlines, paint_attributes, shape_hull,
 };
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
 use crate::compile::{self, RenderCtx, Repeat};
@@ -24,6 +24,7 @@ use crate::diagnostic::{
 };
 use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull, misses};
 use crate::grains::{Grains, Heap};
+use crate::light::Light;
 use crate::liquid::{
     Carried, Extract, LIQUID_PART, Liquid, LiquidError, Moment, Opening, Sediment, Sloshed,
     Sloshing, Swing, Tool, Vessel, asked, covered, covering, veil, vessel_of,
@@ -42,6 +43,7 @@ use crate::xml::{Element, Node, Svg};
 
 mod bodies;
 mod grains;
+mod lights;
 
 use bodies::{FRAGMENT, Model, PULL, WIND, bend};
 use grains::ADD_GRAINS;
@@ -560,6 +562,9 @@ pub struct SceneSpec {
     /// Placeholder displays.
     #[serde(default)]
     pub placeholders: Vec<PlaceholderSpec>,
+    /// Lights, `None` taking those the continued scene ends with, else none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lights: Option<Vec<Light>>,
     /// Element count above which the build warns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_limit: Option<usize>,
@@ -603,6 +608,7 @@ impl<'a> SceneBuilder<'a> {
                 steps: Vec::new(),
                 marks: BTreeMap::new(),
                 camera: None,
+                lights: None,
                 placeholders: Vec::new(),
                 element_limit: None,
                 seam: None,
@@ -707,6 +713,13 @@ impl<'a> SceneBuilder<'a> {
         self
     }
 
+    /// Adds `light` to the lights of the scene.
+    #[must_use]
+    pub fn light(mut self, light: Light) -> Self {
+        self.spec.lights.get_or_insert_with(Vec::new).push(light);
+        self
+    }
+
     /// Adds a placeholder display.
     #[must_use]
     pub fn placeholder(mut self, placeholder: PlaceholderSpec) -> Self {
@@ -766,6 +779,9 @@ impl<'a> SceneBuilder<'a> {
             }
             (Some(_), Some(previous)) => previous,
         };
+        if spec.lights.is_none() {
+            spec.lights = Some(lights::stated(&previous.exit.lights));
+        }
         let mut instances = previous.continued.clone();
         for id in &spec.remove {
             let Some(index) = instances.iter().position(|instance| &instance.id == id) else {
@@ -1100,6 +1116,8 @@ struct Compositor<'a> {
     camera_steps: Vec<(usize, usize, StepSpec)>,
     /// End of the last `camera` step played.
     camera_end: f64,
+    /// Lights the scene states, as `light` steps change them.
+    lights: Vec<lights::SceneLight>,
     /// What it keeps of each liquid it simulates.
     liquids: Liquids,
     /// Turns in degrees about the upright axis through the pivot of a part or instance, out of
@@ -1588,28 +1606,6 @@ fn steady(shade: &[Key]) -> Option<f64> {
         .all(|key| (key.value - first).abs() <= 1e-12)
         .then_some(first)
 }
-
-/// Attributes of a shape that place or name it rather than paint it.
-const GEOMETRY: [&str; 18] = [
-    "id",
-    "transform",
-    "x",
-    "y",
-    "width",
-    "height",
-    "rx",
-    "ry",
-    "cx",
-    "cy",
-    "r",
-    "d",
-    "points",
-    "x1",
-    "y1",
-    "x2",
-    "y2",
-    "pathLength",
-];
 
 /// `<path>` `id` painted as the first shape `drawing` holds, keeping none of its geometry.
 fn painted_like(drawing: &Element, id: String) -> Element {
@@ -2251,6 +2247,7 @@ impl<'a> Compositor<'a> {
             liquids: Liquids::default(),
             camera_end: 0.0,
             model: Model::default(),
+            lights: lights::scene_lights(spec)?,
         })
     }
 
@@ -2827,6 +2824,9 @@ impl<'a> Compositor<'a> {
         }
         if matches!(step.animation.as_str(), PLACE_INTO | CONTAIN) {
             return self.transfer_into(index, step);
+        }
+        if step.animation == lights::LIGHT {
+            return self.light_step(index, step);
         }
         if step.animation == CAMERA {
             let target = self.sole_target(index, step)?;
@@ -3475,8 +3475,11 @@ impl<'a> Compositor<'a> {
                 animated_parts.insert(LIQUID_PART.to_owned());
             }
             let mut drawing = self.drawing(index, &animated_parts);
+            if let Some(poured) = &liquid {
+                pour(&mut drawing, &id, poured);
+            }
+            self.add_shines(index, &id, &mut drawing, liquid.as_ref(), &mut tracks);
             if let Some(poured) = liquid {
-                pour(&mut drawing, &id, &poured);
                 surfaces.push((id.clone(), poured));
             }
             self.finish_drawing(&mut drawing, &id, &slots)?;
@@ -3485,7 +3488,7 @@ impl<'a> Compositor<'a> {
                 tracks.insert(stream_id(&id), outline_track(outlines));
             }
             divide_strokes(&mut drawing, self.stroke_scale(index));
-            let drawing = self.scatter(index, &id, drawing, &mut tracks);
+            let drawing = self.scatter(index, &id, drawing, &mut tracks)?;
             let affine = placement.affine().matrix();
             let mut placed = Element::new("g").with(
                 "transform",
@@ -5676,6 +5679,7 @@ impl<'a> Compositor<'a> {
             overlays: self.overlays_at(timeline, time, &instances),
             instances,
             camera: camera::framed(camera, self.view_box),
+            lights: self.lights.iter().map(|light| light.stated(time)).collect(),
         }
     }
 

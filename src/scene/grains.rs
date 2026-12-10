@@ -160,7 +160,7 @@ fn grain_id(key: &str) -> String {
 }
 
 /// Element id of grain `index` of mass `key`.
-fn grain_element_id(key: &str, index: usize) -> String {
+pub(super) fn grain_element_id(key: &str, index: usize) -> String {
     format!("{key}--grain-{index}")
 }
 
@@ -1496,17 +1496,20 @@ impl Compositor<'_> {
     }
 
     /// `drawing` of mass `index`, drawn as `key`, turned into its powder and one element for each
-    /// of its grains drawn alone using it, with their tracks added to `tracks`, or left as it is
-    /// when `index` is no mass.
+    /// of its grains drawn alone using it with the shines its drawing marks, with their tracks
+    /// added to `tracks`, or left as it is when `index` is no mass.
+    ///
+    /// # Errors
+    /// [`BuildError::Paint`] when a mark paints a colour outside the theme.
     pub(super) fn scatter(
         &mut self,
         index: usize,
         key: &str,
         drawing: Element,
         tracks: &mut BTreeMap<String, Track>,
-    ) -> Element {
+    ) -> Result<Element, BuildError> {
         let Some(scatter) = self.model.masses.drawn.remove(&index) else {
-            return drawing;
+            return Ok(drawing);
         };
         let mut group = Element::new("g");
         if let Some(powder) = scatter.powder {
@@ -1540,8 +1543,9 @@ impl Compositor<'_> {
             group.push(clipped);
         }
         if scatter.grains.is_empty() {
-            return group;
+            return Ok(group);
         }
+        let mut shines = self.grain_shines(index, key, scatter.centre, &scatter.grains, tracks)?;
         group.push(
             Element::new("defs").child(Element::new("g").with("id", grain_id(key)).child(drawing)),
         );
@@ -1563,14 +1567,16 @@ impl Compositor<'_> {
                         fmt_num(size)
                     ),
                 );
-            group.children.push(Node::Element(
-                Element::new("g").with("id", id.clone()).child(drawn),
-            ));
+            let mut holder = Element::new("g").with("id", id.clone()).child(drawn);
+            if let Some(shine) = shines.remove(&order) {
+                holder.push(shine);
+            }
+            group.children.push(Node::Element(holder));
             let mut track = Track::new(Point::default());
             track.channels = channels;
             tracks.insert(id, track);
         }
-        group
+        Ok(group)
     }
 }
 

@@ -10,6 +10,7 @@ pub mod diagnostic;
 pub mod gallery;
 pub mod geom;
 pub mod grains;
+pub mod light;
 pub mod liquid;
 pub mod manifest;
 pub mod mechanics;
@@ -37,11 +38,12 @@ pub use asset::{Asset, AssetInfo, SvgAsset};
 pub use compile::{RenderCtx, Repeat};
 pub use composite::{Composite, CompositeStep};
 pub use diagnostic::{
-    BuildError, Built, CameraError, CompositeError, Diagnostic, DiagnosticCode, MechanicsError,
-    PlaceError, PullError, ReleaseError, Severity,
+    BuildError, Built, CameraError, CompositeError, Diagnostic, DiagnosticCode, LightError,
+    MechanicsError, PlaceError, PullError, ReleaseError, Severity,
 };
 pub use geom::{Point, Rect, ViewBox};
 pub use grains::{GrainState, Grains, Heap};
+pub use light::{Light, LightState, Source};
 pub use mechanics::{Bodies, Fracture, Hinge, Hold, JointState, Mechanics, PartMechanics};
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;

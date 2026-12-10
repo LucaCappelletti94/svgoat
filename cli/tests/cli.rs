@@ -391,6 +391,43 @@ fn project_without_optional_files_builds_standard_assets() {
 }
 
 #[test]
+fn project_lights_shine_in_scenes_that_state_none() {
+    let project = ProjectDirectory::new();
+    fs::write(
+        project.0.join("project.toml"),
+        "theme = \"theme.toml\"\nscenes = \"scenes\"\n[[lights]]\nid = \"sun\"\nfrom = [-1.0, -1.0]\nstrength = 0.5\n",
+    )
+    .unwrap();
+    fs::remove_dir_all(project.0.join("scenes")).unwrap();
+    fs::create_dir(project.0.join("scenes")).unwrap();
+    let scene = |id: &str, lights: &str| {
+        fs::write(
+            project.0.join(format!("scenes/{id}.toml")),
+            format!("id = \"{id}\"\nview_box = {{ x = 0.0, y = 0.0, width = 480.0, height = 270.0 }}\nduration = 1.0\n{lights}[[instances]]\nid = \"vessel\"\nasset = \"bottle\"\nat = [140.0, 230.0]\nslots = {{ liquid = \"fluid\" }}\n"),
+        )
+        .unwrap();
+    };
+    scene("unlit", "");
+    scene("lamp", "[[lights]]\nid = \"lamp\"\nat = [10.0, 10.0]\n");
+    let output = project.run("build", &["output"]);
+    assert!(output.status.success(), "{}", diagnostics(&output));
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(project.0.join("output/manifest.json")).unwrap()).unwrap();
+    let lights = |id: &str| {
+        manifest["scenes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|scene| scene["id"] == id)
+            .unwrap()["entry"]["lights"]
+            .clone()
+    };
+    assert_eq!(lights("unlit")["sun"]["strength"], 0.5);
+    assert_eq!(lights("lamp")["sun"], Value::Null);
+    assert_eq!(lights("lamp")["lamp"]["strength"], 1.0);
+}
+
+#[test]
 fn output_file_collision_reports_destination() {
     let project = ProjectDirectory::new();
     fs::create_dir_all(project.0.join("output/scenes/s1-pour.svg")).unwrap();

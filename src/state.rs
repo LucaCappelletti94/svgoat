@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;
 use crate::grains::Heap;
+use crate::light::LightState;
 use crate::liquid::{Carried, Extract, Sediment, Swing};
 use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
@@ -246,6 +247,9 @@ pub struct SceneState {
     /// Framing, `None` when the frame shows the whole view box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraState>,
+    /// Lights the scene states, by id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lights: BTreeMap<String, LightState>,
 }
 
 /// What the camera frames.
@@ -310,6 +314,9 @@ pub enum DifferenceKind {
     Bodies,
     /// Where the grains of a mass lie and how they move.
     Grains,
+    /// A light the scene states comes from elsewhere, shines differently, or is absent on one
+    /// side.
+    Light,
 }
 
 /// One difference between an exit state and the next entry state.
@@ -591,7 +598,35 @@ impl SceneState {
         }
         self.overlay_differences(next, tolerance, &mut differences);
         self.order_differences(next, &mut differences);
+        self.light_differences(next, tolerance, &mut differences);
         differences
+    }
+
+    /// Lights that go out, come on or change between `self` and `next`.
+    fn light_differences(
+        &self,
+        next: &Self,
+        tolerance: f64,
+        differences: &mut Vec<StateDifference>,
+    ) {
+        let text = |light: Option<&LightState>| {
+            light.map_or_else(|| "none".to_owned(), ToString::to_string)
+        };
+        for id in self.lights.keys().chain(
+            next.lights
+                .keys()
+                .filter(|id| !self.lights.contains_key(*id)),
+        ) {
+            let (before, after) = (self.lights.get(id), next.lights.get(id));
+            let same = matches!((before, after), (Some(before), Some(after)) if before.matches(after, tolerance));
+            if !same {
+                differences.push(StateDifference {
+                    instance: id.clone(),
+                    kind: DifferenceKind::Light,
+                    detail: format!("light {} → {}", text(before), text(after)),
+                });
+            }
+        }
     }
 
     /// Overlays that leave, enter or change between `self` and `next`.
@@ -733,6 +768,7 @@ mod tests {
                 .collect(),
             overlays: BTreeMap::new(),
             camera: None,
+            lights: BTreeMap::new(),
         }
     }
 
