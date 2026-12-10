@@ -643,8 +643,8 @@ pub enum MechanicsError {
     /// A setting that must be a positive finite number, or a finite one, is not.
     #[error("its `{0}` is out of range")]
     OutOfRange(&'static str),
-    /// A step puts it into a container, which the model does by letting it fall in.
-    #[error("a step puts it into a container, which the model does by letting it fall")]
+    /// A step puts it into a container, which the model does once it lies in one.
+    #[error("a step puts it into a container, which the model does once it lies in one")]
     Transferred,
     /// A `release` step drops it once it is already free of its keys.
     #[error("it is already free of its keys")]

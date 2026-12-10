@@ -352,13 +352,13 @@ fn cup(inside: &str, mouth: f64) -> SvgAsset {
     .expect("The cup parses.")
 }
 
-/// A scene of `seconds` in which `load` is released at `x` above `cup`, its mouth at 176 and its
-/// inner walls at 156 and 244, the cup hanging on a soft hold when `held` and turned by `turn`
-/// degrees about its middle from 1.5 s to 2.5 s.
-fn dropped(
+/// A scene of `seconds` in which `load` is released at `at` beside or in `cup`, whose mouth lies
+/// at 176 and inner walls at 156 and 244, the cup hanging on a soft hold when `held` and turned by
+/// `turn` degrees about its middle from 1.5 s to 2.5 s.
+fn stood(
     cup: SvgAsset,
     load: SvgAsset,
-    x: f64,
+    at: [f64; 2],
     held: bool,
     turn: Option<f64>,
     seconds: f64,
@@ -384,7 +384,7 @@ fn dropped(
             .scale(2.0)
             .mechanics(mechanics),
     )
-    .instance_spec(InstanceSpec::new("load", "load", [x, 60.0]).mechanics(Mechanics::default()))
+    .instance_spec(InstanceSpec::new("load", "load", at).mechanics(Mechanics::default()))
     .step("release", &["load"], 0.0, 0.0, Params::new());
     if let Some(turn) = turn {
         builder = builder.step(
@@ -396,6 +396,89 @@ fn dropped(
         );
     }
     builder.build().expect("The scene builds.").output
+}
+
+/// [`stood`] with `load` released at `x` above the mouth of `cup`.
+fn dropped(
+    cup: SvgAsset,
+    load: SvgAsset,
+    x: f64,
+    held: bool,
+    turn: Option<f64>,
+    seconds: f64,
+) -> StandardScene {
+    stood(cup, load, [x, 60.0], held, turn, seconds)
+}
+
+/// A flask at scale 2 whose neck, 16 wide inside, opens at its mouth at 6 above a bulb 44 wide
+/// from its shoulders at 20 down to its floor at 52.
+fn flask() -> SvgAsset {
+    SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60">
+<defs><path id="inside" d="M22 0V20H8V52H52V20H38V0Z"/></defs>
+<path d="M16 0H22V14H16ZM38 0H44V14H38ZM2 14H22V20H2ZM38 14H58V20H38ZM2 20H8V58H2ZM52 20H58V58H52ZM8 52H52V58H8Z" fill="role:ink"/>
+<circle id="anchor-origin" cx="30" cy="58" r="1"/>
+<circle id="anchor-inside" cx="30" cy="52" r="1"/>
+<circle id="anchor-mouth" cx="30" cy="6" r="1"/>
+</svg>"#,
+    )
+    .expect("The flask parses.")
+}
+
+/// Container the disc stands in when the scene of `cup` starts with it at `at`, and whether the
+/// copy drawn over the container's `front` is hidden then.
+fn standing(cup: SvgAsset, at: [f64; 2]) -> (Option<String>, bool) {
+    let scene = stood(cup, disc(), at, false, None, 0.1);
+    let behind = scene
+        .timeline()
+        .tracks
+        .get("load--held1")
+        .is_some_and(|over| over.pose_at(0.0).opacity < 0.5);
+    (scene.entry_state().instances["load"].inside.clone(), behind)
+}
+
+#[test]
+fn a_disc_standing_in_a_cup_is_inside_it_from_the_first_frame() {
+    for (place, at) in [
+        ("clear of the walls", [200.0, 220.0]),
+        ("on the floor", [200.0, 256.0]),
+        ("in a corner, sunk into the walls", [167.5, 255.5]),
+    ] {
+        assert_eq!(
+            standing(pocket(52.0), at),
+            (Some("cup".to_owned()), true),
+            "{place}"
+        );
+    }
+}
+
+#[test]
+fn a_disc_standing_in_the_bulb_of_a_flask_beside_its_neck_is_inside_it_from_the_first_frame() {
+    assert_eq!(
+        standing(flask(), [170.0, 255.5]),
+        (Some("cup".to_owned()), true)
+    );
+}
+
+#[test]
+fn a_disc_standing_against_the_outer_wall_of_a_cup_is_inside_nothing() {
+    assert_eq!(standing(pocket(52.0), [267.5, 220.0]), (None, false));
+}
+
+#[test]
+fn a_disc_released_where_one_dropped_in_comes_to_rest_stays_inside_the_cup() {
+    let fallen = dropped(pocket(52.0), disc(), 200.0, false, None, 2.0);
+    let rest = &fallen.exit_state().instances["load"];
+    assert_eq!(rest.inside.as_deref(), Some("cup"));
+    let at = [rest.x, rest.y];
+    let scene = stood(pocket(52.0), disc(), at, false, None, 2.0);
+    for state in [scene.entry_state(), scene.exit_state()] {
+        assert_eq!(
+            state.instances["load"].inside.as_deref(),
+            Some("cup"),
+            "{at:?}"
+        );
+    }
 }
 
 /// A cup whose inside reaches from above its mouth at 6 down to its floor at `floor`, which lies
