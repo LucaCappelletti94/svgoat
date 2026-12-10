@@ -1692,3 +1692,29 @@ fn grains_packed_around_a_body_in_their_container_stay_in_it() {
         .fold(f64::MIN, f64::max);
     assert!(lowest < 40.0, "a grain ends at {lowest}, out of the beaker");
 }
+
+#[test]
+fn a_heavy_rod_dropped_into_grains_settles_alike_from_nearby_starts() {
+    let turns: Vec<f64> = [0.0, 0.001, 0.01, -0.01]
+        .into_iter()
+        .map(|shift| {
+            let built = scene(
+                3.0,
+                vec![
+                    beaker(),
+                    sand(100),
+                    InstanceSpec::new("rod", "rod", [200.0 + shift, 180.0]).mechanics(Mechanics {
+                        density: 8.0,
+                        ..Mechanics::default()
+                    }),
+                ],
+                &[("release", &["rod"], 0.0, 0.0, Params::new())],
+            )
+            .expect("The scene builds.");
+            built.output.exit_state().instances["rod"].rotate
+        })
+        .collect();
+    let spread = turns.iter().fold(f64::MIN, |most, &turn| most.max(turn))
+        - turns.iter().fold(f64::MAX, |least, &turn| least.min(turn));
+    assert!(spread < 1.0, "the rod ends turned {turns:?}");
+}

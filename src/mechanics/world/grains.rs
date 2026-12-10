@@ -17,6 +17,10 @@ const OVER_REACH: f64 = 1.25;
 /// liquid's pull, for it to lie over the other.
 const OVER_SLOPE: f64 = 0.5;
 
+/// Least share of its gravity along which a grain touches a body for the grain to lie under the
+/// body.
+const UNDER_SLOPE: f64 = 0.3;
+
 /// Rigid substeps of a frame between two grain substeps, a divisor of the substeps of a frame.
 pub(super) const RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP: u32 = 4;
 
@@ -872,7 +876,9 @@ fn meet(
     let grain_weight = grain.inverse_mass();
     let body_weight = body.weight(offset, normal);
     // A grain under a body that can move bears it as one at least as heavy as the body.
-    let grain_weight = if body_weight > 0.0 && dot(normal, Point::new(0.0, grain.gravity)) > 0.0 {
+    let grain_weight = if body_weight > 0.0
+        && dot(normal, Point::new(0.0, grain.gravity)) > UNDER_SLOPE * grain.gravity.abs()
+    {
         grain_weight.min(body_weight)
     } else {
         grain_weight
