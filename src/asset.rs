@@ -1025,9 +1025,6 @@ fn cubic_samples(start: Point, first: Point, second: Point, end: Point, toleranc
     let curvature = (start.x - 2.0 * first.x + second.x)
         .hypot(start.y - 2.0 * first.y + second.y)
         .max((first.x - 2.0 * second.x + end.x).hypot(first.y - 2.0 * second.y + end.y));
-    if !curvature.is_finite() || !tolerance.is_finite() || tolerance <= 0.0 {
-        return SAMPLE_BUDGET + 1;
-    }
     let mut count = 1;
     while 0.75 * curvature / f64::from(count).powi(2) > tolerance && count <= SAMPLE_BUDGET {
         count *= 2;
@@ -1037,9 +1034,6 @@ fn cubic_samples(start: Point, first: Point, second: Point, end: Point, toleranc
 
 /// Samples needed for an ellipse's chord error.
 fn ellipse_samples(radius: f64, tolerance: f64) -> u32 {
-    if !radius.is_finite() || !tolerance.is_finite() || tolerance <= 0.0 {
-        return SAMPLE_BUDGET + 1;
-    }
     let mut count = 16;
     while radius * (1.0 - (std::f64::consts::PI / f64::from(count)).cos()) > tolerance
         && count <= SAMPLE_BUDGET
@@ -2114,25 +2108,21 @@ fn bounded_cubic(
     let count = cubic_samples(start, first, second, end, tolerance);
     if let Some(left) = remaining.checked_sub(count) {
         *remaining = left;
-        sample_cubic(start, first, second, end, tolerance, points);
+        sample_cubic(start, first, second, end, count, points);
     } else {
         points.extend([first, second, end]);
     }
 }
 
+/// Pushes `count` evenly spaced points of a cubic, its start excluded.
 fn sample_cubic(
     start: Point,
     first: Point,
     second: Point,
     end: Point,
-    tolerance: f64,
+    count: u32,
     points: &mut Vec<Point>,
 ) {
-    let count = cubic_samples(start, first, second, end, tolerance);
-    if count > SAMPLE_BUDGET {
-        points.extend([start, first, second, end]);
-        return;
-    }
     for index in 1..=count {
         let fraction = f64::from(index) / f64::from(count);
         let remaining = 1.0 - fraction;
@@ -2155,15 +2145,22 @@ mod tests {
 
     #[test]
     fn drawn_shape_sampling_keeps_a_conservative_bounded_outline() {
-        let circle = Element::new("circle").with("r", "1e20");
-        let started = std::time::Instant::now();
-        let runs = shape_runs(&circle, 0.05);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
-        assert_eq!(runs[0].0.len(), 4);
-        assert_eq!(
-            Rect::from_points(runs[0].0.iter().copied()),
-            Some(Rect::new(-1e20, -1e20, 2e20, 2e20))
-        );
+        for (shape, bounds) in [
+            (
+                Element::new("circle").with("r", "1e20"),
+                Rect::new(-1e20, -1e20, 2e20, 2e20),
+            ),
+            (
+                Element::new("path").with("d", "M0 0C0 1e9 1e9 1e9 1e9 0"),
+                Rect::new(0.0, 0.0, 1e9, 1e9),
+            ),
+        ] {
+            let started = std::time::Instant::now();
+            let runs = shape_runs(&shape, 0.05);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            assert_eq!(runs[0].0.len(), 4);
+            assert_eq!(Rect::from_points(runs[0].0.iter().copied()), Some(bounds));
+        }
     }
 
     const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="full">
