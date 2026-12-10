@@ -8,10 +8,10 @@ use std::f64::consts::PI;
 use crate::geom::Point;
 
 mod grains;
-mod pool;
+mod press;
 
-pub(crate) use grains::{Grain, Granular};
-pub(crate) use pool::{Holder, Pool};
+pub(crate) use grains::{Absorption, Grain, Granular};
+pub(crate) use press::Press;
 
 /// Substeps in one frame of the world.
 const SUBSTEPS: u32 = 64;
@@ -208,7 +208,7 @@ impl Body {
     }
 
     /// Outlines as placed now.
-    fn placed_hulls(&self) -> Vec<Vec<Point>> {
+    pub(crate) fn placed_hulls(&self) -> Vec<Vec<Point>> {
         self.hulls
             .iter()
             .map(|hull| {
@@ -652,7 +652,6 @@ pub(crate) struct World {
     pub(crate) bodies: Vec<Body>,
     pub(crate) joints: Vec<Joint>,
     pub(crate) containers: Vec<Container>,
-    pub(crate) pools: Vec<Pool>,
     pub(crate) gusts: Vec<Gust>,
     /// Pairs of bodies drawn overlapping, not touching until they come apart.
     excluded: BTreeSet<(usize, usize)>,
@@ -809,8 +808,9 @@ impl World {
     }
 
     /// Steps the world through one frame of `length` seconds from `time`, the keyed bodies
-    /// following their placings `frame` and `frame + 1`.
-    pub(crate) fn frame(&mut self, time: f64, length: f64, frame: usize) {
+    /// following their placings `frame` and `frame + 1` and the liquids `presses` gives lifting
+    /// and holding back the bodies lying in them.
+    pub(crate) fn frame(&mut self, time: f64, length: f64, frame: usize, presses: &mut [Press]) {
         self.blows.clear();
         let mut excluded = std::mem::take(&mut self.excluded);
         excluded.retain(|&(first, second)| self.overlap(first, second));
@@ -843,7 +843,13 @@ impl World {
         let grain_step = step * f64::from(grains::RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP);
         for substep in 0..SUBSTEPS {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
-            self.substep(time + step * f64::from(substep), step, frame, progress);
+            self.substep(
+                time + step * f64::from(substep),
+                step,
+                frame,
+                progress,
+                presses,
+            );
             if grained && (substep + 1) % grains::RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP == 0 {
                 self.grain_substep(
                     time + step * f64::from(substep + 1) - grain_step,
@@ -855,20 +861,6 @@ impl World {
         self.enter_containers(&before);
         if grained {
             self.cross_grains();
-        }
-        for pool in &mut self.pools {
-            pool.advance(length);
-        }
-        self.ready_pools(frame + 1);
-        if grained {
-            self.take_up(time + length, length);
-        }
-    }
-
-    /// Works out each liquid at boundary `frame` from where the bodies lie.
-    pub(crate) fn ready_pools(&mut self, frame: usize) {
-        for pool in &mut self.pools {
-            pool.ready(&self.bodies, frame);
         }
     }
 
@@ -925,9 +917,16 @@ impl World {
             .collect()
     }
 
-    fn substep(&mut self, time: f64, step: f64, frame: usize, progress: f64) {
-        for pool in &mut self.pools {
-            pool.press(&mut self.bodies, step);
+    fn substep(
+        &mut self,
+        time: f64,
+        step: f64,
+        frame: usize,
+        progress: f64,
+        presses: &mut [Press],
+    ) {
+        for press in presses.iter_mut() {
+            press.press(&mut self.bodies, step);
         }
         for body in &mut self.bodies {
             body.previous = body.placing;
@@ -2346,7 +2345,7 @@ mod tests {
             opening: 0,
         });
         for _ in 0..100 {
-            world.substep(0.0, 1e-3, 0, 1.0);
+            world.substep(0.0, 1e-3, 0, 1.0, &mut []);
             let body = &world.bodies[1];
             assert!(
                 length(body.velocity) < 1e-6 && body.spin.abs() < 1e-6,

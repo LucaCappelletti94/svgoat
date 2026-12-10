@@ -21,7 +21,7 @@ use crate::timeline::Pose;
 mod flow;
 mod meniscus;
 
-pub(crate) use flow::{flow, spilling_rate};
+pub(crate) use flow::{Flow, flow, spilling_rate};
 
 /// Name of the part a container draws its liquid in.
 pub const LIQUID_PART: &str = "liquid";
@@ -1196,6 +1196,9 @@ pub(crate) struct Sloshed<'a> {
     pub(crate) tool: Option<&'a Tool>,
     pub(crate) present: core::ops::Range<f64>,
     pub(crate) succeeds: Option<usize>,
+    /// Whether its liquid lies apart from the others, nothing falling or drawn into it and no tool
+    /// dipping in it.
+    pub(crate) apart: bool,
 }
 
 /// Geometry of the liquid under a surface across one direction.
@@ -1929,26 +1932,26 @@ impl Packing {
 }
 
 impl Sloshed<'_> {
-    fn pull(&self, time: f64) -> Pull {
+    fn speeding(&self, time: f64) -> Point {
         let at = |time: f64| (self.frame)(time).apply(self.pivot);
         let (before, now, after) = (at(time - STEP), at(time), at(time + STEP));
         let acceleration =
             |before: f64, now: f64, after: f64| (after - 2.0 * now + before) / (STEP * STEP);
         let whirled = (self.whirled)(time);
+        Point::new(
+            acceleration(before.x, now.x, after.x) - whirled.x,
+            acceleration(before.y, now.y, after.y) - whirled.y,
+        )
+    }
+
+    fn pull(&self, time: f64) -> Pull {
         let turn = heading(&(self.frame)(time - STEP))
             .zip(heading(&(self.frame)(time + STEP)))
             .map_or(0.0, |(earlier, later)| {
                 let change = later - earlier;
                 (change - PI * (change / PI).round()) / (2.0 * STEP)
             });
-        Pull::new(
-            self.liquid.gravity,
-            Point::new(
-                acceleration(before.x, now.x, after.x) - whirled.x,
-                acceleration(before.y, now.y, after.y) - whirled.y,
-            ),
-            turn,
-        )
+        Pull::new(self.liquid.gravity, self.speeding(time), turn)
     }
 
     /// Number of slices of `step` short enough for the fastest swing or wave of the liquid under
@@ -2045,6 +2048,7 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
+                apart: false,
                 tool: None,
             },
             &instants(until),
@@ -2155,6 +2159,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 tool: None,
+                apart: false,
             },
             &instants(2.0),
         )
@@ -2220,6 +2225,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 tool: None,
+                apart: false,
             },
             times,
         )
@@ -2515,6 +2521,7 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
+                    apart: false,
                     tool: None,
                 },
                 times,
@@ -2580,6 +2587,7 @@ mod tests {
             closed: &|_| false,
             present: f64::NEG_INFINITY..f64::INFINITY,
             succeeds: None,
+            apart: false,
             tool: None,
         }
     }
@@ -2629,6 +2637,7 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
+                    apart: false,
                     tool: Some(&tool),
                 },
             ],
@@ -2675,6 +2684,7 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
+                    apart: false,
                     tool: Some(&tool),
                 },
             ],
@@ -2710,6 +2720,7 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
+                apart: false,
                 tool: None,
             },
             &(0..=30_u32)
@@ -2740,6 +2751,7 @@ mod tests {
             Sloshed {
                 present: 0.25..f64::INFINITY,
                 succeeds: Some(0),
+                apart: false,
                 ..resting(&vessel, None)
             },
         ];
@@ -3028,6 +3040,7 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
+                    apart: false,
                     tool: Some(&tool),
                 },
             ],

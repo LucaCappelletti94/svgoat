@@ -9,6 +9,20 @@ use super::{
 use crate::geom::Point;
 use crate::mechanics::rig::inside;
 
+/// What a stirred liquid that takes up a mass of grains offers them as a frame ends.
+pub(crate) struct Absorption {
+    /// Container holding the liquid among the world's.
+    pub(crate) container: usize,
+    /// Instance of the mass of grains it takes up.
+    pub(crate) mass: usize,
+    /// Seconds a grain of the mean area of the mass moves under the liquid before it goes in.
+    pub(crate) seconds: f64,
+    /// Corners in the scene of a polygon whose overlap with the inside is the liquid.
+    pub(crate) covering: Vec<Point>,
+    /// Unit vector in the scene from the straight surface of the liquid into it.
+    pub(crate) down: Point,
+}
+
 /// Share of the sum of their radii two grains of a mass under a liquid may lie apart for one to
 /// lie over the other, keeping the liquid from it.
 const OVER_REACH: f64 = 1.25;
@@ -761,61 +775,68 @@ impl World {
         }
     }
 
-    /// Has each liquid that takes up a mass of grains, while it is stirred, take up those of its
-    /// grains lying in its container under its surface with no such grain over them that moved
-    /// there for its seconds, scaled by the area of each over the mean area of a grain of the
-    /// mass, as a frame of `length` seconds ends at `end`.
-    pub(super) fn take_up(&mut self, end: f64, length: f64) {
-        for pool in &mut self.pools {
-            let Some((container, mass, seconds)) = pool.uptake().filter(|_| pool.stirred()) else {
+    /// Has the liquid `absorption` describes take up those of its grains lying in its container
+    /// under its surface with no such grain over them that moved there for its seconds, scaled by
+    /// the area of each over the mean area of a grain of the mass, as a frame of `length` seconds
+    /// ends at `end`. `accept` stirs the area of each grain into the liquid and gives whether it
+    /// went in.
+    pub(crate) fn take_up(
+        &mut self,
+        end: f64,
+        length: f64,
+        absorption: &Absorption,
+        mut accept: impl FnMut(f64) -> bool,
+    ) {
+        let Absorption {
+            container,
+            mass,
+            seconds,
+            covering,
+            down,
+        } = absorption;
+        let grains = &mut self.granular.grains;
+        let (count, squares) = grains
+            .iter()
+            .filter(|grain| grain.instance == *mass)
+            .fold((0.0, 0.0), |(count, squares), grain| {
+                (count + 1.0, squares + grain.radius * grain.radius)
+            });
+        let mean = squares / count;
+        let covered: Vec<bool> = grains
+            .iter()
+            .map(|grain| {
+                grain.instance == *mass
+                    && grain.present(end)
+                    && grain.contained == Some(*container)
+                    && inside([covering.as_slice()], grain.position)
+            })
+            .collect();
+        let mut buried = vec![false; grains.len()];
+        for &(first, second) in &self.granular.pairs {
+            if !(covered[first] && covered[second]) {
                 continue;
-            };
-            let covering = pool.covering(&self.bodies);
-            let grains = &mut self.granular.grains;
-            let (count, squares) = grains
-                .iter()
-                .filter(|grain| grain.instance == mass)
-                .fold((0.0, 0.0), |(count, squares), grain| {
-                    (count + 1.0, squares + grain.radius * grain.radius)
-                });
-            let mean = squares / count;
-            let covered: Vec<bool> = grains
-                .iter()
-                .map(|grain| {
-                    grain.instance == mass
-                        && grain.present(end)
-                        && grain.contained == Some(container)
-                        && inside([covering.as_slice()], grain.position)
-                })
-                .collect();
-            let mut buried = vec![false; grains.len()];
-            let down = pool.down();
-            for &(first, second) in &self.granular.pairs {
-                if !(covered[first] && covered[second]) {
-                    continue;
-                }
-                let apart = sub(grains[second].position, grains[first].position);
-                let distance = super::length(apart);
-                if distance > (grains[first].radius + grains[second].radius) * OVER_REACH {
-                    continue;
-                }
-                let rise = -dot(apart, down);
-                if rise >= OVER_SLOPE * distance {
-                    buried[first] = true;
-                } else if -rise >= OVER_SLOPE * distance {
-                    buried[second] = true;
-                }
             }
-            for ((grain, covered), buried) in grains.iter_mut().zip(covered).zip(buried) {
-                if !covered || buried || grain.sleeping() || grain.pace <= grain.still_speed() {
-                    continue;
-                }
-                grain.stirred += length;
-                if grain.stirred >= seconds * grain.radius * grain.radius / mean
-                    && pool.take_in(PI * grain.radius * grain.radius)
-                {
-                    grain.taken = Some(end);
-                }
+            let apart = sub(grains[second].position, grains[first].position);
+            let distance = super::length(apart);
+            if distance > (grains[first].radius + grains[second].radius) * OVER_REACH {
+                continue;
+            }
+            let rise = -dot(apart, *down);
+            if rise >= OVER_SLOPE * distance {
+                buried[first] = true;
+            } else if -rise >= OVER_SLOPE * distance {
+                buried[second] = true;
+            }
+        }
+        for ((grain, covered), buried) in grains.iter_mut().zip(covered).zip(buried) {
+            if !covered || buried || grain.sleeping() || grain.pace <= grain.still_speed() {
+                continue;
+            }
+            grain.stirred += length;
+            if grain.stirred >= seconds * grain.radius * grain.radius / mean
+                && accept(PI * grain.radius * grain.radius)
+            {
+                grain.taken = Some(end);
             }
         }
     }
@@ -1080,7 +1101,7 @@ mod tests {
                 reason = "a handful of frames counts exactly"
             )]
             let time = frame as f64 * World::FRAME;
-            world.frame(time, World::FRAME, frame);
+            world.frame(time, World::FRAME, frame, &mut []);
         }
     }
 
