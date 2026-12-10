@@ -1073,10 +1073,10 @@ impl Compositor<'_> {
         sources: &[usize],
         masses: &[usize],
     ) -> Result<(), BuildError> {
-        for &source in sources {
-            let Some(mechanics) = &self.instances[source].spec.mechanics else {
-                continue;
-            };
+        let stated = sources
+            .iter()
+            .filter_map(|&source| Some((source, self.instances[source].spec.mechanics.as_ref()?)));
+        for (source, mechanics) in stated {
             let named = mechanics
                 .fracture
                 .iter()
