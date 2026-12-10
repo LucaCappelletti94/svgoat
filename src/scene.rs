@@ -890,6 +890,7 @@ struct PlacedOverlay {
     /// Position in the parent's units, or scene units at scene level.
     at: Point,
     scale: f64,
+    layer: usize,
 }
 
 /// An instance as the compositor places it.
@@ -2122,17 +2123,23 @@ impl<'a> Compositor<'a> {
         anchor: &str,
         contained: bool,
     ) -> Result<Mount, BuildError> {
-        let (parent, parent_asset) = spec
+        let (parent, candidate) = spec
             .instances
             .iter()
             .enumerate()
             .find(|(_, candidate)| candidate.id == to)
-            .and_then(|(index, candidate)| Some((index, registry.asset(&candidate.asset)?)))
             .ok_or_else(|| BuildError::UnknownInstance {
                 scene: spec.id.clone(),
                 step: usize::MAX,
                 name: to.to_owned(),
             })?;
+        let parent_asset =
+            registry
+                .asset(&candidate.asset)
+                .ok_or_else(|| BuildError::UnknownAsset {
+                    scene: spec.id.clone(),
+                    name: candidate.asset.clone(),
+                })?;
         Mount::on(parent_asset.info(), parent, anchor, contained).ok_or_else(|| {
             BuildError::MissingPart {
                 scene: spec.id.clone(),
@@ -2757,6 +2764,7 @@ impl<'a> Compositor<'a> {
                 OverlaySource::Drawing(_) => step.animation.clone(),
             };
             parented.push(PlacedOverlay {
+                layer: self.overlays.len() + parented.len(),
                 name,
                 source,
                 text: None,
@@ -2792,24 +2800,15 @@ impl<'a> Compositor<'a> {
     fn placeholder_position(
         &self,
         placeholder: &PlaceholderSpec,
+        parent: Option<usize>,
     ) -> Result<(Option<usize>, Point, f64), BuildError> {
-        let Some(name) = &placeholder.instance else {
+        let Some(index) = parent else {
             let [x, y] = placeholder.at.unwrap_or([self.view_box.x, self.view_box.y]);
             return Ok((None, Point::new(x, y), placeholder.scale));
         };
-        let index = self
-            .instances
-            .iter()
-            .position(|placed| &placed.spec.id == name)
-            .ok_or_else(|| BuildError::UnknownInstance {
-                scene: self.scene.clone(),
-                step: usize::MAX,
-                name: name.clone(),
-            })?;
-        let (parent_asset, placement) = (
-            self.instances[index].asset,
-            &self.instances[index].placement,
-        );
+        let parent = &self.instances[index];
+        let name = &parent.spec.id;
+        let parent_asset = parent.asset;
         let anchor = placeholder.anchor.as_deref().unwrap_or("display");
         let point = parent_asset
             .info()
@@ -2823,84 +2822,121 @@ impl<'a> Compositor<'a> {
                 kind: "anchor",
                 name: anchor.to_owned(),
             })?;
-        Ok((Some(index), point, placeholder.scale / placement.scale))
+        Ok((
+            Some(index),
+            point,
+            placeholder.scale / self.total_scale(index),
+        ))
     }
 
     fn add_placeholders(&mut self, placeholders: &[PlaceholderSpec]) -> Result<(), BuildError> {
+        let mut copies = Vec::new();
         for placeholder in placeholders {
-            let scene = self.scene.clone();
             let asset_name = placeholder.display.asset_name();
             let asset =
                 self.registry
                     .asset(asset_name)
                     .ok_or_else(|| BuildError::UnknownAsset {
-                        scene: scene.clone(),
+                        scene: self.scene.clone(),
                         name: asset_name.to_owned(),
                     })?;
-            let (parent, at, scale) = self.placeholder_position(placeholder)?;
-            let value = self
-                .values
-                .and_then(|values| values.get(&placeholder.key))
-                .cloned();
-            if value.is_none() && self.missing_placeholders.insert(placeholder.key.clone()) {
-                let location = self.location(placeholder.instance.as_deref(), None);
-                self.diagnose(
-                    DiagnosticCode::MissingPlaceholder,
-                    Severity::Warning,
-                    format!(
-                        "placeholder `{}` has no value, rendered as {}",
-                        placeholder.key,
-                        crate::params::MISSING
-                    ),
-                    location,
-                );
+            let parent = placeholder
+                .instance
+                .as_deref()
+                .map(|name| self.find_instance(usize::MAX, name))
+                .transpose()?;
+            let layer = self.overlays.len();
+            self.add_placeholder(placeholder, asset, parent, layer)?;
+            if let Some(parent) = parent {
+                for (index, placed) in self.instances.iter().enumerate() {
+                    if index != parent && placed.spec.id == self.instances[parent].spec.id {
+                        copies.push((placeholder, asset, Some(index), layer));
+                    }
+                }
             }
-            let mut drawing = asset.render();
-            let shown = value
-                .as_ref()
-                .map_or_else(|| crate::params::MISSING.to_owned(), ToString::to_string);
-            drawing.walk_text_mut(&mut |text| {
-                *text = text
-                    .replace("{value}", &shown)
-                    .replace("{unit}", &placeholder.unit);
-            });
-            let origin = asset.info().origin;
-            let mut placed = Element::new("g")
-                .with(
-                    "transform",
-                    format!(
-                        "translate({} {}) scale({}) translate({} {})",
-                        fmt_num(at.x),
-                        fmt_num(at.y),
-                        fmt_num(scale),
-                        fmt_num(-origin.x),
-                        fmt_num(-origin.y)
-                    ),
-                )
-                .child(drawing);
-            if let DisplayStyle::Dial { min, max } = placeholder.display {
-                point_needle(&mut placed, asset, value.as_ref(), min, max);
-            }
-            self.assets_used.insert(asset_name.to_owned());
-            let overlay = Overlay {
-                parent: None,
-                ..Overlay::drawing(placed)
-            };
-            let base = match &placeholder.instance {
-                Some(instance) => format!("placeholder:{}@{instance}", placeholder.key),
-                None => format!("placeholder:{}", placeholder.key),
-            };
-            let name = Self::overlay_name(&base, &self.overlays, &[]);
-            self.overlays.push(PlacedOverlay {
-                overlay,
-                parent,
-                name,
-                source: asset_name.to_owned(),
-                text: Some(format!("{shown}{}", placeholder.unit)),
-                at,
-                scale,
-            });
         }
+        for (placeholder, asset, parent, layer) in copies {
+            self.add_placeholder(placeholder, asset, parent, layer)?;
+        }
+        Ok(())
+    }
+
+    fn add_placeholder(
+        &mut self,
+        placeholder: &PlaceholderSpec,
+        asset: &dyn Asset,
+        parent: Option<usize>,
+        layer: usize,
+    ) -> Result<(), BuildError> {
+        let asset_name = placeholder.display.asset_name();
+        let (parent, at, scale) = self.placeholder_position(placeholder, parent)?;
+        let value = self
+            .values
+            .and_then(|values| values.get(&placeholder.key))
+            .cloned();
+        if value.is_none() && self.missing_placeholders.insert(placeholder.key.clone()) {
+            let location = self.location(placeholder.instance.as_deref(), None);
+            self.diagnose(
+                DiagnosticCode::MissingPlaceholder,
+                Severity::Warning,
+                format!(
+                    "placeholder `{}` has no value, rendered as {}",
+                    placeholder.key,
+                    crate::params::MISSING
+                ),
+                location,
+            );
+        }
+        let mut drawing = asset.render();
+        let shown = value
+            .as_ref()
+            .map_or_else(|| crate::params::MISSING.to_owned(), ToString::to_string);
+        drawing.walk_text_mut(&mut |text| {
+            *text = text
+                .replace("{value}", &shown)
+                .replace("{unit}", &placeholder.unit);
+        });
+        let origin = asset.info().origin;
+        let mut placed = Element::new("g")
+            .with(
+                "transform",
+                format!(
+                    "translate({} {}) scale({}) translate({} {})",
+                    fmt_num(at.x),
+                    fmt_num(at.y),
+                    fmt_num(scale),
+                    fmt_num(-origin.x),
+                    fmt_num(-origin.y)
+                ),
+            )
+            .child(drawing);
+        if let DisplayStyle::Dial { min, max } = placeholder.display {
+            point_needle(&mut placed, asset, value.as_ref(), min, max);
+        }
+        self.assets_used.insert(asset_name.to_owned());
+        let overlay = Overlay {
+            parent: None,
+            ..Overlay::drawing(placed)
+        };
+        let base = match &placeholder.instance {
+            Some(instance) => format!("placeholder:{}@{instance}", placeholder.key),
+            None => format!("placeholder:{}", placeholder.key),
+        };
+        let name = if layer < self.overlays.len() {
+            self.overlays[layer].name.clone()
+        } else {
+            Self::overlay_name(&base, &self.overlays, &[])
+        };
+        self.overlays.push(PlacedOverlay {
+            layer,
+            overlay,
+            parent,
+            name,
+            source: asset_name.to_owned(),
+            text: Some(format!("{shown}{}", placeholder.unit)),
+            at,
+            scale,
+        });
         Ok(())
     }
 
@@ -3687,6 +3723,7 @@ impl<'a> Compositor<'a> {
     fn check_conflicts(&mut self, timeline: &Timeline, steps: &[(usize, StepSpec)]) {
         let mut found = Vec::new();
         for (id, track) in &timeline.tracks {
+            let mut reported = BTreeSet::new();
             for (index, first) in track.channels.iter().enumerate() {
                 for second in &track.channels[index + 1..] {
                     if first.prop != second.prop
@@ -3701,7 +3738,10 @@ impl<'a> Compositor<'a> {
                     else {
                         continue;
                     };
-                    if first_span.0 < second_span.1 - 1e-6 && second_span.0 < first_span.1 - 1e-6 {
+                    if first_span.0 < second_span.1 - 1e-6
+                        && second_span.0 < first_span.1 - 1e-6
+                        && reported.insert(first.prop)
+                    {
                         found.push((
                             id.clone(),
                             first.prop,
@@ -3716,7 +3756,6 @@ impl<'a> Compositor<'a> {
                 }
             }
         }
-        found.dedup_by(|first, second| first.0 == second.0 && first.1 == second.1);
         for (id, prop, span, first, second) in found {
             let instance = id.split("--").next().unwrap_or(&id).to_owned();
             let location = self.location(Some(&instance), Some(span));
@@ -5441,18 +5480,29 @@ impl<'a> Compositor<'a> {
         instances: &BTreeMap<String, InstanceState>,
     ) -> BTreeMap<String, OverlayState> {
         let mut overlays = BTreeMap::new();
+        let pose_at = |slot: &Slot, time: f64| {
+            timeline
+                .tracks
+                .get(&self.slot_element(slot))
+                .map(|track| track.pose_at(time))
+                .unwrap_or_default()
+        };
         for (index, placed) in self.overlays.iter().enumerate() {
-            if let Some(parent) = placed.parent
-                && !instances.contains_key(&self.instances[parent].spec.id)
-            {
-                continue;
-            }
+            let parent_opacity = if let Some(parent) = placed.parent {
+                if self.undrawn(parent) || !instances.contains_key(&self.instances[parent].spec.id)
+                {
+                    continue;
+                }
+                self.frame(parent, time, &pose_at).opacity
+            } else {
+                1.0
+            };
             let pose = timeline
                 .tracks
                 .get(&self.overlay_element_id(index))
                 .map(|track| track.pose_at(time))
                 .unwrap_or_default();
-            if pose.opacity <= 0.01 {
+            if pose.opacity * parent_opacity <= 0.01 {
                 continue;
             }
             overlays.insert(
@@ -5471,7 +5521,7 @@ impl<'a> Compositor<'a> {
                     opacity: pose.opacity,
                     text: placed.text.clone(),
                     content: overlay_fingerprint(&placed.overlay),
-                    layer: index,
+                    layer: placed.layer,
                 },
             );
         }
@@ -5527,8 +5577,12 @@ impl<'a> Compositor<'a> {
     /// Element id of overlay `index`, nested under its parent instance's id when it has one.
     fn overlay_element_id(&self, index: usize) -> String {
         match self.overlays[index].parent {
-            Some(instance) => format!("{}--{}", self.instances[instance].key, overlay_id(index)),
-            None => overlay_id(index),
+            Some(instance) => format!(
+                "{}--{}",
+                self.instances[instance].key,
+                overlay_id(self.overlays[index].layer)
+            ),
+            None => overlay_id(self.overlays[index].layer),
         }
     }
 
