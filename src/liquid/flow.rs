@@ -1,9 +1,9 @@
 //! Liquid leaving a vessel through its opening, falling, and landing in the opening of another.
 
 use super::{
-    Bed, Carried, Extract, Instant, Liquid, Moment, Motion, Opening, Packing, Pull, Push, STEP,
-    Sediment, Shape, Sloshed, Sloshing, Surface, Vessel, area, between, clip, determinant, dot,
-    encloses, minus, plus, scaled, unit,
+    Bed, Carried, Extract, Instant, Moment, Motion, Opening, Packing, Pull, Push, STEP, Sediment,
+    Shape, Sloshed, Sloshing, Surface, Vessel, area, between, clip, determinant, dot, encloses,
+    minus, plus, scaled, unit,
 };
 use core::f64::consts::TAU;
 
@@ -487,11 +487,11 @@ struct Parcel {
 }
 
 impl Parcel {
-    /// Push the parcel gives `liquid` as it lands in it moving at `relative` to it over a step of
-    /// `step` at `time`, plunging no deeper than `depth`.
+    /// Push the parcel, of `mass`, gives a liquid under `gravity` as it lands in it moving at
+    /// `relative` to it over a step of `step` at `time`, plunging no deeper than `depth`.
     fn splash(
         &self,
-        liquid: &Liquid,
+        (mass, gravity): (f64, f64),
         relative: Point,
         depth: f64,
         (time, step): (f64, f64),
@@ -501,10 +501,10 @@ impl Parcel {
             at: self.position,
             force: scaled(
                 relative,
-                STIRRING * liquid.density * self.amount / step * (1.0 + CHURN * churning(time)),
+                STIRRING * mass / step * (1.0 + CHURN * churning(time)),
             ),
             width: self.amount / (speed * step).max(1e-9),
-            plunge: (speed * speed / (2.0 * liquid.gravity)).min(depth),
+            plunge: (speed * speed / (2.0 * gravity)).min(depth),
             lasting: false,
         }
     }
@@ -1275,6 +1275,11 @@ impl Receiving {
             }),
         }
     }
+
+    /// How deep its liquid stands, none while it holds none.
+    fn depth(&self) -> f64 {
+        self.surface.as_ref().map_or(0.0, |(shape, _)| shape.depth)
+    }
 }
 
 /// What the parcels falling over a step read of the vessels, kept from step to step.
@@ -1366,17 +1371,16 @@ fn fall(
                 let moving = local.map_or_else(Point::default, |local| sloshed.moving(local, time));
                 let relative = minus(parcel.velocity, moving);
                 let (giver, taker) = both(held, parcel.source, index);
+                let mass = vessels[parcel.source].liquid.density * parcel.amount;
                 if let Some(landed) = landed {
-                    let mass = vessels[parcel.source].liquid.density * parcel.amount;
                     struck.push((landed, parcel.position, scaled(relative, STIRRING * mass)));
                 } else {
-                    let depth = receiver
-                        .surface
-                        .as_ref()
-                        .map_or(0.0, |(shape, _)| shape.depth);
-                    taker
-                        .pushes
-                        .push(parcel.splash(sloshed.liquid, relative, depth, (time, step)));
+                    taker.pushes.push(parcel.splash(
+                        (mass, sloshed.liquid.gravity),
+                        relative,
+                        receiver.depth(),
+                        (time, step),
+                    ));
                 }
                 taker.flowed += parcel.amount / receiver.scale;
                 taker.moved = true;

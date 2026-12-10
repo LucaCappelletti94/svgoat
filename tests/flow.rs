@@ -5,6 +5,7 @@ use core::time::Duration;
 use std::collections::BTreeMap;
 
 use svgoat::diagnostic::DiagnosticCode;
+use svgoat::liquid::Liquid;
 use svgoat::render::Renderer;
 use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
@@ -1521,4 +1522,66 @@ fn the_standard_pour_leaves_room_for_a_disc_sunk_in_the_destination() {
     let beaker = ends(&built, "beaker");
     assert!(beaker < empty - 0.1, "{beaker} against {empty}");
     assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
+}
+
+/// The pour of [`poured`] into a tub 0.3 full, the flask holding a liquid of `density`.
+fn poured_of_density(density: f64) -> Built<StandardScene> {
+    let registry = registry();
+    let theme = theme();
+    SceneBuilder::new(
+        "pour",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("flask", "flask", [70.0, 120.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6))
+            .liquid(Liquid {
+                density,
+                ..Liquid::default()
+            }),
+    )
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [100.0, 235.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.3)),
+    )
+    .step(
+        "tween",
+        &["flask"],
+        0.2,
+        0.8,
+        Params::new().with("rotate", 120.0),
+    )
+    .build()
+    .expect("The scene builds.")
+}
+
+/// How far the highest point of the tub's liquid rises and falls once the pour of
+/// [`poured_of_density`] of `density` reaches it.
+fn crest_swing(density: f64) -> f64 {
+    let built = poured_of_density(density);
+    let track = &built.output.timeline().tracks["tub--surface-liquid"];
+    let crests: Vec<f64> = (180..=300)
+        .map(|step| {
+            track
+                .outline_at(f64::from(step) / 100.0)
+                .expect("The tub holds liquid.")
+                .iter()
+                .map(|corner| corner.y)
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    let highest = crests.iter().copied().fold(f64::INFINITY, f64::min);
+    let lowest = crests.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    lowest - highest
+}
+
+#[test]
+fn a_denser_stream_stirs_the_liquid_it_lands_in_harder() {
+    let (light, dense) = (crest_swing(1.0), crest_swing(3.0));
+    assert!(dense > 1.2 * light, "{dense} against {light}");
 }
