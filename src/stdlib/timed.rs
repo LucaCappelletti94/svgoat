@@ -603,10 +603,16 @@ impl Animation for Frame {
         let view = context.view_box();
         let (start, end) = (context.start(), context.end());
         let brackets = brackets(context, 0, start)?;
-        let lowest = brackets
+        let travel = brackets
             .iter()
-            .map(|bracket| bracket.place.y)
-            .fold(f64::NEG_INFINITY, f64::max);
+            .map(|bracket| {
+                if bracket.south {
+                    view.bottom() - bracket.place.y
+                } else {
+                    bracket.place.y - view.y
+                }
+            })
+            .fold(0.0, f64::max);
         for (bracket, target) in brackets.into_iter().zip(context.targets()) {
             let drawing = target.asset.info();
             let reach = bracket.scale
@@ -627,9 +633,7 @@ impl Animation for Frame {
             );
             let leave = bracket.carried(Point::new(
                 0.0,
-                bracket
-                    .outward(view.bottom() + CLEARANCE + reach - lowest)
-                    .y,
+                bracket.outward(travel + CLEARANCE + reach).y,
             ));
             let waiting = bracket.carried(Point::new(
                 away.x - bracket.place.x,
