@@ -1,5 +1,8 @@
 //! Pieces a struck body breaks into: the cells around seeds scattered from where it was struck,
-//! as many as the energy of the blow pays the cracks between them for.
+//! as many as the energy of the blow pays the cracks between them for, and the cracks that cut a
+//! piece too small to halve into grains.
+
+use core::f64::consts::TAU;
 
 use crate::geom::{Point, convex_hull};
 use crate::mechanics::Fracture;
@@ -43,6 +46,25 @@ fn perimeter(polygon: &[Point]) -> f64 {
         .sum()
 }
 
+/// Area the convex `hulls` paint, each counted whole.
+pub(crate) fn painted(hulls: &[Vec<Point>]) -> f64 {
+    hulls.iter().map(|hull| area(hull)).sum()
+}
+
+/// Energy the cracks take that cut a body painting the convex `hulls` into discs of `radii`, half
+/// of how far the rims of the discs run beyond the rim of the convex outline of the hulls, at
+/// `toughness` per scene unit.
+pub(crate) fn ground(
+    hulls: &[Vec<Point>],
+    radii: impl IntoIterator<Item = f64>,
+    toughness: f64,
+) -> f64 {
+    let mut outline: Vec<Point> = hulls.iter().flatten().copied().collect();
+    convex_hull(&mut outline);
+    let rims: f64 = radii.into_iter().map(|radius| TAU * radius).sum();
+    toughness * ((rims - perimeter(&outline)) / 2.0).max(0.0)
+}
+
 /// The cell of `outline` nearer `seeds[own]` than any other seed.
 fn cell(seeds: &[Point], own: usize, outline: &[Point]) -> Vec<Point> {
     let centre = seeds[own];
@@ -73,7 +95,7 @@ pub(crate) fn split(
     hulls: &[Vec<Point>],
     impact: Point,
     energy: f64,
-    fracture: Fracture,
+    fracture: &Fracture,
     seed: u64,
 ) -> Option<Break> {
     let mut outline: Vec<Point> = hulls.iter().flatten().copied().collect();
@@ -174,7 +196,7 @@ mod tests {
             &chip(),
             Point::new(20.0, 0.0),
             1e6,
-            Fracture::new(10.0, 1.5),
+            &Fracture::new(10.0, 1.5),
             seed("chip"),
         )
         .expect("The blow breaks the chip.");
@@ -190,7 +212,7 @@ mod tests {
                 &chip(),
                 Point::new(20.0, 0.0),
                 energy,
-                Fracture::new(10.0, 1.0),
+                &Fracture::new(10.0, 1.0),
                 seed("chip"),
             )
             .expect("The blow breaks the chip.")
@@ -208,7 +230,7 @@ mod tests {
             &chip(),
             Point::new(20.0, 0.0),
             crack * 0.5,
-            Fracture::new(10.0, 1.0),
+            &Fracture::new(10.0, 1.0),
             seed("chip"),
         );
         assert_eq!(broken, None);
@@ -220,7 +242,7 @@ mod tests {
             &chip(),
             Point::new(20.0, 0.0),
             f64::MAX,
-            Fracture::new(10.0, 11.0),
+            &Fracture::new(10.0, 11.0),
             seed("chip"),
         );
         assert_eq!(broken, None);
@@ -237,7 +259,7 @@ mod tests {
             &line,
             Point::new(10.0, 0.0),
             f64::MAX,
-            Fracture::new(1.0, 0.1),
+            &Fracture::new(1.0, 0.1),
             seed("line"),
         );
         assert_eq!(broken, None);
@@ -249,7 +271,7 @@ mod tests {
             &chip(),
             Point::new(20.0, 0.0),
             f64::MAX,
-            Fracture::new(1.0, 3.0),
+            &Fracture::new(1.0, 3.0),
             seed("chip"),
         )
         .expect("The blow breaks the chip.");
@@ -263,7 +285,7 @@ mod tests {
                 &chip(),
                 Point::new(12.0, 6.0),
                 900.0,
-                Fracture::new(10.0, 1.0),
+                &Fracture::new(10.0, 1.0),
                 seed("chip-2"),
             )
         };
@@ -279,7 +301,7 @@ mod tests {
                         &[corners.map(|(x, y)| Point::new(x, y)).to_vec()],
                         impact,
                         f64::MAX,
-                        Fracture::new(1.0, 1.0),
+                        &Fracture::new(1.0, 1.0),
                         seed(&format!("rod-{draw}")),
                     )
                     .expect("The blow breaks the rod.")
@@ -322,7 +344,7 @@ mod tests {
             &hulls,
             Point::new(2.0, 2.0),
             f64::MAX,
-            Fracture::new(1.0, 1.0),
+            &Fracture::new(1.0, 1.0),
             seed("pair"),
         )
         .expect("The blow breaks the pair.");

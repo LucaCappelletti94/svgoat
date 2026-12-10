@@ -6,7 +6,9 @@
 //! times the modulus, and each joint is set so the drawing is the balance of its bodies under
 //! their weights. A joint bent past its yield limit takes a new set and keeps it, stiffening by
 //! the hardening of its material as the set grows. A body that states a [`Fracture`] breaks
-//! into pieces under a blow whose energy pays for the cracks between them.
+//! into pieces under a blow whose energy pays for the cracks between them, and a piece too small
+//! to halve turns into the grains of the mass its fracture names under a blow that pays for the
+//! cracks between those grains.
 
 use std::collections::BTreeMap;
 
@@ -219,10 +221,10 @@ impl Mechanics {
     }
 
     /// How `part` breaks, or the drawing outside parts when `part` is absent.
-    pub(crate) fn fracture_of(&self, part: Option<&str>) -> Option<Fracture> {
+    pub(crate) fn fracture_of(&self, part: Option<&str>) -> Option<&Fracture> {
         match part {
-            Some(name) => self.parts.get(name).and_then(|own| own.fracture),
-            None => self.fracture,
+            Some(name) => self.parts.get(name).and_then(|own| own.fracture.as_ref()),
+            None => self.fracture.as_ref(),
         }
     }
 
@@ -232,7 +234,7 @@ impl Mechanics {
 }
 
 /// What differs for one part from the instance's [`Mechanics`].
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PartMechanics {
     /// Mass per square scene unit of what the part draws outside its own parts.
@@ -256,7 +258,7 @@ pub struct PartMechanics {
 }
 
 /// How a body breaks under a blow, into pieces whose cracks the energy of the blow pays for.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fracture {
     /// Energy one scene unit of crack takes, the blow's energy being half the reduced mass of the
@@ -265,6 +267,11 @@ pub struct Fracture {
     /// Side in scene units of the square whose area is the least a piece paints, a body breaking
     /// only into pieces at least that large and a piece too small to halve so breaking no more.
     pub smallest: f64,
+    /// Id of the mass of [`Grains`](crate::Grains) a piece too small to halve turns into, under a
+    /// blow that pays for the cracks between as many of its grains as paint the piece, staying a
+    /// piece when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grains: Option<String>,
 }
 
 impl Fracture {
@@ -275,7 +282,15 @@ impl Fracture {
         Self {
             toughness,
             smallest,
+            grains: None,
         }
+    }
+
+    /// Turns each piece too small to halve into grains of the mass `mass`.
+    #[must_use]
+    pub fn grinds_into(mut self, mass: impl Into<String>) -> Self {
+        self.grains = Some(mass.into());
+        self
     }
 }
 

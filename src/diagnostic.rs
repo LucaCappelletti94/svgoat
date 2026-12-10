@@ -672,6 +672,9 @@ pub enum MechanicsError {
     /// A mass of grains states a fracture, though its grains never break.
     #[error("it breaks, though it is a mass of grains, which never break")]
     FracturedGrains,
+    /// Its fracture grinds pieces into an id that no mass of grains of the scene holds.
+    #[error("its fracture grinds into `{0}`, which is no mass of grains of the scene")]
+    UnknownMass(String),
     /// It breaks, though its drawing moves as more than one body, which no crack cuts alone.
     #[error("it breaks, though its drawing moves as more than one body, which no crack cuts alone")]
     FractureJointed,
