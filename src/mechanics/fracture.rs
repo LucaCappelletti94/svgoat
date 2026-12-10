@@ -51,6 +51,14 @@ pub(crate) fn painted(hulls: &[Vec<Point>]) -> f64 {
     hulls.iter().map(|hull| area(hull)).sum()
 }
 
+/// Area the convex `hulls` paint within the convex `cell`, each counted whole.
+pub(crate) fn painted_within(hulls: &[Vec<Point>], cell: &[Point]) -> f64 {
+    hulls
+        .iter()
+        .map(|hull| area(&intersection(hull, cell)))
+        .sum()
+}
+
 /// Energy the cracks take that cut a body painting the convex `hulls` into discs of `radii`, half
 /// of how far the rims of the discs run beyond the rim of the convex outline of the hulls, at
 /// `toughness` per scene unit.
@@ -103,12 +111,7 @@ pub(crate) fn split(
     if outline.len() < 3 {
         return None;
     }
-    let painted = |cell: &[Point]| -> f64 {
-        hulls
-            .iter()
-            .map(|hull| area(&intersection(hull, cell)))
-            .sum()
-    };
+    let painted = |cell: &[Point]| painted_within(hulls, cell);
     let total = painted(&outline);
     let least = fracture.smallest * fracture.smallest;
     let reach = outline

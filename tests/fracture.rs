@@ -125,6 +125,13 @@ fn registry() -> Registry {
         );
     }
     registry.register_asset(
+        "haloed-speck",
+        parsed(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 18 18">
+<circle id="anchor-origin" cx="3" cy="3" r="1"/><rect x="0" y="0" width="6" height="6" fill="role:ink" stroke="role:paper" stroke-width="12" paint-order="stroke fill"/></svg>"#,
+        ),
+    );
+    registry.register_asset(
         "grain",
         parsed(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">
@@ -1101,6 +1108,74 @@ fn stroked_grit_grinds_into_the_grains_its_fill_paints() {
 #[test]
 fn grit_painting_only_its_outline_grinds_into_no_grains() {
     assert_eq!(stroked_grit_ground("outlined-grit"), []);
+}
+
+/// Square units of the convex `outline` within the rectangle from the origin to `corner`.
+fn area_within(outline: &[[f64; 2]], corner: [f64; 2]) -> f64 {
+    let mut kept = outline.to_vec();
+    for (axis, bound, below) in [
+        (0, 0.0, false),
+        (0, corner[0], true),
+        (1, 0.0, false),
+        (1, corner[1], true),
+    ] {
+        let keeps = |point: &[f64; 2]| {
+            if below {
+                point[axis] <= bound
+            } else {
+                point[axis] >= bound
+            }
+        };
+        let mut clipped = Vec::new();
+        for (index, point) in kept.iter().enumerate() {
+            let next = kept[(index + 1) % kept.len()];
+            if keeps(point) {
+                clipped.push(*point);
+            }
+            if keeps(point) != keeps(&next) {
+                let share = (bound - point[axis]) / (next[axis] - point[axis]);
+                clipped.push([
+                    point[0] + share * (next[0] - point[0]),
+                    point[1] + share * (next[1] - point[1]),
+                ]);
+            }
+        }
+        kept = clipped;
+    }
+    if kept.len() < 3 { 0.0 } else { area(&kept) }
+}
+
+#[test]
+fn a_grinding_speck_drawn_over_a_wide_halo_leaves_no_piece_of_its_halo_alone() {
+    for at in [[-5.0, -5.0], [3.0, 3.0], [11.0, -2.0]] {
+        let built = on_slab(
+            1,
+            vec![
+                dust_mass(),
+                InstanceSpec::new("speck", "haloed-speck", [120.0, 565.0]).mechanics(
+                    Mechanics::default()
+                        .fracture(Fracture::new(TOUGHNESS, 1.0).grinds_into("dust")),
+                ),
+            ],
+            &[(
+                "fragment",
+                &["speck"],
+                0.5,
+                0.5,
+                Params::new().with("energy", 1.0e8).with("at", at),
+            )],
+        )
+        .expect("The scene of the fragment builds.");
+        let pieces = pieces(&built);
+        assert!(!pieces.is_empty(), "struck at {at:?}");
+        for (id, outline) in &pieces {
+            let filled = area_within(outline, [6.0, 6.0]);
+            assert!(
+                filled >= GRAIN_AREA / 4.0,
+                "struck at {at:?}, `{id}` holds {filled} of the fill in {outline:?}"
+            );
+        }
+    }
 }
 
 #[test]
