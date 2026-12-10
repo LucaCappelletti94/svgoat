@@ -1510,19 +1510,17 @@ fn read_code_closes_brackets_on_their_corners_and_sweeps_the_line_down() {
 
 #[test]
 fn timed_motions_refuse_a_step_shorter_than_their_beats() {
-    for (motion, instances, params) in [
-        ("pop", &LOAD[..1], Params::new()),
-        ("drop-in", &LOAD[..], fall()),
-        ("seat", &LID[..], swing()),
-        ("read-code", &SCANNER[..], travel()),
+    for (motion, instances, beats, short, params) in [
+        ("pop", &LOAD[..1], 0.32, 0.31, Params::new()),
+        ("drop-in", &LOAD[..], 0.9, 0.89, fall()),
+        ("seat", &LID[..], 0.8, 0.79, swing()),
+        ("read-code", &SCANNER[..], 0.95, 0.94, travel()),
     ] {
-        assert!(staged(instances, motion, (1.0, 2.1), params.clone()).is_ok());
+        let stage = |length| staged(instances, motion, (1.0, 1.0 + length), params.clone());
+        assert!(stage(beats).is_ok(), "{motion} on {beats} s");
         assert!(
-            matches!(
-                staged(instances, motion, (1.0, 1.1), params),
-                Err(BuildError::Animation { .. })
-            ),
-            "{motion}"
+            matches!(stage(short), Err(BuildError::Animation { .. })),
+            "{motion} on {short} s"
         );
     }
 }
@@ -1677,6 +1675,22 @@ fn frame_brings_brackets_from_beyond_the_scene_and_takes_them_out_of_it() {
     }
     let wider = framed(Params::new().with("margin", 20.0));
     poses(&wider, "north-west", &[(0.5, [-27.0, -36.75, 0.0, 1.0])]);
+}
+
+#[test]
+fn frame_clears_the_top_edge_with_low_brackets() {
+    let places = [[7.0, 150.0], [141.4, 150.0], [141.4, 220.0], [7.0, 220.0]];
+    let built = photographed(
+        &viewfinder(places),
+        &[("frame", &CORNERS, (0.5, 3.95), Params::new())],
+    )
+    .unwrap();
+    for time in [3.95, 5.0] {
+        let gone = built.output.timeline().tracks["north-west"]
+            .pose_at(time)
+            .translate_y;
+        assert!(150.0 + gone + 22.0 < 0.0);
+    }
 }
 
 #[test]
