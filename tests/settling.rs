@@ -754,6 +754,28 @@ fn a_liquid_turbid_up_to_its_surface_veils_its_crests_and_troughs() {
 }
 
 #[test]
+fn a_liquid_turbid_up_to_its_surface_veils_its_meniscus() {
+    let built = scene(
+        1,
+        [jar().liquid(Liquid {
+            capillary: 8.0,
+            ..still()
+        })],
+        &[],
+    );
+    let tops: Vec<[f64; 2]> = (0..=8)
+        .map(|step| {
+            let x = 4.0 + 4.0 * f64::from(step);
+            ["jar--surface-liquid", "jar--turbid-liquid"].map(|name| top(&built, name, 0.5, x))
+        })
+        .collect();
+    assert!(tops[4][0] - tops[0][0] > 1.0, "{tops:?}");
+    for [surface, veil] in tops {
+        near(veil, surface, 0.03);
+    }
+}
+
+#[test]
 fn a_thin_clear_layer_keeps_the_veil_under_the_waving_surface() {
     let tops = jolted(turbid(0.08, 0.3));
     let clear_depth = 0.02 * 52.0;

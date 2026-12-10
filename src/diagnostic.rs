@@ -327,7 +327,7 @@ pub enum BuildError {
         /// Why.
         error: MechanicsError,
     },
-    /// An instance states a liquid that cannot carry its solid.
+    /// An instance states a liquid it cannot take.
     #[error("scene `{scene}`: instance `{instance}` cannot take its liquid, {error}")]
     Liquid {
         /// Scene id.

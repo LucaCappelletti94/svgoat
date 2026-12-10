@@ -19,6 +19,7 @@ use crate::geom::{Affine, Point, clip_convex};
 use crate::timeline::Pose;
 
 mod flow;
+mod meniscus;
 
 pub(crate) use flow::{flow, spilling_rate};
 
@@ -45,6 +46,13 @@ pub struct Liquid {
     /// Push against a body moving through the liquid, per square scene unit of it under the
     /// surface and per scene unit per second it moves.
     pub drag: f64,
+    /// Capillary length in scene units, over which the tension of the surface curves it along the
+    /// walls it meets and stiffens its shorter waves, none when 0.
+    pub capillary: f64,
+    /// Angle in radians through the liquid, from 0 up to a half turn, at which its surface meets
+    /// the walls. At 0 it climbs them as water does clean glass, and past a quarter turn it dips
+    /// at them as mercury does.
+    pub contact: f64,
     /// Solid it carries afloat, none for a clear liquid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub carries: Option<Carried>,
@@ -66,6 +74,8 @@ impl Default for Liquid {
             waves: 3,
             density: 1.0,
             drag: 10.0,
+            capillary: 0.0,
+            contact: 0.0,
             carries: None,
             takes_up: None,
             extract: None,
@@ -89,6 +99,8 @@ impl Liquid {
             ("viscosity", self.viscosity, self.viscosity >= 0.0),
             ("density", self.density, self.density > 0.0),
             ("drag", self.drag, self.drag >= 0.0),
+            ("capillary", self.capillary, self.capillary >= 0.0),
+            ("contact", self.contact, (0.0..=PI).contains(&self.contact)),
         ] {
             if !value.is_finite() || !in_range {
                 return Err(LiquidError::OutOfRange { setting, value });
@@ -116,6 +128,11 @@ impl Liquid {
             return Err(LiquidError::Extract(extract.share));
         }
         Ok(())
+    }
+
+    /// Tension of its surface over its density, in cubic scene units per second squared.
+    pub(crate) fn tension(&self) -> f64 {
+        self.gravity * self.capillary * self.capillary
     }
 }
 
@@ -372,6 +389,41 @@ impl Vessel {
         ))
     }
 
+    /// Area of the inside on the liquid's side of a surface across `normal` drawn through
+    /// `curve`, each point of it its position along the surface and its depth across it, and
+    /// beyond either end on the liquid's side of the depth of that end. Where the curve folds
+    /// back along the surface, the area under the stretch running back counts against it.
+    fn area_under(&self, normal: Point, curve: &[(f64, f64)]) -> f64 {
+        let along = Point::new(normal.y, -normal.x);
+        let back = scaled(along, -1.0);
+        let strips: f64 = curve
+            .windows(2)
+            .map(|pair| {
+                let (from, to, sign) = if pair[0].0 <= pair[1].0 {
+                    (pair[0], pair[1], 1.0)
+                } else {
+                    (pair[1], pair[0], -1.0)
+                };
+                if to.0 - from.0 <= 1e-12 {
+                    return 0.0;
+                }
+                let slope = (to.1 - from.1) / (to.0 - from.0);
+                sign * area(&clip(
+                    &clip(&clip(&self.outline, along, from.0), back, -to.0),
+                    minus(normal, scaled(along, slope)),
+                    from.1 - slope * from.0,
+                ))
+            })
+            .sum();
+        strips
+            + curve.first().map_or(0.0, |&(first, depth)| {
+                self.area_beyond_both((back, -first), (normal, depth))
+            })
+            + curve.last().map_or(0.0, |&(last, depth)| {
+                self.area_beyond_both((along, last), (normal, depth))
+            })
+    }
+
     /// Level of a surface across `normal` holding `amount` beyond it beside the polygons
     /// `displaced`, which lie inside it and apart.
     fn level(&self, normal: Point, amount: f64, displaced: &[Vec<Point>]) -> f64 {
@@ -394,25 +446,35 @@ impl Vessel {
     /// Least and greatest position along the surface across `normal` at `level` where it meets
     /// the outline, absent when it misses the inside.
     fn chord(&self, normal: Point, level: f64) -> Option<(f64, f64)> {
+        self.ends(normal, level)
+            .map(|((low, _), (high, _))| (low, high))
+    }
+
+    /// Least and greatest position along the surface across `normal` at `level` where it meets
+    /// the outline, each with the unit direction of the side it meets there pointing out of the
+    /// liquid, absent when it misses the inside.
+    fn ends(&self, normal: Point, level: f64) -> Option<((f64, Point), (f64, Point))> {
         let along = Point::new(normal.y, -normal.x);
-        let &last = self.outline.last()?;
-        let (mut previous, mut previous_side) = (last, dot(last, normal) - level);
-        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        for &point in &self.outline {
-            let side = dot(point, normal) - level;
+        let mut ends: Option<((f64, Point), (f64, Point))> = None;
+        for (previous, point) in sides(&self.outline) {
+            let (previous_side, side) = (dot(previous, normal) - level, dot(point, normal) - level);
             if (previous_side >= 0.0) != (side >= 0.0) {
-                let fraction = previous_side / (previous_side - side);
-                let crossing = Point::new(
-                    previous.x + (point.x - previous.x) * fraction,
-                    previous.y + (point.y - previous.y) * fraction,
-                );
-                let position = dot(crossing, along);
-                low = low.min(position);
-                high = high.max(position);
+                let crossing = between(previous, point, previous_side / (previous_side - side));
+                let outwards = if side >= 0.0 {
+                    minus(previous, point)
+                } else {
+                    minus(point, previous)
+                };
+                let end = (dot(crossing, along), unit(outwards));
+                ends = Some(ends.map_or((end, end), |(low, high)| {
+                    (
+                        if end.0 < low.0 { end } else { low },
+                        if end.0 > high.0 { end } else { high },
+                    )
+                }));
             }
-            (previous, previous_side) = (point, side);
         }
-        (high > low).then_some((low, high))
+        ends.filter(|((low, _), (high, _))| high > low)
     }
 
     /// The inside lying within the convex polygon `region`.
@@ -588,38 +650,99 @@ pub(crate) struct Surface {
     waves: Vec<f64>,
     /// Height of each even sloshing mode above the straight surface, from the second on.
     ripples: Vec<f64>,
+    /// Position along the surface and height above the straight surface of each point the
+    /// tension curves it through from one wall to the other, none for a liquid of no tension.
+    meniscus: Vec<(f64, f64)>,
 }
 
 impl Surface {
-    /// Point of the surface at `across`, from 0 where it first meets the inside to 1 where it
-    /// last does, moved `sunk` further into the liquid.
-    fn at(&self, across: f64, sunk: f64) -> Point {
-        let (start, width) = self.chord;
+    /// Height the waves and ripples raise the surface by at `across`, from 0 where it first
+    /// meets the inside to 1 where it last does.
+    fn bend(&self, across: f64) -> f64 {
         let bend = |heights: &[f64], half_waves: fn(u32) -> f64| -> f64 {
             (0..)
                 .zip(heights)
                 .map(|(index, height)| height * (half_waves(index) * PI * across).cos())
                 .sum()
         };
-        let height = bend(&self.waves, mode) + bend(&self.ripples, ripple);
+        bend(&self.waves, mode) + bend(&self.ripples, ripple)
+    }
+
+    /// Point of the surface at `across`, from 0 where it first meets the inside to 1 where it
+    /// last does, moved `sunk` further into the liquid.
+    fn at(&self, across: f64, sunk: f64) -> Point {
+        let (start, width) = self.chord;
         placed(
             self.normal,
             start + width * across,
-            self.level - height + sunk,
+            self.level - self.bend(across) + sunk,
         )
+    }
+
+    /// Share of the chord, from 0 where the surface first meets the inside to 1 where it last
+    /// does, at `position` along it, the nearer end beyond the chord.
+    fn across(&self, position: f64) -> f64 {
+        let (start, width) = self.chord;
+        if width > 1e-9 {
+            ((position - start) / width).clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
     }
 
     /// Level across its normal of the surface where it passes `point`, the level of the nearer
     /// end beyond the chord.
     fn level_at(&self, point: Point) -> f64 {
         let along = Point::new(self.normal.y, -self.normal.x);
-        let (start, width) = self.chord;
-        let across = if width > 1e-9 {
-            ((dot(point, along) - start) / width).clamp(0.0, 1.0)
-        } else {
-            0.5
+        dot(self.at(self.across(dot(point, along)), 0.0), self.normal)
+    }
+
+    /// Position along the surface and depth across it of each point of the curve its tension
+    /// bends it into, the waves and ripples bending it further, moved `sunk` further into the
+    /// liquid.
+    fn depths(&self, sunk: f64) -> Vec<(f64, f64)> {
+        self.meniscus
+            .iter()
+            .map(|&(position, height)| {
+                (
+                    position,
+                    self.level - height - self.bend(self.across(position)) + sunk,
+                )
+            })
+            .collect()
+    }
+
+    /// It with the curve its tension bends it into raised or lowered as one to draw in `vessel`
+    /// as much as its straight surface does.
+    fn holding(mut self, vessel: &Vessel) -> Self {
+        let width = self.chord.1;
+        if self.meniscus.is_empty() || width <= 1e-9 {
+            return self;
+        }
+        let depths = self.depths(0.0);
+        let straight = vessel.area_beyond(self.normal, self.level);
+        let missed = |raised: f64| {
+            let raised: Vec<(f64, f64)> = depths
+                .iter()
+                .map(|&(position, depth)| (position, depth - raised))
+                .collect();
+            vessel.area_under(self.normal, &raised) - straight
         };
-        dot(self.at(across, 0.0), self.normal)
+        let mut tried = (0.0, missed(0.0));
+        let mut raised = -tried.1 / width;
+        for _ in 0..8 {
+            let missing = missed(raised);
+            if missing.abs() <= 1e-9 * straight || (missing - tried.1).abs() <= 1e-15 {
+                break;
+            }
+            let next = raised - missing * (raised - tried.0) / (missing - tried.1);
+            tried = (raised, missing);
+            raised = next;
+        }
+        for (_, height) in &mut self.meniscus {
+            *height += raised;
+        }
+        self
     }
 
     /// Corners of a polygon whose overlap with `vessel` is the liquid, the surface drawn through
@@ -647,6 +770,11 @@ impl Surface {
             chord: self.chord,
             waves: lowered(&self.waves),
             ripples: lowered(&self.ripples),
+            meniscus: self
+                .meniscus
+                .iter()
+                .map(|&(position, height)| (position, height * kept))
+                .collect(),
         }
         .sunk(vessel, bed.front)
     }
@@ -658,14 +786,25 @@ impl Surface {
         let (first, last) = extent(vessel.outline.iter().copied(), along);
         let (_, deepest) = extent(vessel.outline.iter().copied(), normal);
         let pad = 1.0 + (last - first) * 0.05;
-        let (left, right) = (self.at(0.0, sunk), self.at(1.0, sunk));
-        let mut corners = vec![placed(normal, first - pad, dot(left, normal))];
-        if !self.waves.is_empty() {
-            corners.extend(
-                (0..=WAVE_COLUMNS)
-                    .map(|column| self.at(f64::from(column) / f64::from(WAVE_COLUMNS), sunk)),
-            );
-        }
+        let through: Vec<Point> = if !self.meniscus.is_empty() {
+            self.depths(sunk)
+                .into_iter()
+                .map(|(position, depth)| placed(normal, position, depth))
+                .collect()
+        } else if self.waves.is_empty() {
+            Vec::new()
+        } else {
+            (0..=WAVE_COLUMNS)
+                .map(|column| self.at(f64::from(column) / f64::from(WAVE_COLUMNS), sunk))
+                .collect()
+        };
+        let (left, right) = match (through.first(), through.last()) {
+            (Some(&left), Some(&right)) => (left, right),
+            _ => (self.at(0.0, sunk), self.at(1.0, sunk)),
+        };
+        let mut corners = Vec::with_capacity(through.len() + 4);
+        corners.push(placed(normal, first - pad, dot(left, normal)));
+        corners.extend(through);
         corners.extend([
             placed(normal, last + pad, dot(right, normal)),
             placed(normal, last + pad, deepest + pad),
@@ -1085,18 +1224,27 @@ pub(crate) struct Shape {
     middle: Point,
     /// Unit vector in the scene from the surface into the liquid.
     inward: Point,
+    /// Tension of the surface over the density of the liquid, in cubic scene units per second
+    /// squared.
+    tension: f64,
+    /// Unit direction out of the liquid of the side the surface meets at its first end and at its
+    /// last, along the surface the way the vessel's units run and away from the liquid, each
+    /// scaled to the scene.
+    walls: (Point, Point),
 }
 
 impl Shape {
     /// The liquid holding `amount` in `vessel` beside the polygons `displaced`, all in the units
     /// `frame` maps to the scene, under a straight surface whose normal points at `angle` in the
-    /// scene, absent while `frame` flattens the plane.
+    /// scene and whose `tension` over its density is in cubic scene units per second squared,
+    /// absent while `frame` flattens the plane.
     pub(crate) fn new(
         vessel: &Vessel,
         frame: &Affine,
         angle: f64,
         amount: f64,
         displaced: &[Vec<Point>],
+        tension: f64,
     ) -> Option<Self> {
         if flattens(frame) {
             return None;
@@ -1108,9 +1256,18 @@ impl Shape {
         let normal = unit(pulled);
         let level = vessel.level(normal, amount, displaced);
         let along = Point::new(normal.y, -normal.x);
-        let (low, high) = vessel.chord(normal, level).unwrap_or_default();
+        let away = scaled(normal, -1.0);
+        let ((low, first), (high, last)) = vessel
+            .ends(normal, level)
+            .unwrap_or(((0.0, away), (0.0, away)));
         let mapped = Point::new(a * along.x + c * along.y, b * along.x + d * along.y);
         let lengthwise = mapped.x.hypot(mapped.y);
+        let wall = |direction: Point| {
+            unit(Point::new(
+                dot(direction, along) * lengthwise,
+                -dot(direction, normal) * stretch,
+            ))
+        };
         let width = (high - low) * lengthwise;
         let shallowest = (1..WAVE_COLUMNS)
             .filter_map(|column| {
@@ -1140,6 +1297,8 @@ impl Shape {
             mirrored: dot(mapped, Point::new(inward.y, -inward.x)) < 0.0,
             middle: frame.apply(placed(normal, f64::midpoint(low, high), level)),
             inward,
+            tension,
+            walls: (wall(first), wall(last)),
         })
     }
 
@@ -1151,8 +1310,9 @@ impl Shape {
     /// Rate per radian at which the inertia of a swing grows, relative to itself, as the surface
     /// turns on to the same liquid `ahead`, [`NUDGE`] further.
     fn growth(&self, ahead: &Self) -> f64 {
-        let inertia =
-            |shape: &Self| shape.width.powi(3) / (shape.area * shape.frequency(1.0, 1.0).powi(2));
+        let inertia = |shape: &Self| {
+            shape.width.powi(3) / (shape.area * shape.frequency_under(1.0, 0.0, 1.0).powi(2))
+        };
         if ahead.swings() {
             (inertia(ahead) / inertia(self)).ln() / NUDGE
         } else {
@@ -1165,10 +1325,17 @@ impl Shape {
         half_waves * PI / self.width
     }
 
-    /// Angular frequency of the mode of `half_waves` under a pull of `strength`.
+    /// Angular frequency of the mode of `half_waves` under a pull of `strength`, the tension of
+    /// the surface stiffening it the more the shorter it is.
     fn frequency(&self, strength: f64, half_waves: f64) -> f64 {
+        self.frequency_under(strength, self.tension, half_waves)
+    }
+
+    /// Angular frequency of the mode of `half_waves` under a pull of `strength` and a tension of
+    /// the surface over the density of `tension`.
+    fn frequency_under(&self, strength: f64, tension: f64, half_waves: f64) -> f64 {
         let number = self.number(half_waves);
-        (strength * number * (number * self.depth).tanh()).sqrt()
+        ((strength + tension * number * number) * number * (number * self.depth).tanh()).sqrt()
     }
 
     /// Resistance of `liquid` to the rate of the mode of `half_waves` under a pull of
@@ -1188,6 +1355,30 @@ impl Shape {
     pub(crate) fn breadth(&self, corners: impl IntoIterator<Item = Point>) -> f64 {
         let (low, high) = extent(corners, self.along());
         (high - low).max(0.0)
+    }
+
+    /// Position along the surface and height above it of each point of the curve its tension
+    /// bends it into from one wall to the other, meeting each at `contact` under a pull of
+    /// `strength`, all in the vessel's units, none without tension.
+    fn meniscus(&self, contact: f64, strength: f64) -> Vec<(f64, f64)> {
+        if self.tension <= 0.0 {
+            return Vec::new();
+        }
+        meniscus::curve(
+            self.width,
+            self.walls,
+            (self.tension / strength).sqrt(),
+            contact,
+            2 * WAVE_COLUMNS + 1,
+        )
+        .into_iter()
+        .map(|point| {
+            (
+                self.chord.0 + point.x / self.lengthwise,
+                point.y / self.across,
+            )
+        })
+        .collect()
     }
 
     /// Share of a push spread evenly from `from` to `to` scene units under the surface that
@@ -1447,8 +1638,14 @@ impl Motion {
         }
     }
 
-    /// The surface it gives the liquid `shape` gives.
-    pub(crate) fn surface(&self, shape: &Shape) -> Surface {
+    /// The surface it gives `liquid` under `pull` where `shape` gives it in `vessel`.
+    pub(crate) fn surface(
+        &self,
+        shape: &Shape,
+        liquid: &Liquid,
+        pull: &Pull,
+        vessel: &Vessel,
+    ) -> Surface {
         let sign = if shape.mirrored { -1.0 } else { 1.0 };
         Surface {
             normal: shape.normal,
@@ -1464,7 +1661,9 @@ impl Motion {
                 .iter()
                 .map(|(height, _)| height / shape.across)
                 .collect(),
+            meniscus: shape.meniscus(liquid.contact, pull.strength),
         }
+        .holding(vessel)
     }
 
     /// How it moves, absent unless it still swings by [`SETTLED`] or more in the liquid `shape`
@@ -1784,7 +1983,14 @@ impl Sloshed<'_> {
         let (vessel, amount) = packing.map_or((self.vessel, amount), |packing| {
             packing.over(self.vessel, amount)
         });
-        Shape::new(vessel, frame, angle, amount, displaced)
+        Shape::new(
+            vessel,
+            frame,
+            angle,
+            amount,
+            displaced,
+            self.liquid.tension(),
+        )
     }
 }
 
@@ -1988,9 +2194,10 @@ mod tests {
         .expect("The tube holds an area.")
     }
 
-    /// What `amount` of liquid in `vessel`, pivoting at `pivot`, does over 1 s moved by `frame`,
-    /// at each of `times`.
+    /// What `amount` of `liquid` in `vessel`, pivoting at `pivot`, does over 1 s moved by
+    /// `frame`, at each of `times`.
     fn sloshed_in(
+        liquid: &Liquid,
         vessel: &Vessel,
         amount: f64,
         pivot: Point,
@@ -1999,7 +2206,7 @@ mod tests {
     ) -> Sloshing {
         alone(
             &Sloshed {
-                liquid: &STILL,
+                liquid,
                 vessel,
                 frame,
                 amount: &|_| amount,
@@ -2030,6 +2237,7 @@ mod tests {
         let amount = vessel.area_beyond(Point::new(0.0, 1.0), 190.8);
         let times = instants(1.0);
         let sloshing = sloshed_in(
+            &STILL,
             &vessel,
             amount,
             Point::new(120.0, 204.0),
@@ -2059,24 +2267,165 @@ mod tests {
         let tank = tank();
         let tube = tube();
         let times = instants(1.0);
-        for (vessel, amount, pivot) in [
-            (&tank, HALF / 5.0, Point::new(WIDTH / 2.0, HEIGHT)),
-            (
-                &tube,
-                tube.area_beyond(Point::new(0.0, 1.0), 190.8),
-                Point::new(120.0, 204.0),
-            ),
-            (&tube, tube.capacity() / 10.0, Point::new(120.0, 204.0)),
+        let tense = |capillary: f64, contact: f64| Liquid {
+            capillary,
+            contact,
+            ..Liquid::default()
+        };
+        for liquid in [
+            Liquid::default(),
+            tense(13.0, 0.0),
+            tense(13.0, 2.44),
+            tense(2.0, 0.0),
         ] {
-            let sloshing = sloshed_in(vessel, amount, pivot, &hard_jolt, &times);
-            for (surface, &time) in sloshing.surfaces.iter().zip(&times) {
-                let drawn = area(&clip_convex(&surface.outline(vessel), &vessel.outline));
+            for (vessel, amount, pivot) in [
+                (&tank, HALF / 5.0, Point::new(WIDTH / 2.0, HEIGHT)),
+                (
+                    &tube,
+                    tube.area_beyond(Point::new(0.0, 1.0), 190.8),
+                    Point::new(120.0, 204.0),
+                ),
+                (&tube, tube.capacity() / 10.0, Point::new(120.0, 204.0)),
+            ] {
+                let sloshing = sloshed_in(&liquid, vessel, amount, pivot, &hard_jolt, &times);
+                for (surface, &time) in sloshing.surfaces.iter().zip(&times) {
+                    let drawn = area(&clip_convex(&surface.outline(vessel), &vessel.outline));
+                    assert!(
+                        (drawn - amount).abs() < amount * 0.01,
+                        "{} {}: at {time} s {drawn} drawn of {amount}",
+                        liquid.capillary,
+                        liquid.contact
+                    );
+                }
+            }
+        }
+    }
+
+    /// Height above where a straight surface would lie, at the left wall and in the middle, of
+    /// the surface of the tank half full of a still liquid of capillary length `capillary` meeting
+    /// its walls at `contact`, with the angle from level at which it leaves the left wall.
+    fn meniscus_in_tank(capillary: f64, contact: f64) -> (f64, f64, f64) {
+        let liquid = Liquid {
+            capillary,
+            contact,
+            ..straight()
+        };
+        let pull = Pull::new(liquid.gravity, Point::default(), 0.0);
+        let motion = Motion::new(&liquid, None);
+        let shape = Shape::new(
+            &tank(),
+            &Affine::default(),
+            motion.angle,
+            HALF,
+            &[],
+            liquid.tension(),
+        )
+        .expect("The tank holds its liquid.");
+        let outline = motion
+            .surface(&shape, &liquid, &pull, &tank())
+            .outline(&tank());
+        let flat = HEIGHT - HALF / WIDTH;
+        let wall = outline
+            .iter()
+            .position(|corner| corner.x.abs() < 1e-9)
+            .expect("The surface meets the left wall.");
+        let leaving = minus(outline[wall + 1], outline[wall]);
+        let middle = outline
+            .windows(2)
+            .find(|pair| pair[0].x <= WIDTH / 2.0 && WIDTH / 2.0 <= pair[1].x)
+            .map(|pair| {
+                let fraction = (WIDTH / 2.0 - pair[0].x) / (pair[1].x - pair[0].x);
+                between(pair[0], pair[1], fraction).y
+            })
+            .expect("The surface crosses the middle.");
+        (
+            flat - outline[wall].y,
+            flat - middle,
+            (-leaving.y).atan2(leaving.x),
+        )
+    }
+
+    #[test]
+    fn a_still_surface_meets_its_walls_at_its_contact_angle_on_the_young_laplace_curve() {
+        for capillary in [2.0, WIDTH] {
+            for contact in [0.0, 140_f64.to_radians()] {
+                let (wall, middle, leaving) = meniscus_in_tank(capillary, contact);
+                let squared = capillary * capillary;
+                let bottom = -2.0 * squared * contact.cos() / WIDTH;
+                let rise = (wall - bottom).powi(2) - (middle - bottom).powi(2);
+                let expected = 2.0 * squared * (1.0 - contact.sin());
                 assert!(
-                    (drawn - amount).abs() < amount * 0.01,
-                    "at {time} s {drawn} drawn of {amount}"
+                    (rise - expected).abs() < 0.01 * squared,
+                    "{capillary} {contact}: {wall} {middle} {rise} {expected}"
+                );
+                assert!(
+                    (leaving - (contact - FRAC_PI_2)).abs() < 0.05,
+                    "{capillary} {contact}: leaves at {leaving}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_still_surface_in_a_narrow_foot_leaves_its_slanted_wall_at_its_contact_angle() {
+        let tube = tube();
+        let up = (61.0_f64).atan2(-19.0);
+        for contact in [0.0, 2.44] {
+            let liquid = Liquid {
+                capillary: 13.0,
+                contact,
+                ..straight()
+            };
+            let pull = Pull::new(liquid.gravity, Point::default(), 0.0);
+            let motion = Motion::new(&liquid, None);
+            let shape = Shape::new(
+                &tube,
+                &Affine::default(),
+                motion.angle,
+                tube.area_beyond(Point::new(0.0, 1.0), 150.0),
+                &[],
+                liquid.tension(),
+            )
+            .expect("The tube holds its liquid.");
+            let outline = motion.surface(&shape, &liquid, &pull, &tube).outline(&tube);
+            let wall = outline
+                .iter()
+                .position(|corner| {
+                    (19.0 * (corner.y - 137.0) - 61.0 * (corner.x - 96.0)).abs() < 1.0
+                })
+                .expect("The surface meets the left wall.");
+            let leaving = minus(outline[wall + 1], outline[wall]);
+            let leaving = (-leaving.y).atan2(leaving.x);
+            assert!(
+                (leaving - (up + contact - PI)).abs() < 0.05,
+                "{contact}: leaves at {leaving}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_surface_stepping_straight_down_holds_the_area_under_either_side() {
+        let step = [(0.0, 50.0), (10.0, 50.0), (10.0, 70.0), (WIDTH, 70.0)];
+        let held = tank().area_under(Point::new(0.0, 1.0), &step);
+        let expected = 10.0 * (HEIGHT - 50.0) + (WIDTH - 10.0) * (HEIGHT - 70.0);
+        assert!((held - expected).abs() < 1e-9, "{held} {expected}");
+    }
+
+    #[test]
+    fn a_liquid_of_negative_capillary_length_or_meeting_its_walls_past_a_half_turn_is_refused() {
+        let refused = |capillary: f64, contact: f64| {
+            Liquid {
+                capillary,
+                contact,
+                ..Liquid::default()
+            }
+            .check()
+        };
+        let out_of_range =
+            |setting: &'static str, value: f64| Err(LiquidError::OutOfRange { setting, value });
+        assert_eq!(refused(-1.0, 0.0), out_of_range("capillary", -1.0));
+        assert_eq!(refused(1.0, 4.0), out_of_range("contact", 4.0));
+        assert_eq!(refused(1.0, PI), Ok(()));
     }
 
     #[test]
@@ -2098,33 +2447,37 @@ mod tests {
     }
 
     #[test]
-    fn the_swing_keeps_the_pace_of_the_width_and_the_depth() {
-        let liquid = Liquid {
-            damping: 0.0,
-            ..straight()
-        };
-        let until = 2.0;
-        let sloshing = run(&liquid, &jolted(0.2), until);
-        let crossings: Vec<f64> = instants(until)
-            .windows(2)
-            .zip(sloshing.surfaces.windows(2))
-            .filter(|(times, _)| times[0] >= 0.05)
-            .filter_map(|(times, surfaces)| {
-                let (before, after) = (tilt(&surfaces[0]), tilt(&surfaces[1]));
-                ((before < 0.0) != (after < 0.0))
-                    .then(|| times[0] + (times[1] - times[0]) * before / (before - after))
-            })
-            .collect();
-        let (&first, &last) = (crossings.first().unwrap(), crossings.last().unwrap());
-        let halves = f64::from(u32::try_from(crossings.len() - 1).expect("few crossings"));
-        let period = 2.0 * (last - first) / halves;
-        let number = PI / WIDTH;
-        let depth = HALF / WIDTH;
-        let expected = TAU / (liquid.gravity * number * (number * depth).tanh()).sqrt();
-        assert!(
-            (period - expected).abs() < expected * 0.03,
-            "{period} {expected}"
-        );
+    fn the_swing_keeps_the_pace_of_the_width_the_depth_and_the_tension() {
+        for capillary in [0.0, 10.0] {
+            let liquid = Liquid {
+                damping: 0.0,
+                capillary,
+                ..straight()
+            };
+            let until = 2.0;
+            let sloshing = run(&liquid, &jolted(0.2), until);
+            let crossings: Vec<f64> = instants(until)
+                .windows(2)
+                .zip(sloshing.surfaces.windows(2))
+                .filter(|(times, _)| times[0] >= 0.05)
+                .filter_map(|(times, surfaces)| {
+                    let (before, after) = (tilt(&surfaces[0]), tilt(&surfaces[1]));
+                    ((before < 0.0) != (after < 0.0))
+                        .then(|| times[0] + (times[1] - times[0]) * before / (before - after))
+                })
+                .collect();
+            let (&first, &last) = (crossings.first().unwrap(), crossings.last().unwrap());
+            let halves = f64::from(u32::try_from(crossings.len() - 1).expect("few crossings"));
+            let period = 2.0 * (last - first) / halves;
+            let number = PI / WIDTH;
+            let depth = HALF / WIDTH;
+            let stiffness = liquid.gravity * number + liquid.tension() * number.powi(3);
+            let expected = TAU / (stiffness * (number * depth).tanh()).sqrt();
+            assert!(
+                (period - expected).abs() < expected * 0.01,
+                "{capillary}: {period} {expected}"
+            );
+        }
     }
 
     #[test]
@@ -2511,8 +2864,15 @@ mod tests {
     fn settled(liquid: &Liquid, start: &Swing) -> (Motion, Pull, Shape) {
         let pull = Pull::new(liquid.gravity, Point::default(), 0.0);
         let motion = Motion::new(liquid, Some(start));
-        let shape = Shape::new(&tank(), &Affine::default(), motion.angle, HALF, &[])
-            .expect("The tank holds its liquid.");
+        let shape = Shape::new(
+            &tank(),
+            &Affine::default(),
+            motion.angle,
+            HALF,
+            &[],
+            liquid.tension(),
+        )
+        .expect("The tank holds its liquid.");
         (motion, pull, shape)
     }
 

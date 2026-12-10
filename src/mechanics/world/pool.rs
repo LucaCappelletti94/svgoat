@@ -167,9 +167,13 @@ impl Pool {
                 .filter(|piece| piece.len() >= 3)
                 .collect()
         });
-        let shape = Shape::new(over, &frame_map, self.motion.angle(), liquid, &displaced);
-        let ahead = Shape::new(over, &frame_map, self.motion.ahead(), liquid, &displaced);
-        let surface = shape.as_ref().map(|shape| self.motion.surface(shape));
+        let tension = self.liquid.tension();
+        let solve = |angle| Shape::new(over, &frame_map, angle, liquid, &displaced, tension);
+        let (shape, ahead) = (solve(self.motion.angle()), solve(self.motion.ahead()));
+        let surface = shape.as_ref().map(|shape| {
+            self.motion
+                .surface(shape, &self.liquid, &pull, &self.vessel)
+        });
         let bed = self
             .packing
             .as_ref()
