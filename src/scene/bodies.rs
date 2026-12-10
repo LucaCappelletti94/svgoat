@@ -1676,11 +1676,7 @@ impl<'a> Compositor<'a> {
                         );
                         body.kick(offset, impulse);
                     }
-                    Landing::Grain(index) => {
-                        let grain = &mut world.granular.grains[index];
-                        grain.velocity.x += impulse.x / grain.mass;
-                        grain.velocity.y += impulse.y / grain.mass;
-                    }
+                    Landing::Grain(index) => world.granular.grains[index].kick(impulse),
                 }
             }
             if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {

@@ -172,6 +172,16 @@ impl Grain {
         self.still = 0.0;
     }
 
+    /// Adds `impulse` to its momentum, waking it when asleep and the impulse moves it faster than
+    /// it counts as at rest.
+    pub(crate) fn kick(&mut self, impulse: Point) {
+        let change = scaled(impulse, 1.0 / self.mass);
+        if self.sleeping() && super::length(change) > self.still_speed() {
+            self.wake();
+        }
+        self.velocity = add(self.velocity, change);
+    }
+
     /// Scene units per second under which it counts as at rest.
     fn still_speed(&self) -> f64 {
         STILL_SHARE * self.radius / SECONDS_STILL_BEFORE_SLEEP
@@ -1130,6 +1140,32 @@ mod tests {
         let grains = &world.granular.grains;
         let apart = length(sub(grains[1].position, grains[0].position));
         assert!(apart > 1.5, "the grains overlap by {}", 2.0 - apart);
+    }
+
+    #[test]
+    fn a_kick_wakes_an_asleep_grain_and_moves_it() {
+        let mut world = holding_world(body_at(Point::default(), 100.0, Vec::new(), None));
+        let grain = asleep_inside(&world, Point::new(0.0, 5.0), 0.0);
+        world.granular.grains.push(grain);
+        world.granular.grains[0].kick(Point::new(50.0 * PI, 0.0));
+        assert!(!world.granular.grains[0].sleeping());
+        play(&mut world, 3);
+        let (moved, expected) = (
+            world.granular.grains[0].position.x,
+            50.0 * 3.0 * World::FRAME,
+        );
+        assert!(
+            (moved - expected).abs() < 0.1 * expected,
+            "the grain moved {moved}, not {expected}"
+        );
+    }
+
+    #[test]
+    fn a_kick_slower_than_rest_leaves_an_asleep_grain_asleep() {
+        let world = holding_world(body_at(Point::default(), 100.0, Vec::new(), None));
+        let mut grain = asleep_inside(&world, Point::new(0.0, 5.0), 0.0);
+        grain.kick(Point::new(0.5 * grain.still_speed() * grain.mass, 0.0));
+        assert!(grain.sleeping());
     }
 
     #[test]

@@ -9,8 +9,8 @@ use svgoat::render::Renderer;
 use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    BuildError, Built, InstanceSpec, Mechanics, Params, Point, Rect, Registry, RenderCtx, Scene,
-    SceneBuilder, StandardScene, SvgAsset, Theme,
+    BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Point, Rect, Registry, RenderCtx,
+    Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
 const FLASK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 80"><defs><clipPath id="inner"><path d="M14 0H26V20L40 26V80H0V26L14 20Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="40" height="78" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="20" cy="80" r="1"/><circle id="anchor-mouth" cx="20" cy="2" r="1"/><circle id="anchor-pivot" cx="20" cy="50" r="1"/><circle id="anchor-pivot-liquid" cx="20" cy="80" r="1"/></svg>"#;
@@ -1291,11 +1291,26 @@ fn disc(radius: f64) -> SvgAsset {
     .expect("The disc parses.")
 }
 
-/// The dose of `a_dispenser_on_a_bottle_doses_into_a_vial` into a vial stating `mechanics`, with a
-/// disc of radius 3 let go into it at the start when `held` holds.
-fn dosed(mechanics: Option<Mechanics>, held: bool) -> Built<StandardScene> {
+/// What lies in the vial of [`dosed`] as the scene starts.
+#[derive(Clone, Copy)]
+enum Held {
+    Nothing,
+    /// A disc of radius 3 let go into it.
+    Disc,
+    /// A powder of 10 heavy square grains.
+    Powder,
+}
+
+/// The dose of `a_dispenser_on_a_bottle_doses_into_a_vial` into a vial stating `mechanics` that
+/// holds `held`.
+fn dosed(mechanics: Option<Mechanics>, held: Held) -> Built<StandardScene> {
     let mut registry = Registry::standard();
     registry.register_asset("disc", disc(3.0));
+    registry.register_asset(
+        "grain",
+        SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><circle id="anchor-origin" cx="2" cy="2" r="1"/><path d="M0 0H4V4H0Z" fill="role:ink"/></svg>"#)
+            .expect("The grain parses."),
+    );
     let theme = theme();
     let mut vial = InstanceSpec::new("vial", "vial", [160.0, 200.0])
         .slot("liquid", "liquid")
@@ -1332,22 +1347,33 @@ fn dosed(mechanics: Option<Mechanics>, held: bool) -> Built<StandardScene> {
         Params::new().with("amount", 0.5),
     )
     .step("expel", &["dispenser"], 1.2, 1.8, Params::new());
-    if held {
-        builder = builder
-            .instance_spec(
-                InstanceSpec::new("disc", "disc", [160.0, 150.0])
-                    .mechanics(Mechanics::default().density(3.0)),
-            )
-            .step("release", &["disc"], 0.0, 0.0, Params::new());
+    match held {
+        Held::Nothing => {}
+        Held::Disc => {
+            builder = builder
+                .instance_spec(
+                    InstanceSpec::new("disc", "disc", [160.0, 150.0])
+                        .mechanics(Mechanics::default().density(3.0)),
+                )
+                .step("release", &["disc"], 0.0, 0.0, Params::new());
+        }
+        Held::Powder => {
+            builder = builder.instance_spec(
+                InstanceSpec::new("powder", "grain", [0.0, 0.0])
+                    .grains(Grains::new(10))
+                    .inside("vial")
+                    .mechanics(Mechanics::default().density(8.0)),
+            );
+        }
     }
     builder.build().expect("The scene builds.")
 }
 
 #[test]
 fn a_dose_lands_in_a_vial_that_states_mechanics_as_in_one_that_does_not() {
-    let unmodelled = ends(&dosed(None, false), "vial");
+    let unmodelled = ends(&dosed(None, Held::Nothing), "vial");
     assert!(unmodelled > 0.2, "{unmodelled}");
-    for held in [false, true] {
+    for held in [Held::Nothing, Held::Disc, Held::Powder] {
         let built = dosed(Some(Mechanics::default()), held);
         let vial = ends(&built, "vial");
         assert!(
