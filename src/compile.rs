@@ -869,12 +869,23 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     if counter > 0 {
         root.push(Element::new("style").child(css));
     }
+    Svg::from_root(assemble(root, defs, content, timeline, prefix))
+}
+
+/// Appends referenced definitions and content, then removes redundant markup.
+fn assemble(
+    mut root: Element,
+    defs: Element,
+    content: Element,
+    timeline: &Timeline,
+    prefix: &str,
+) -> Element {
     if !defs.children.is_empty() {
         root.push(defs);
     }
     root.push(content);
     prune(&mut root, &timeline.tracks, prefix);
-    Svg::from_root(root)
+    root
 }
 
 /// Drops unused ids, identity transforms, redundant widths and bare groups.
@@ -886,11 +897,9 @@ fn prune(root: &mut Element, tracks: &BTreeMap<String, Track>, prefix: &str) {
                 referenced.extend(value.strip_prefix('#').map(str::to_owned));
             }
             let mut rest = value.as_str();
-            while let Some(start) = rest.find("url(#") {
-                rest = &rest[start + 5..];
-                let end = rest.find(')').unwrap_or(rest.len());
-                referenced.insert(rest[..end].to_owned());
-                rest = &rest[end..];
+            while let Some((_, target, after)) = crate::xml::local_url(rest) {
+                referenced.insert(target.to_owned());
+                rest = after;
             }
         }
     });
@@ -1011,13 +1020,13 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
         &mut Vec::new(),
         &options.prefix,
     );
-    let mut root = root_element(timeline, options);
-    if !defs.children.is_empty() {
-        root.push(defs);
-    }
-    root.push(content);
-    prune(&mut root, &timeline.tracks, &options.prefix);
-    root
+    assemble(
+        root_element(timeline, options),
+        defs,
+        content,
+        timeline,
+        &options.prefix,
+    )
 }
 
 /// Static SVG of the frame at `time`, with no CSS.

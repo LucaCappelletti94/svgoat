@@ -223,7 +223,9 @@ fn without_page_variables(svg: &str, options: &usvg::Options) -> Result<usvg::Tr
                 .split(';')
                 .filter(|declaration| !declaration.contains(PAGE_VARIABLE))
                 .collect();
-            edits.push((attribute.range_value(), escape_attribute(&kept.join(";"))));
+            let mut escaped = String::new();
+            crate::xml::escape(&kept.join(";"), true, &mut escaped);
+            edits.push((attribute.range_value(), escaped));
         }
     }
     if edits.is_empty() {
@@ -309,7 +311,10 @@ fn with_path_lengths(
             );
         }
         let range = node.attribute_node("style").unwrap_or(*attribute).range();
-        edits.push((range, format!("style=\"{}\"", escape_attribute(&style))));
+        let mut attribute = String::from("style=\"");
+        crate::xml::escape(&style, true, &mut attribute);
+        attribute.push('"');
+        edits.push((range, attribute));
     }
     if edits.is_empty() {
         return Ok(measured);
@@ -349,13 +354,6 @@ fn path_length(path: &tiny_skia::Path) -> f64 {
 }
 
 const PAGE_VARIABLE: &str = "var(--svgoat-";
-
-fn escape_attribute(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('"', "&quot;")
-}
 
 fn encode(pixels: &tiny_skia::Pixmap) -> Result<Vec<u8>, RenderError> {
     pixels

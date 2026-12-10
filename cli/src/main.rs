@@ -268,7 +268,6 @@ impl PlaylistItem {
                 };
                 match (to, from, fade_out, dissolve) {
                     (None, None, None, None) => Ok(builder.camera(scene, moved)),
-                    (None, None, Some(_), None) => Err(invalid()),
                     (to, from, fade_out, dissolve) => {
                         let fade_out = match fade_out {
                             Some(fade_out) => Some(FadeOut {
@@ -508,7 +507,7 @@ struct Compiled {
     project: Project,
     manifest: Manifest,
     scenes: BTreeMap<String, Arc<StandardScene>>,
-    sequences: Vec<(Sequence, Vec<Arc<dyn Scene>>)>,
+    sequences: Vec<Sequence>,
     warnings: usize,
 }
 
@@ -548,7 +547,6 @@ fn compile(project_path: &Path) -> Result<Compiled, CliError> {
     let mut sequences = Vec::new();
     for playlist in &project.playlists {
         let mut builder = SequenceBuilder::new(playlist.id.clone()).tolerance(STATE_TOLERANCE);
-        let mut members: Vec<Arc<dyn Scene>> = Vec::new();
         for item in &playlist.scenes {
             let scene = scenes
                 .get(item.scene())
@@ -557,13 +555,12 @@ fn compile(project_path: &Path) -> Result<Compiled, CliError> {
                     scene: item.scene().to_owned(),
                 })?;
             builder = item.append(builder, Arc::clone(scene) as Arc<dyn Scene>, &playlist.id)?;
-            members.push(Arc::clone(scene) as Arc<dyn Scene>);
         }
         match builder.build() {
             Ok(sequence) => {
                 warnings += report(&sequence.diagnostics);
                 manifest.add_playlist(&sequence.output);
-                sequences.push((sequence.output, members));
+                sequences.push(sequence.output);
             }
             Err(error) => {
                 eprintln!("error: {error}");
@@ -587,8 +584,8 @@ fn compile(project_path: &Path) -> Result<Compiled, CliError> {
 /// frames differ.
 fn check_seams(compiled: &Compiled, renderer: &Renderer) -> Result<usize, CliError> {
     let mut warnings = 0;
-    for (sequence, members) in &compiled.sequences {
-        for (pair, join) in members.windows(2).zip(sequence.joins()) {
+    for sequence in &compiled.sequences {
+        for (pair, join) in sequence.scenes().windows(2).zip(sequence.joins()) {
             let (outgoing, incoming) = (pair[0].as_ref(), pair[1].as_ref());
             let difference = match join {
                 Join::Matched => renderer.seam_difference(outgoing, incoming, SEAM_WIDTH)?,
@@ -619,9 +616,9 @@ fn write_outputs(compiled: &Compiled, out: &Path) -> Result<(), CliError> {
             scene.render(&options).as_str(),
         )?;
     }
-    for (sequence, members) in &compiled.sequences {
+    for sequence in &compiled.sequences {
         let id = sequence.id();
-        let scenes: Vec<&dyn Scene> = members.iter().map(AsRef::as_ref).collect();
+        let scenes: Vec<&dyn Scene> = sequence.scenes().iter().map(AsRef::as_ref).collect();
         write(
             &out.join("playlists").join(format!("{id}.svg")),
             sequence.render(&options).as_str(),
