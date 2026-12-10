@@ -746,11 +746,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         }
     }
     for (part, region) in &rig.regions {
-        if let Some(part) = part
-            && mechanics.fracture_of(Some(part)).is_some()
+        if mechanics.fracture_of(part.as_deref()).is_some()
             && super::fracture::painted(&hulls[region.bodies[0] - base]) <= 0.0
         {
-            return Err(MechanicsError::PartFractureEmpty(part.clone()));
+            return Err(part.clone().map_or(
+                MechanicsError::FractureEmpty,
+                MechanicsError::PartFractureEmpty,
+            ));
         }
     }
 

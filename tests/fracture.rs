@@ -1251,49 +1251,58 @@ fn a_mass_with_a_part_fracture_fails_without_a_fragment_step() {
 }
 
 #[test]
-fn a_fracture_on_an_empty_part_fails_without_hanging() {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut registry = registry();
-        registry.register_asset("ghosted", parsed(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 6">
-<circle id="anchor-origin" cx="20" cy="3" r="1"/><rect x="0" y="0" width="40" height="6" fill="role:ink"/><g id="part-ghost"></g></svg>"#));
-        let theme = theme();
-        let built = SceneBuilder::new(
-            "slab",
-            Rect::new(0.0, 0.0, 240.0, 600.0),
-            Duration::from_secs(1),
-            &registry,
-            &theme,
-        )
-        .instance_spec(
-            InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
-        )
-        .instance_spec(dust_mass())
-        .instance_spec(
-            InstanceSpec::new("ghosted", "ghosted", [120.0, 571.0]).mechanics(
-                Mechanics::default()
-                    .part_fracture("ghost", Fracture::new(TOUGHNESS, 4.0).grinds_into("dust")),
-            ),
-        )
-        .step(
-            "fragment",
-            &["ghosted"],
-            0.5,
-            0.5,
+fn a_fracture_painting_nothing_fails_without_hanging() {
+    let fracture = || Fracture::new(TOUGHNESS, 4.0).grinds_into("dust");
+    for (drawing, mechanics, params, expected) in [
+        (
+            r#"<rect x="0" y="0" width="40" height="6" fill="role:ink"/><g id="part-ghost"></g>"#,
+            Mechanics::default().part_fracture("ghost", fracture()),
             blow().with("part", "ghost"),
-        )
-        .build();
-        sender
-            .send(mechanics_error(&built).map(|(_, error)| error.clone()))
-            .ok();
-    });
-    let result = receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the build returns");
-    assert_eq!(
-        result,
-        Some(MechanicsError::PartFractureEmpty("ghost".to_owned()))
-    );
+            MechanicsError::PartFractureEmpty("ghost".to_owned()),
+        ),
+        (
+            "",
+            Mechanics::default().fracture(fracture()),
+            blow(),
+            MechanicsError::FractureEmpty,
+        ),
+    ] {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut registry = registry();
+            registry.register_asset(
+                "ghosted",
+                parsed(&format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 6">
+<circle id="anchor-origin" cx="20" cy="3" r="1"/>{drawing}</svg>"#
+                )),
+            );
+            let theme = theme();
+            let built = SceneBuilder::new(
+                "slab",
+                Rect::new(0.0, 0.0, 240.0, 600.0),
+                Duration::from_secs(1),
+                &registry,
+                &theme,
+            )
+            .instance_spec(
+                InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
+            )
+            .instance_spec(dust_mass())
+            .instance_spec(
+                InstanceSpec::new("ghosted", "ghosted", [120.0, 571.0]).mechanics(mechanics),
+            )
+            .step("fragment", &["ghosted"], 0.5, 0.5, params)
+            .build();
+            sender
+                .send(mechanics_error(&built).map(|(_, error)| error.clone()))
+                .ok();
+        });
+        let result = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the build returns");
+        assert_eq!(result, Some(expected));
+    }
 }
 
 #[test]
