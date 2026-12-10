@@ -143,14 +143,8 @@ enum Body<'s> {
     Drawn,
     /// The outline of the liquid a container's `liquid` part pours.
     Poured(&'s [Outline]),
-    /// The outlines of its body's shapes, in asset units, some bending.
-    Bent(Vec<(Affine, Shape<'s>)>),
-}
-
-/// A shape of a body that bends.
-enum Shape<'s> {
-    Still(Vec<Point>),
-    Bending(&'s [Outline]),
+    /// The outlines of its body's shapes as they bend, each mapped to asset units.
+    Bent(Vec<(Affine, &'s [Outline])>),
 }
 
 impl Body<'_> {
@@ -165,14 +159,11 @@ impl Body<'_> {
             Self::Bent(shapes) => Hull::new(
                 shapes
                     .iter()
-                    .flat_map(|(transform, shape)| {
-                        let corners = match shape {
-                            Shape::Still(corners) => corners.clone(),
-                            Shape::Bending(outlines) => {
-                                outline_at(outlines, time).unwrap_or_default()
-                            }
-                        };
-                        corners.into_iter().map(|corner| transform.apply(corner))
+                    .flat_map(|(transform, outlines)| {
+                        outline_at(outlines, time)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|corner| transform.apply(corner))
                     })
                     .collect(),
             )
@@ -358,24 +349,15 @@ impl<'a> Compositor<'a> {
             chain.push(current);
         }
         let steps = (self.duration * RATE).ceil().max(1.0);
-        debug_assert!(
-            steps < f64::from(u32::MAX),
-            "scene durations are seconds to minutes"
-        );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "positive whole number below u32::MAX, checked above"
-        )]
-        let count = steps as u32;
-        let mut times: Vec<f64> = (0..=count)
-            .map(|sample| self.duration * f64::from(sample) / f64::from(count))
+        let mut times: Vec<f64> = (0..=u32::MAX)
+            .map(f64::from)
+            .take_while(|&sample| sample <= steps)
+            .map(|sample| self.duration * sample / steps)
             .chain(
                 self.channels
                     .iter()
-                    .filter(|(slot, _)| match slot {
-                        Slot::Root(owner) | Slot::Part(owner, _) => chain.contains(owner),
-                        Slot::Overlay(_) => false,
+                    .filter(|(slot, _)| {
+                        matches!(slot, Slot::Root(owner) | Slot::Part(owner, _) if chain.contains(owner))
                     })
                     .flat_map(|(_, channel)| channel.keys.iter().map(|key| key.time)),
             )
@@ -425,32 +407,17 @@ impl<'a> Compositor<'a> {
         let shapes: Vec<_> = drawn_shapes(&self.instances[index].asset.render())
             .into_iter()
             .filter(|shape| shape.part.as_deref() == part)
-            .map(|shape| {
-                let outline = bends
+            .filter_map(|shape| {
+                bends
                     .iter()
                     .find(|bend| bend.order == shape.order)
-                    .map_or_else(
-                        || {
-                            Shape::Still(
-                                shape
-                                    .runs
-                                    .into_iter()
-                                    .flat_map(|(corners, _)| corners)
-                                    .collect(),
-                            )
-                        },
-                        |bend| Shape::Bending(&bend.outlines),
-                    );
-                (shape.transform, outline)
+                    .map(|bend| (shape.transform, bend.outlines.as_slice()))
             })
             .collect();
-        if shapes
-            .iter()
-            .any(|(_, shape)| matches!(shape, Shape::Bending(_)))
-        {
-            Body::Bent(shapes)
-        } else {
+        if shapes.is_empty() {
             Body::Drawn
+        } else {
+            Body::Bent(shapes)
         }
     }
 
@@ -529,10 +496,10 @@ impl<'a> Compositor<'a> {
     ) -> Vec<Element> {
         let mut copies = Vec::new();
         for (light, Drawn { corners, opacity }) in drawn {
-            if opacity.iter().all(|opacity| *opacity < 1e-3) {
-                continue;
-            }
-            let Some(mut last) = corners.iter().flatten().next().map(Vec::as_slice) else {
+            let (false, Some(mut last)) = (
+                opacity.iter().all(|opacity| *opacity < 1e-3),
+                corners.iter().flatten().next().map(Vec::as_slice),
+            ) else {
                 continue;
             };
             let filled: Vec<&[Vec<Point>]> = corners

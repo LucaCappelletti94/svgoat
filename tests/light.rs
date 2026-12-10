@@ -4,13 +4,14 @@
 use core::time::Duration;
 use std::collections::BTreeMap;
 
+use svgoat::asset::AssetError;
 use svgoat::light::Source;
 use svgoat::state::{DifferenceKind, PartState};
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Prop;
 use svgoat::{
-    BuildError, Built, Grains, InstanceSpec, Light, LightError, Mechanics, Params, Point, Rect,
-    Registry, RenderCtx, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    BuildError, Built, Grains, InstanceSpec, Light, LightError, Mechanics, ParamValue, Params,
+    Point, Rect, Registry, RenderCtx, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
 /// A tube 48 units wide inside and 132 deep, its wall drawn in its `front`.
@@ -63,11 +64,33 @@ const STALK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 
 <g id="part-top"><path d="M47 200L47 60L53 60L53 200Z" fill="role:ink"/>
 <path id="spine-top" d="M50 200L50 60" fill="none"/>
 <path id="shine" d="M48.5 61.5H51.5" fill="none" stroke="role:paper" stroke-width="1"/>
-<g id="part-head"><circle cx="50" cy="48" r="14" fill="role:ink"/></g></g>
+<g id="part-head"><circle cx="50" cy="48" r="14" fill="role:ink"/>
+<path id="shine-head" d="M42 40L46 36.7" transform="rotate(-10 50 48)" fill="none" stroke="role:paper" stroke-width="1"/></g></g>
 <circle id="anchor-origin" cx="50" cy="200" r="1"/>
 <circle id="anchor-pivot-top" cx="50" cy="200" r="1"/>
 <circle id="anchor-pivot-head" cx="50" cy="48" r="1"/>
 </svg>"#;
+
+/// A lantern whose lamp, a part, carries a light in its `lit` state, its glass marked with a
+/// shine of two strokes and a hidden third.
+const LANTERN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+<circle id="anchor-origin" cx="20" cy="60" r="1"/><rect x="14" y="50" width="12" height="10" fill="role:ink"/>
+<g id="part-lamp"><rect x="10" y="10" width="20" height="40" fill="role:ink"/>
+<g id="state-lit"><circle id="anchor-light" cx="20" cy="30" r="1"/></g><g id="state-out"/>
+<g id="shine-glass" fill="none" stroke="role:paper"><path d="M12 14V20"/>
+<g stroke-width="0.5"><path d="M14 12H18" transform="translate(1 0)"/></g><path d="M12 30V40" display="none"/></g></g>
+<circle id="anchor-pivot-lamp" cx="20" cy="50" r="1"/></svg>"#;
+
+/// The lantern with its lamp inside the state group that lights it.
+const LANTERN_IN_STATE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60">
+<circle id="anchor-origin" cx="20" cy="60" r="1"/><rect x="14" y="50" width="12" height="10" fill="role:ink"/>
+<g id="state-lit"><g id="part-lamp"><rect x="10" y="10" width="20" height="40" fill="role:ink"/>
+<circle id="anchor-light" cx="20" cy="30" r="1"/></g></g><g id="state-out"/>
+<circle id="anchor-pivot-lamp" cx="20" cy="50" r="1"/></svg>"#;
+
+/// A grain of radius 1.5 marking no shine.
+const PLAIN_GRAIN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="1.5" fill="role:ink"/></svg>"#;
 
 fn theme() -> Theme {
     let roles = [("ink", "#0F172B"), ("paper", "#FFFFFF")]
@@ -100,6 +123,9 @@ fn registry() -> Registry {
         ("tray", TRAY),
         ("grain", GRAIN),
         ("stalk", STALK),
+        ("lantern", LANTERN),
+        ("lantern-in-state", LANTERN_IN_STATE),
+        ("plain-grain", PLAIN_GRAIN),
     ] {
         registry.register_asset(
             name.to_owned(),
@@ -542,4 +568,360 @@ fn the_shine_on_a_bending_stalk_follows_its_bent_outline() {
             .all(|corner| corner.x > 60.0 || corner.y > 100.0),
         "{leaning:?}"
     );
+    let head = middle(&scene, "stalk--shine-head--sun--0", 1.0);
+    let reach = head.distance(Point::new(50.0, 48.0));
+    assert!(
+        (9.0..14.0).contains(&reach),
+        "{head:?} {reach} from the head"
+    );
+}
+
+/// A lantern lit at `[60, 160]`, its lamp at `[60, 130]`, and a ball to its right.
+fn lantern_and_ball<'a>(
+    registry: &'a Registry,
+    theme: &'a Theme,
+    lantern: &str,
+    state: Option<&str>,
+) -> SceneBuilder<'a> {
+    let mut spec = InstanceSpec::new("lantern", lantern, [60.0, 160.0]);
+    if let Some(state) = state {
+        spec = spec.state(state);
+    }
+    builder("lantern", 1.0, registry, theme)
+        .instance_spec(spec)
+        .instance("ball", "ball", [140.0, 130.0])
+}
+
+#[test]
+fn a_lamp_a_part_carries_shines_on_the_ball_beside_it() {
+    let (registry, theme) = (registry(), theme());
+    let scene = lantern_and_ball(&registry, &theme, "lantern", Some("lit"))
+        .build()
+        .expect("The scene builds.")
+        .output;
+    let shine = middle(&scene, "ball--shine--lantern-light--0", 0.5);
+    assert!(apart(shine, Point::new(-1.0, 0.0)) < 15.0, "{shine:?}");
+}
+
+#[test]
+fn each_shown_shape_of_a_mark_group_is_drawn_with_the_paint_of_the_groups_around_it() {
+    let (registry, theme) = (registry(), theme());
+    let scene = lantern_and_ball(&registry, &theme, "lantern", Some("lit"))
+        .light(sun())
+        .build()
+        .expect("The scene builds.")
+        .output;
+    let tracks = &scene.timeline().tracks;
+    let shapes: Vec<&String> = tracks
+        .keys()
+        .filter(|id| id.starts_with("lantern--shine-glass--sun--"))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            "lantern--shine-glass--sun--0",
+            "lantern--shine-glass--sun--1"
+        ]
+    );
+    let rendered = scene.render(&RenderCtx::default()).to_string();
+    let start = rendered
+        .find(r#"id="svgoat-lantern--lantern--shine-glass--sun--1""#)
+        .expect("The second stroke is drawn.");
+    let opened = rendered[..start]
+        .rfind('<')
+        .expect("The stroke is an element.");
+    let element = &rendered[opened..start + rendered[start..].find('>').expect("It closes.")];
+    assert!(element.contains(r#"stroke-width="0.5""#), "{element}");
+}
+
+#[test]
+fn a_lamp_cut_out_with_its_part_keeps_its_marks_and_shines_in_the_state_it_shone_in() {
+    let (mut registry, theme) = (registry(), theme());
+    for (name, drawing) in [("lamp", LANTERN), ("lamp-in-state", LANTERN_IN_STATE)] {
+        let lantern = SvgAsset::parse(drawing).expect("The lantern parses.");
+        let lamp = svgoat::asset::cut(&lantern, "lamp")
+            .expect("The lamp cuts out.")
+            .expect("The lamp is drawn.");
+        registry.register_asset(name.to_owned(), lamp);
+    }
+    for (lamp, state, lit) in [
+        ("lamp", Some("lit"), true),
+        ("lamp", Some("out"), false),
+        ("lamp-in-state", None, true),
+    ] {
+        let scene = lantern_and_ball(&registry, &theme, lamp, state)
+            .light(sun())
+            .build()
+            .expect("The scene builds.")
+            .output;
+        let tracks = &scene.timeline().tracks;
+        assert_eq!(
+            tracks.contains_key("ball--shine--lantern-light"),
+            lit,
+            "{lamp} {state:?}"
+        );
+        assert_eq!(
+            tracks.contains_key("lantern--shine-glass--sun--0"),
+            lamp == "lamp",
+            "{lamp} {state:?}"
+        );
+    }
+}
+
+/// An asset that declares the parts and marks of `info` but draws nothing.
+struct Undrawn(svgoat::AssetInfo);
+
+impl svgoat::Asset for Undrawn {
+    fn info(&self) -> &svgoat::AssetInfo {
+        &self.0
+    }
+
+    fn render(&self) -> svgoat::xml::Element {
+        svgoat::xml::Element::new("g")
+    }
+}
+
+#[test]
+fn a_cut_of_a_marked_part_that_is_never_drawn_is_none() {
+    let lantern = SvgAsset::parse(LANTERN).expect("The lantern parses.");
+    let undrawn = Undrawn(svgoat::Asset::info(&lantern).clone());
+    assert!(
+        svgoat::asset::cut(&undrawn, "lamp")
+            .expect("The cut holds.")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_shine_squashed_flat_is_not_drawn() {
+    let (mut registry, theme) = (registry(), theme());
+    registry.register_asset(
+        "flat-ball",
+        SvgAsset::parse(&BALL.replace(r#"id="shine""#, r#"id="shine" transform="scale(0 1)""#))
+            .expect("The ball parses."),
+    );
+    let scene = builder("flat", 1.0, &registry, &theme)
+        .light(sun())
+        .instance("ball", "flat-ball", [120.0, 120.0])
+        .build()
+        .expect("The scene builds.")
+        .output;
+    let tracks = &scene.timeline().tracks;
+    assert!(tracks.contains_key("ball"));
+    assert!(
+        !tracks.keys().any(|id| id.contains("--shine")),
+        "{tracks:?}"
+    );
+}
+
+#[test]
+fn a_drawing_marking_one_name_twice_a_mark_on_text_or_a_mark_on_no_area_is_refused() {
+    let parse = |body: &str| {
+        SvgAsset::parse(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{body}</svg>"#
+        ))
+        .expect_err("The drawing is refused.")
+    };
+    let disc = r#"<circle cx="5" cy="5" r="4" fill="role:ink"/>"#;
+    let twice = parse(&format!(
+        r#"{disc}<path id="shine" d="M2 2H3"/><g><path id="shine" d="M2 4H3"/></g>"#
+    ));
+    assert!(
+        matches!(&twice, AssetError::Duplicate { kind: "mark", name } if name == "shine"),
+        "{twice:?}"
+    );
+    let text = parse(&format!(
+        r#"{disc}<text id="shade-rim" x="2" y="2">a</text>"#
+    ));
+    assert!(
+        matches!(&text, AssetError::MarkElement { id, element } if id == "shade-rim" && element == "text"),
+        "{text:?}"
+    );
+    let bare = parse(
+        r#"<line x1="1" y1="1" x2="9" y2="1" stroke="role:ink"/><path id="shine" d="M2 2H3"/>"#,
+    );
+    assert!(
+        matches!(&bare, AssetError::MarkWithoutBody(id) if id == "shine"),
+        "{bare:?}"
+    );
+}
+
+#[test]
+fn a_scene_light_from_nowhere_stronger_than_full_or_named_twice_is_refused() {
+    let (registry, theme) = (registry(), theme());
+    let refused = |lights: &[Light]| {
+        let scene = lights
+            .iter()
+            .fold(builder("bad", 1.0, &registry, &theme), |scene, light| {
+                scene.light(light.clone())
+            });
+        match scene.build().expect_err("The lights are refused.") {
+            BuildError::Light {
+                step: None, error, ..
+            } => error,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(matches!(
+        refused(&[Light::distant("sun", [0.0, 0.0])]),
+        LightError::Nowhere(id) if id == "sun"
+    ));
+    assert!(matches!(
+        refused(&[sun().strength(1.5)]),
+        LightError::Strength(strength) if (strength - 1.5).abs() < 1e-12
+    ));
+    assert!(matches!(
+        refused(&[sun(), Light::at("sun", [1.0, 1.0])]),
+        LightError::InvalidId(id) if id == "sun"
+    ));
+}
+
+#[test]
+fn a_light_step_with_a_bad_param_an_unknown_light_or_a_changed_kind_is_refused() {
+    let (registry, theme) = (registry(), theme());
+    let refused = |target: &str, params: Params| {
+        let error = builder("bad", 2.0, &registry, &theme)
+            .light(sun())
+            .step("light", &[target], 0.0, 1.0, params)
+            .build()
+            .expect_err("The step is refused.");
+        match error {
+            BuildError::Light {
+                step: Some(0),
+                error,
+                ..
+            } => error,
+            other => panic!("{other:?}"),
+        }
+    };
+    let param = |name: &str, value: ParamValue| refused("sun", Params::new().with(name, value));
+    for (name, value, refusal) in [
+        ("strength", ParamValue::from(2.0), "strength"),
+        ("strength", ParamValue::from("bright"), "strength"),
+        ("from", ParamValue::from("left"), "from"),
+        ("easing", ParamValue::from("wobbly"), "easing"),
+        ("easing", ParamValue::from(1.0), "easing"),
+    ] {
+        let error = param(name, value);
+        let expected = match &error {
+            LightError::Strength(strength) => (strength - 2.0).abs() < 1e-12,
+            LightError::Param(named) => named == refusal,
+            _ => false,
+        };
+        assert!(expected, "{name}: {error:?}");
+    }
+    assert!(matches!(
+        refused("moon", Params::new().with("strength", 0.5)),
+        LightError::UnknownLight(id) if id == "moon"
+    ));
+    assert!(matches!(
+        param("at", ParamValue::from([1.0, 2.0])),
+        LightError::KindChange(id) if id == "sun"
+    ));
+    assert!(matches!(
+        param("from", ParamValue::from([0.0, 0.0])),
+        LightError::Nowhere(id) if id == "sun"
+    ));
+}
+
+#[test]
+fn a_light_moved_onto_the_middle_of_a_ball_leaves_its_shine_dark() {
+    let (registry, theme) = (registry(), theme());
+    let scene = builder("eclipse", 2.0, &registry, &theme)
+        .light(Light::at("lamp", [200.0, 120.0]))
+        .instance("ball", "ball", [120.0, 120.0])
+        .step(
+            "light",
+            &["lamp"],
+            0.5,
+            1.0,
+            Params::new().with("at", [120.0, 120.0]),
+        )
+        .build()
+        .expect("The scene builds.")
+        .output;
+    assert!((opacity(&scene, "ball--shine--lamp", 0.25) - 1.0).abs() < 1e-6);
+    assert!(opacity(&scene, "ball--shine--lamp", 1.5) < 1e-6);
+    assert_eq!(
+        scene.exit_state().lights["lamp"].source,
+        Source::At([120.0, 120.0])
+    );
+}
+
+#[test]
+fn a_continued_lamp_kept_in_place_is_the_same_and_one_turned_distant_is_a_difference() {
+    let (registry, theme) = (registry(), theme());
+    let first = builder("first", 1.0, &registry, &theme)
+        .light(Light::at("lamp", [200.0, 120.0]))
+        .build()
+        .expect("The first scene builds.")
+        .output;
+    let kept = builder("kept", 1.0, &registry, &theme)
+        .continues(&first)
+        .light(Light::at("lamp", [200.0, 120.0]))
+        .build()
+        .expect("The kept scene builds.")
+        .output;
+    assert_eq!(
+        first.exit_state().content_diff(kept.entry_state(), 1e-6),
+        []
+    );
+    let turned = builder("turned", 1.0, &registry, &theme)
+        .continues(&first)
+        .light(Light::distant("lamp", [1.0, 0.0]))
+        .build()
+        .expect("The turned scene builds.")
+        .output;
+    let differences = first.exit_state().content_diff(turned.entry_state(), 1e-6);
+    assert!(
+        differences
+            .iter()
+            .any(|difference| difference.kind == DifferenceKind::Light
+                && difference.detail.starts_with("light at (200.0, 120.0)")),
+        "{differences:?}"
+    );
+}
+
+#[test]
+fn a_light_at_full_strength_is_written_without_its_strength() {
+    let full = serde_json::to_value(Light::at("lamp", [1.0, 2.0])).expect("A light writes.");
+    assert_eq!(full, serde_json::json!({"id": "lamp", "at": [1.0, 2.0]}));
+    let dim = Light::distant("sun", [0.0, -1.0]).strength(0.5);
+    let written = serde_json::to_value(&dim).expect("A light writes.");
+    assert_eq!(
+        written,
+        serde_json::json!({"id": "sun", "from": [0.0, -1.0], "strength": 0.5})
+    );
+    let read: Light = serde_json::from_value(full).expect("A light reads.");
+    assert!((read.strength - 1.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn grains_marking_no_shine_or_under_no_light_draw_no_shine() {
+    let (registry, theme) = (registry(), theme());
+    for (grain, light) in [("plain-grain", Some(sun())), ("grain", None)] {
+        let mut scene = builder("poured", 1.0, &registry, &theme)
+            .instance_spec(
+                InstanceSpec::new("beaker", "beaker", [120.0, 220.0])
+                    .scale(2.0)
+                    .slot("liquid", "paper")
+                    .mechanics(Mechanics::default()),
+            )
+            .instance_spec(
+                InstanceSpec::new("sand", grain, [0.0, 0.0])
+                    .grains(Grains::new(4))
+                    .inside("beaker")
+                    .mechanics(Mechanics::default()),
+            );
+        if let Some(light) = light {
+            scene = scene.light(light);
+        }
+        let scene = scene.build().expect("The scene builds.").output;
+        let tracks = &scene.timeline().tracks;
+        assert!(
+            tracks.keys().any(|id| id.starts_with("sand--grain-")),
+            "{grain}"
+        );
+        assert!(!tracks.keys().any(|id| id.contains("--shine")), "{grain}");
+    }
 }

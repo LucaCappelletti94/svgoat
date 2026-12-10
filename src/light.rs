@@ -317,16 +317,15 @@ impl Taken {
 /// `path`s.
 pub(crate) fn restore(drawing: &mut Element, marks: &[Mark]) {
     for mark in marks {
-        let Some(group) = drawing.find_mut(&mark.id) else {
-            continue;
-        };
-        for shape in &mark.shapes {
-            let mut path = shape.paint.clone();
-            path.set(
-                "d",
-                written_path(&shape.contours, &shape.corners, crate::time::fmt_num),
-            );
-            group.children.push(Node::Element(path));
+        if let Some(group) = drawing.find_mut(&mark.id) {
+            for shape in &mark.shapes {
+                let mut path = shape.paint.clone();
+                path.set(
+                    "d",
+                    written_path(&shape.contours, &shape.corners, crate::time::fmt_num),
+                );
+                group.children.push(Node::Element(path));
+            }
         }
     }
 }
@@ -345,8 +344,22 @@ pub(crate) struct Hull {
 
 impl Hull {
     /// The convex hull of `points`, `None` when it encloses no area.
+    ///
+    /// [`convex_hull`] turns counterclockwise from the lowest of the leftmost corners, which
+    /// stays first, so the angles of the outward normals of the sides grow from above -π to at
+    /// most π. A corner within `1e-9` of a neighbour is dropped.
     pub(crate) fn new(mut points: Vec<Point>) -> Option<Self> {
         convex_hull(&mut points);
+        for index in (1..points.len()).rev() {
+            let next = points[(index + 1) % points.len()];
+            if points[index]
+                .distance(points[index - 1])
+                .min(points[index].distance(next))
+                < 1e-9
+            {
+                points.remove(index);
+            }
+        }
         let count = points.len();
         let area: f64 = (0..count)
             .map(|index| {
@@ -354,24 +367,15 @@ impl Hull {
                 from.x * to.y - to.x * from.y
             })
             .sum();
-        if count < 3 || area.abs() < 1e-9 {
+        if count < 3 || area < 1e-9 {
             return None;
-        }
-        if area < 0.0 {
-            points.reverse();
         }
         let mut along = vec![0.0];
         let mut sides = Vec::with_capacity(count);
-        let mut previous = f64::NEG_INFINITY;
         for index in 0..count {
             let (from, to) = (points[index], points[(index + 1) % count]);
             along.push(along[index] + from.distance(to));
-            let mut angle = (from.x - to.x).atan2(to.y - from.y);
-            while angle < previous {
-                angle += TAU;
-            }
-            previous = angle;
-            sides.push(angle);
+            sides.push((from.x - to.x).atan2(to.y - from.y));
         }
         let mut knots = Vec::with_capacity(2 * count + 1);
         let first = f64::midpoint(sides[count - 1] - TAU, sides[0]);
@@ -414,9 +418,6 @@ impl Hull {
             .partition_point(|&(knot, _)| knot <= along)
             .clamp(1, self.knots.len() - 1);
         let ((start, from), (end, to)) = (self.knots[index - 1], self.knots[index]);
-        if end - start <= 0.0 {
-            return to;
-        }
         from + (to - from) * (along - start) / (end - start)
     }
 
@@ -429,12 +430,7 @@ impl Hull {
             .partition_point(|&start| start <= along)
             .saturating_sub(1);
         let (from, to) = (self.corners[index], self.corners[(index + 1) % count]);
-        let side = self.along[index + 1] - self.along[index];
-        let progress = if side > 0.0 {
-            (along - self.along[index]) / side
-        } else {
-            0.0
-        };
+        let progress = (along - self.along[index]) / (self.along[index + 1] - self.along[index]);
         let point = Point::new(
             from.x + (to.x - from.x) * progress,
             from.y + (to.y - from.y) * progress,
@@ -459,54 +455,54 @@ impl Hull {
     }
 
     /// How far along the outline `point` lies, as [`Self::at`] reaches it going in along the
-    /// normal, and how deep inside it lies, negative outside.
+    /// normal, and how deep inside it lies, negative outside, the shallowest when several
+    /// normals pass through it.
+    ///
+    /// One always passes, because the tangent offsets of `point` from the middles of the sides,
+    /// weighted by their lengths, sum to zero, so the middles see it on both sides or on the
+    /// normal.
     pub(crate) fn locate(&self, point: Point) -> (f64, f64) {
-        let count = self.corners.len();
-        let (mut nearest, mut closest) = (0.0, f64::INFINITY);
-        for index in 0..count {
-            let (from, to) = (self.corners[index], self.corners[(index + 1) % count]);
-            let side = Point::new(to.x - from.x, to.y - from.y);
-            let squared = side.x * side.x + side.y * side.y;
-            let progress = (((point.x - from.x) * side.x + (point.y - from.y) * side.y) / squared)
-                .clamp(0.0, 1.0);
-            let foot = Point::new(from.x + side.x * progress, from.y + side.y * progress);
-            let distance = foot.distance(point);
-            if distance < closest {
-                closest = distance;
-                nearest =
-                    self.along[index] + progress * (self.along[index + 1] - self.along[index]);
-            }
-        }
+        const STEPS: u32 = 4;
         let across = |along: f64| {
             let (foot, normal) = self.at(along);
             normal.x * (point.y - foot.y) - normal.y * (point.x - foot.x)
         };
-        let reach = self
-            .along
-            .windows(2)
-            .map(|pair| pair[1] - pair[0])
-            .fold(0.0, f64::max);
-        let (mut low, mut high) = (nearest - reach, nearest + reach);
-        if across(low).signum() != across(high).signum() {
-            let rising = across(low) < 0.0;
-            for _ in 0..60 {
-                let middle = f64::midpoint(low, high);
-                if (across(middle) < 0.0) == rising {
-                    low = middle;
-                } else {
-                    high = middle;
-                }
-            }
-            let candidate = f64::midpoint(low, high);
-            let (foot, normal) = self.at(candidate);
+        let length = self.length();
+        let tolerance = 1e-9 * length;
+        let mut best = ((true, f64::INFINITY), 0.0, 0.0);
+        let mut consider = |along: f64, across: f64| {
+            let (foot, normal) = self.at(along);
             let inset = normal.x * (foot.x - point.x) + normal.y * (foot.y - point.y);
-            if inset.abs() <= closest + reach {
-                return (candidate.rem_euclid(self.length()), inset);
+            let rank = (across.abs() > tolerance, inset.abs());
+            if rank < best.0 {
+                best = (rank, along, inset);
+            }
+        };
+        let mut previous = (0.0, across(0.0));
+        for pair in self.knots.windows(2) {
+            let (start, end) = (pair[0].0, pair[1].0);
+            for step in 1..=STEPS {
+                let along = start + (end - start) * f64::from(step) / f64::from(STEPS);
+                let value = across(along);
+                consider(along, value);
+                if (previous.1 < 0.0) != (value < 0.0) {
+                    let rising = previous.1 < 0.0;
+                    let (mut low, mut high) = (previous.0, along);
+                    for _ in 0..60 {
+                        let middle = f64::midpoint(low, high);
+                        if (across(middle) < 0.0) == rising {
+                            low = middle;
+                        } else {
+                            high = middle;
+                        }
+                    }
+                    let root = f64::midpoint(low, high);
+                    consider(root, across(root));
+                }
+                previous = (along, value);
             }
         }
-        let (foot, normal) = self.at(nearest);
-        let inset = normal.x * (foot.x - point.x) + normal.y * (foot.y - point.y);
-        (nearest, inset)
+        (best.1.rem_euclid(length), best.2)
     }
 }
 
@@ -586,5 +582,37 @@ mod tests {
             (seen.x - 1.0).abs() < 1e-12 && seen.y.abs() < 1e-12,
             "{seen:?}"
         );
+    }
+
+    #[test]
+    fn every_point_in_and_around_a_body_and_its_centre_is_placed_back_where_it_lies() {
+        let mut rounded = circle(6.0, 48);
+        rounded.extend([Point::new(6.0, -1e-15), Point::new(-6.0, 1e-12)]);
+        let bar = vec![
+            Point::new(0.0, 0.0),
+            Point::new(40.0, 0.0),
+            Point::new(40.0, 4.0),
+            Point::new(0.0, 4.0),
+        ];
+        let triangle = vec![
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(0.0, 10.0),
+        ];
+        for shape in [bar, triangle, circle(6.0, 4), rounded] {
+            let hull = Hull::new(shape).expect("The shape encloses an area.");
+            let grid = (-10..=50).flat_map(|x| {
+                (-10..=14).map(move |y| Point::new(f64::from(x) * 0.9, f64::from(y) * 0.9))
+            });
+            for point in grid.chain([hull.centre()]) {
+                let (along, inset) = hull.locate(point);
+                let (foot, normal) = hull.at(along);
+                let back = Point::new(foot.x - normal.x * inset, foot.y - normal.y * inset);
+                assert!(
+                    back.distance(point) < 1e-6,
+                    "{point:?} came back as {back:?}"
+                );
+            }
+        }
     }
 }
