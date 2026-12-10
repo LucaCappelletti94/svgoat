@@ -454,6 +454,14 @@ impl<'a> AnimationContext<'a> {
         self.start + self.length() * fraction
     }
 
+    /// Keys at fractions of the step.
+    pub(crate) fn keys_at(&self, values: &[(f64, f64)]) -> Vec<Key> {
+        values
+            .iter()
+            .map(|&(fraction, value)| Key::new(self.at(fraction), value))
+            .collect()
+    }
+
     /// The step's targets.
     #[must_use]
     pub fn targets(&self) -> &'a [Target<'a>] {

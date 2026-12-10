@@ -217,18 +217,34 @@ impl Animation for SetState {
 
 /// Requirement of one subject, holding the part named by the `part` parameter when there is one.
 pub(super) fn subject_with_part(params: &Params) -> Requirements {
-    let subject = TargetReq::new("subject");
-    Requirements::exactly(vec![match params.get("part") {
-        Some(ParamValue::Text(part)) if !part.is_empty() => subject.part(part.clone()),
-        _ => subject,
-    }])
+    Requirements::exactly(vec![requiring_part(
+        TargetReq::new("subject"),
+        selected_part(params, "part", ""),
+    )])
 }
 
-/// The part of the first target the `part` parameter names, the whole of it when empty.
-pub(super) fn part_or_root(context: &AnimationContext<'_>) -> TargetPath {
+/// Reads a named part parameter.
+pub(super) fn selected_part<'a>(params: &'a Params, name: &str, default: &'a str) -> &'a str {
+    match params.get(name) {
+        Some(ParamValue::Text(part)) => part,
+        _ => default,
+    }
+}
+
+/// Requires the named part when it is non-empty.
+pub(super) fn requiring_part(target: TargetReq, part: &str) -> TargetReq {
+    if part.is_empty() {
+        target
+    } else {
+        target.part(part)
+    }
+}
+
+/// The selected target's named part, or its root when empty.
+pub(super) fn part_or_root(context: &AnimationContext<'_>, index: usize) -> TargetPath {
     match context.text("part", "") {
-        "" => TargetPath::Root(0),
-        part => TargetPath::Part(0, part.to_owned()),
+        "" => TargetPath::Root(index),
+        part => TargetPath::Part(index, part.to_owned()),
     }
 }
 
@@ -277,7 +293,7 @@ impl Animation for Tween {
 
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let easing = context.easing("easing", Easing::SMOOTH)?;
-        let path = part_or_root(context);
+        let path = part_or_root(context, 0);
         let rotate = context.number("rotate", 0.0);
         let scale = context.point("scale").unwrap_or(Point::new(1.0, 1.0));
         let translate = context.point("translate").unwrap_or_default();

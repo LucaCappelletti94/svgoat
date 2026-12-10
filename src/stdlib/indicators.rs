@@ -1,5 +1,6 @@
 //! Attached visual cues for scene steps.
 
+use super::{ARRIVE, GLIDE, SWAY, retain_part};
 use crate::animation::{
     AnimError, Animation, AnimationContext, AnimationKind, Overlay, ParamKind, ParamSpec,
     Requirements, Showing, TargetPath, TargetReq,
@@ -336,11 +337,7 @@ fn channel(
     property: Prop,
     samples: &[(f64, f64)],
 ) {
-    let keys = samples
-        .iter()
-        .map(|(fraction, value)| Key::new(context.at(*fraction), *value))
-        .collect();
-    context.change(path.clone(), property, keys);
+    context.change(path.clone(), property, context.keys_at(samples));
 }
 
 fn timer(
@@ -360,7 +357,7 @@ fn timer(
         .walk_text_mut(&mut |text| *text = text.replace("{label}", context.text("label", "")));
     let mut hand_drawing = hand.map(|_| clock_drawing.clone());
     if let Some(drawing) = &mut hand_drawing {
-        retain_hand(drawing);
+        retain_part(drawing, "part-hand", false);
         clock_drawing.walk_mut(&mut |element| {
             if element.id() == Some("part-hand") {
                 element.set("display", "none");
@@ -401,26 +398,8 @@ fn timer(
     Ok(())
 }
 
-fn retain_hand(element: &mut Element) {
-    if element.id() == Some("part-hand") {
-        return;
-    }
-    element.children.retain(|node| match node {
-        crate::xml::Node::Element(child) => {
-            child.find("part-hand").is_some() || child.name == "defs"
-        }
-        crate::xml::Node::Text(_) => false,
-    });
-    for child in element.elements_mut().filter(|child| child.name != "defs") {
-        retain_hand(child);
-    }
-}
-
 /// Seconds between two lives of the same flake.
 const FLURRY_PERIOD: f64 = 4.8;
-const SWAY: Easing = Easing::CubicBezier(0.37, 0.0, 0.63, 1.0);
-const ARRIVE: Easing = Easing::CubicBezier(0.22, 1.0, 0.36, 1.0);
-const GLIDE: Easing = Easing::CubicBezier(0.65, 0.0, 0.35, 1.0);
 
 #[derive(Clone, Copy)]
 enum Edge {
