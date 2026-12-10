@@ -803,11 +803,9 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     Svg::from_root(root)
 }
 
-/// Drops what changes nothing in a render: ids neither tracked nor pointed to from `root`,
-/// identity transforms, `stroke-width` attributes repeating the width inherited from an ancestor,
-/// and the groups this leaves without attributes.
+/// Drops unused ids, identity transforms, redundant widths and bare groups.
 fn prune(root: &mut Element, tracks: &BTreeMap<String, Track>) {
-    let mut referenced: BTreeSet<String> = tracks.keys().cloned().collect();
+    let mut referenced = BTreeSet::new();
     root.walk(&mut |element| {
         for (key, value) in &element.attrs {
             if key == "href" || key == "xlink:href" {
@@ -822,13 +820,22 @@ fn prune(root: &mut Element, tracks: &BTreeMap<String, Track>) {
             }
         }
     });
-    prune_element(root, &referenced, None);
+    prune_element(root, &referenced, tracks, None, false);
 }
 
-/// [`prune`] below `element`, whose ancestors set `stroke-width` to `inherited` by attribute
-/// alone, or set it otherwise or not at all when `None`.
-fn prune_element(element: &mut Element, referenced: &BTreeSet<String>, inherited: Option<&str>) {
-    if element.id().is_some_and(|id| !referenced.contains(id)) {
+/// Prunes a subtree while preserving presentation inside referenced elements.
+fn prune_element(
+    element: &mut Element,
+    referenced: &BTreeSet<String>,
+    tracks: &BTreeMap<String, Track>,
+    inherited: Option<&str>,
+    mut reusable: bool,
+) {
+    reusable |= element.id().is_some_and(|id| referenced.contains(id));
+    if element
+        .id()
+        .is_some_and(|id| !referenced.contains(id) && !tracks.contains_key(id))
+    {
         element.remove("id");
     }
     if element.get("transform").and_then(Affine::parse) == Some(Affine::default()) {
@@ -839,7 +846,7 @@ fn prune_element(element: &mut Element, referenced: &BTreeSet<String>, inherited
             .split(';')
             .any(|declaration| declaration.trim_start().starts_with("stroke-width"))
     });
-    if !styled && inherited.is_some() && element.get("stroke-width") == inherited {
+    if !reusable && !styled && inherited.is_some() && element.get("stroke-width") == inherited {
         element.remove("stroke-width");
     }
     let passed = if styled {
@@ -854,7 +861,7 @@ fn prune_element(element: &mut Element, referenced: &BTreeSet<String>, inherited
     };
     for child in &mut element.children {
         if let Node::Element(child) = child {
-            prune_element(child, referenced, passed);
+            prune_element(child, referenced, tracks, passed, reusable);
         }
     }
     let bare = |node: &Node| matches!(node, Node::Element(group) if is_bare_group(group));

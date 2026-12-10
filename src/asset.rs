@@ -234,6 +234,9 @@ pub enum OffenceKind {
     /// A path arc so large that flattening it into curves would exhaust memory.
     #[error("an arc in `d` is too large to flatten")]
     OversizedArc,
+    /// The asset exceeds the total geometry sampling budget.
+    #[error("asset geometry exceeds the sampling budget")]
+    GeometryBudget,
 }
 
 /// An asset parsed from SVG text.
@@ -850,7 +853,7 @@ fn extract_anchors(
         };
         if let Some(name) = child
             .id()
-            .and_then(|id| id.strip_prefix("anchor-"))
+            .and_then(|id| marker_name(id, "anchor"))
             .map(str::to_owned)
         {
             let number = |key| child.get(key).and_then(|value| value.parse::<f64>().ok());
@@ -931,6 +934,15 @@ fn attach_spines(
 /// Distance in asset units within which a spine starts at its part's pivot.
 const SPINE_REACH: f64 = 0.5;
 
+/// The name of a marker removed when loading the asset.
+pub(crate) fn marker_name<'name>(id: &'name str, kind: &str) -> Option<&'name str> {
+    if kind == "spine" && id == kind {
+        Some("")
+    } else {
+        id.strip_prefix(kind)?.strip_prefix('-')
+    }
+}
+
 /// Removes `spine` and `spine-NAME` markers, recording each as its points in asset units by
 /// `NAME`, the empty name for `spine`.
 fn extract_spines(
@@ -945,11 +957,10 @@ fn extract_spines(
             index += 1;
             continue;
         };
-        let name = match child.id() {
-            Some("spine") => Some(String::new()),
-            Some(id) => id.strip_prefix("spine-").map(str::to_owned),
-            None => None,
-        };
+        let name = child
+            .id()
+            .and_then(|id| marker_name(id, "spine"))
+            .map(str::to_owned);
         let Some(name) = name else {
             extract_spines(child, transform, spines)?;
             index += 1;
@@ -989,6 +1000,132 @@ fn extract_spines(
 
 /// Flattening tolerance of a spine or of a drawn shape, in asset units.
 const FLATTENING: f64 = 0.05;
+
+const SAMPLE_BUDGET: u32 = 65_536;
+
+/// Whether the asset's transformed outlines fit the sampling budget.
+pub(crate) fn geometry_within_budget(root: &Element) -> bool {
+    fn visit(element: &Element, transform: Affine, remaining: &mut u32) -> bool {
+        let transform = transform.then(&local_transform(element));
+        let cost = sampling_cost(element, 0.025 / transform_scale(transform).max(1.0));
+        let Some(left) = remaining.checked_sub(cost) else {
+            return false;
+        };
+        *remaining = left;
+        element
+            .elements()
+            .all(|child| visit(child, transform, remaining))
+    }
+    let mut remaining = SAMPLE_BUDGET;
+    visit(root, Affine::default(), &mut remaining)
+}
+
+/// Samples needed to bound a cubic's chord error.
+fn cubic_samples(start: Point, first: Point, second: Point, end: Point, tolerance: f64) -> u32 {
+    let curvature = (start.x - 2.0 * first.x + second.x)
+        .hypot(start.y - 2.0 * first.y + second.y)
+        .max((first.x - 2.0 * second.x + end.x).hypot(first.y - 2.0 * second.y + end.y));
+    if !curvature.is_finite() || !tolerance.is_finite() || tolerance <= 0.0 {
+        return SAMPLE_BUDGET + 1;
+    }
+    let mut count = 1;
+    while 0.75 * curvature / f64::from(count).powi(2) > tolerance && count <= SAMPLE_BUDGET {
+        count *= 2;
+    }
+    count
+}
+
+/// Samples needed for an ellipse's chord error.
+fn ellipse_samples(radius: f64, tolerance: f64) -> u32 {
+    if !radius.is_finite() || !tolerance.is_finite() || tolerance <= 0.0 {
+        return SAMPLE_BUDGET + 1;
+    }
+    let mut count = 16;
+    while radius * (1.0 - (std::f64::consts::PI / f64::from(count)).cos()) > tolerance
+        && count <= SAMPLE_BUDGET
+    {
+        count *= 2;
+    }
+    count
+}
+
+/// Estimates outline sampling without allocating sampled points.
+fn sampling_cost(element: &Element, tolerance: f64) -> u32 {
+    use svgtypes::SimplePathSegment as Segment;
+    let number = |name| {
+        element
+            .get(name)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    match element.name.as_str() {
+        "circle" => ellipse_samples(number("r"), tolerance),
+        "ellipse" | "rect" => ellipse_samples(number("rx").max(number("ry")), tolerance),
+        "path" => {
+            let mut current = Point::default();
+            let mut start = current;
+            let mut cost: u32 = 0;
+            for segment in
+                svgtypes::SimplifyingPathParser::from(element.get("d").unwrap_or("")).flatten()
+            {
+                let (end, count) = match segment {
+                    Segment::MoveTo { x, y } => {
+                        start = Point::new(x, y);
+                        (start, 1)
+                    }
+                    Segment::LineTo { x, y } => (Point::new(x, y), 1),
+                    Segment::ClosePath => (start, 1),
+                    Segment::CurveTo {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        x,
+                        y,
+                    } => {
+                        let end = Point::new(x, y);
+                        (
+                            end,
+                            cubic_samples(
+                                current,
+                                Point::new(x1, y1),
+                                Point::new(x2, y2),
+                                end,
+                                tolerance,
+                            ),
+                        )
+                    }
+                    Segment::Quadratic { x1, y1, x, y } => {
+                        let end = Point::new(x, y);
+                        let first = Point::new(
+                            current.x + (x1 - current.x) * 2.0 / 3.0,
+                            current.y + (y1 - current.y) * 2.0 / 3.0,
+                        );
+                        let second = Point::new(
+                            end.x + (x1 - end.x) * 2.0 / 3.0,
+                            end.y + (y1 - end.y) * 2.0 / 3.0,
+                        );
+                        (end, cubic_samples(current, first, second, end, tolerance))
+                    }
+                };
+                current = end;
+                cost = cost.saturating_add(count);
+                if cost > SAMPLE_BUDGET {
+                    break;
+                }
+            }
+            cost
+        }
+        "polygon" | "polyline" => u32::try_from(
+            svgtypes::PointsParser::from(element.get("points").unwrap_or(""))
+                .take(65_537)
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
+        "line" | "text" | "use" => 4,
+        _ => 0,
+    }
+}
 
 const SHAPES: [&str; 7] = [
     "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
@@ -1090,6 +1227,12 @@ pub(crate) fn each_shape_mut(root: &mut Element, visit: &mut impl FnMut(usize, &
 /// curves flattened within `tolerance`, each with whether it closes.
 pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, bool)> {
     use kurbo::{BezPath, PathEl, Shape as _};
+    let tolerance = tolerance.max(1e-6);
+    if sampling_cost(element, tolerance) > SAMPLE_BUDGET {
+        let mut points = outline(element, None, tolerance, false).points;
+        convex_hull(&mut points);
+        return vec![(points, true)];
+    }
     let number = |name| {
         element
             .get(name)
@@ -1150,7 +1293,7 @@ pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, 
         _ => BezPath::new(),
     };
     let mut runs: Vec<(Vec<Point>, bool)> = Vec::new();
-    kurbo::flatten(path, tolerance.max(1e-6), |element| match element {
+    kurbo::flatten(path, tolerance, |element| match element {
         PathEl::MoveTo(point) => runs.push((vec![Point::new(point.x, point.y)], false)),
         PathEl::LineTo(point) | PathEl::QuadTo(_, point) | PathEl::CurveTo(_, _, point) => {
             if let Some((points, _)) = runs.last_mut()
@@ -1750,12 +1893,19 @@ fn outline(element: &Element, view_box: Option<Rect>, tolerance: f64, stroke: bo
             } else {
                 (number("rx"), number("ry"))
             };
-            let mut count = 16_u32;
-            while radius_x.max(radius_y) * (1.0 - (std::f64::consts::PI / f64::from(count)).cos())
-                > tolerance
-                && count < 65_536
-            {
-                count *= 2;
+            let count = ellipse_samples(radius_x.max(radius_y), tolerance);
+            if count > SAMPLE_BUDGET {
+                return Outline {
+                    points: Rect::new(
+                        number("cx") - radius_x,
+                        number("cy") - radius_y,
+                        2.0 * radius_x,
+                        2.0 * radius_y,
+                    )
+                    .corners()
+                    .to_vec(),
+                    strokes: Vec::new(),
+                };
             }
             (0..count)
                 .map(|index| {
@@ -1844,6 +1994,7 @@ fn sampled_path(data: &str, tolerance: f64, stroke: bool) -> Outline {
     let mut path = StrokePath::default();
     let mut current = Point::default();
     let mut start = current;
+    let mut remaining = SAMPLE_BUDGET;
     for segment in svgtypes::SimplifyingPathParser::from(data).flatten() {
         match segment {
             Segment::MoveTo { x, y } => {
@@ -1876,7 +2027,15 @@ fn sampled_path(data: &str, tolerance: f64, stroke: bool) -> Outline {
                     path.segments
                         .push(curve_segment(current, first, second, end));
                 }
-                sample_cubic(current, first, second, end, tolerance, &mut outline.points);
+                bounded_cubic(
+                    current,
+                    first,
+                    second,
+                    end,
+                    tolerance,
+                    &mut remaining,
+                    &mut outline.points,
+                );
                 current = end;
             }
             Segment::CurveTo {
@@ -1896,12 +2055,13 @@ fn sampled_path(data: &str, tolerance: f64, stroke: bool) -> Outline {
                         end,
                     ));
                 }
-                sample_cubic(
+                bounded_cubic(
                     current,
                     Point::new(x1, y1),
                     Point::new(x2, y2),
                     end,
                     tolerance,
+                    &mut remaining,
                     &mut outline.points,
                 );
                 current = end;
@@ -1941,6 +2101,25 @@ fn curve_segment(start: Point, first: Point, second: Point, end: Point) -> Strok
     }
 }
 
+/// Samples a cubic or retains its control polygon when the budget is exhausted.
+fn bounded_cubic(
+    start: Point,
+    first: Point,
+    second: Point,
+    end: Point,
+    tolerance: f64,
+    remaining: &mut u32,
+    points: &mut Vec<Point>,
+) {
+    let count = cubic_samples(start, first, second, end, tolerance);
+    if let Some(left) = remaining.checked_sub(count) {
+        *remaining = left;
+        sample_cubic(start, first, second, end, tolerance, points);
+    } else {
+        points.extend([first, second, end]);
+    }
+}
+
 fn sample_cubic(
     start: Point,
     first: Point,
@@ -1949,12 +2128,10 @@ fn sample_cubic(
     tolerance: f64,
     points: &mut Vec<Point>,
 ) {
-    let curvature = (start.x - 2.0 * first.x + second.x)
-        .hypot(start.y - 2.0 * first.y + second.y)
-        .max((first.x - 2.0 * second.x + end.x).hypot(first.y - 2.0 * second.y + end.y));
-    let mut count = 1_u32;
-    while 0.75 * curvature / f64::from(count).powi(2) > tolerance && count < 65_536 {
-        count *= 2;
+    let count = cubic_samples(start, first, second, end, tolerance);
+    if count > SAMPLE_BUDGET {
+        points.extend([start, first, second, end]);
+        return;
     }
     for index in 1..=count {
         let fraction = f64::from(index) / f64::from(count);
@@ -1975,6 +2152,19 @@ fn sample_cubic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawn_shape_sampling_keeps_a_conservative_bounded_outline() {
+        let circle = Element::new("circle").with("r", "1e20");
+        let started = std::time::Instant::now();
+        let runs = shape_runs(&circle, 0.05);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(runs[0].0.len(), 4);
+        assert_eq!(
+            Rect::from_points(runs[0].0.iter().copied()),
+            Some(Rect::new(-1e20, -1e20, 2e20, 2e20))
+        );
+    }
 
     const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="full">
         <g id="part-body"><rect x="5" y="10" width="30" height="50" fill="role:paper" stroke="role:ink"/></g>

@@ -4,6 +4,36 @@ use svgoat::asset::{AssetError, Offence, OffenceKind};
 use svgoat::xml::XmlError;
 use svgoat::{Asset, SvgAsset};
 
+#[test]
+fn curved_assets_have_a_total_sampling_budget() {
+    let curves = "C0 1e9 1e9 1e9 1e9 0C1e9 -1e9 0 -1e9 0 0".repeat(200);
+    for body in [
+        format!(r#"<path d="M0 0{curves}"/>"#),
+        r#"<path d="M0 0A1e20 1e20 0 1 0 1e6 0"/>"#.to_owned(),
+        r#"<circle r="1000"/>"#.repeat(200),
+    ] {
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            SvgAsset::parse(&asset(&body)),
+            Err(AssetError::Unsafe(_))
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn removed_spines_cannot_be_referenced() {
+    for marker in ["spine", "spine-arm"] {
+        let body = format!(
+            r##"<g id="part-arm"><rect width="2" height="8"/></g><path id="{marker}" d="M1 0L1 8"/><use href="#{marker}"/>"##
+        );
+        assert!(matches!(
+            SvgAsset::parse(&asset(&body)),
+            Err(AssetError::Unsafe(_))
+        ));
+    }
+}
+
 /// Wraps `body` in an asset root with a gradient and a shape other content may reference.
 fn asset(body: &str) -> String {
     format!(
@@ -372,9 +402,15 @@ fn arcs_too_large_to_flatten_are_refused() {
         &format!("M0 0T1e40 0{arc_to_far}"),
         &format!("M0 0A0 0 0 0 0 1e40 0{arc_to_far}"),
     ] {
-        assert!(
-            SvgAsset::parse(&asset(&format!(r#"<path d="{data}"/>"#))).is_ok(),
-            "{data}"
-        );
+        match SvgAsset::parse(&asset(&format!(r#"<path d="{data}"/>"#))) {
+            Ok(_) => {}
+            Err(AssetError::Unsafe(offences)) => assert!(
+                offences
+                    .iter()
+                    .all(|offence| offence.kind == OffenceKind::GeometryBudget),
+                "{data}"
+            ),
+            other => panic!("{data} {other:?}"),
+        }
     }
 }

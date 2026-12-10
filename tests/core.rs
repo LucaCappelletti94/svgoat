@@ -75,7 +75,9 @@ fn scene<'resource>(
 fn malformed_assets_report_the_failed_contract() {
     for view_box in ["1 2 3", "0 0 0 20", "0 0 20 -1", "0 0 wide 20"] {
         assert_eq!(
-            SvgAsset::parse(&format!("<svg viewBox=\"{view_box}\"/>")),
+            SvgAsset::parse(&format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{view_box}\"/>"
+            )),
             Err(AssetError::MissingViewBox)
         );
     }
@@ -112,11 +114,15 @@ fn malformed_assets_report_the_failed_contract() {
         assert_eq!(SvgAsset::parse(&source), Err(expected));
     }
     assert_eq!(
-        SvgAsset::parse("<svg viewBox=\"0 0 20 20\" data-default-state=\"absent\"/>"),
+        SvgAsset::parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\" data-default-state=\"absent\"/>"
+        ),
         Err(AssetError::UnknownDefaultState("absent".into()))
     );
     assert_eq!(
-        SvgAsset::parse("<svg viewBox=\"0 0 20 20\" data-closure=\"screw\"/>"),
+        SvgAsset::parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\" data-closure=\"screw\"/>"
+        ),
         Err(AssetError::UnknownClosure("screw".into()))
     );
     assert_eq!(
@@ -129,12 +135,14 @@ fn malformed_assets_report_the_failed_contract() {
 #[test]
 fn root_tags_list_the_asset_under_each_word() {
     let tagged = SvgAsset::parse(
-        "<svg viewBox=\"0 0 20 20\" data-tags=\" container  glassware\n\"><rect width=\"20\" height=\"20\"/></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\" data-tags=\" container  glassware\n\"><rect width=\"20\" height=\"20\"/></svg>",
     )
     .unwrap();
     assert_eq!(tagged.info().tags, ["container", "glassware"]);
     assert!(!tagged.render().to_string().contains("data-tags"));
-    let plain = SvgAsset::parse("<svg viewBox=\"0 0 20 20\"/>").unwrap();
+    let plain =
+        SvgAsset::parse("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\"/>")
+            .unwrap();
     assert_eq!(plain.info().tags, Vec::<String>::new());
 }
 
