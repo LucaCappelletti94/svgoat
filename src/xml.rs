@@ -1,6 +1,6 @@
 //! A small owned SVG tree: parsed from text, edited by the compositor, written back out.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -363,7 +363,7 @@ impl Svg {
             root.set("xmlns:xlink", XLINK_NS);
         }
         let mut out = String::new();
-        let _ = write!(out, "{root}");
+        root.write(&mut out);
         Self(out)
     }
 

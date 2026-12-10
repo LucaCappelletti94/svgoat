@@ -1,6 +1,6 @@
 //! The element and attribute allow-list applied to every asset at load.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::asset::{AssetError, Offence, OffenceKind};
 use crate::xml::{Element, Node};
@@ -314,24 +314,17 @@ fn check_children(
     offences: &mut Vec<Offence>,
     arc_budget: &mut f64,
 ) {
-    let children: Vec<&Element> = element
-        .children
-        .iter()
-        .filter_map(|child| match child {
-            Node::Element(child) => Some(child),
-            Node::Text(_) => None,
-        })
-        .collect();
-    for (index, child) in children.iter().enumerate() {
-        let namesakes = children
-            .iter()
-            .filter(|sibling| sibling.name == child.name)
-            .count();
-        let child_path = if namesakes > 1 {
-            let position = children[..=index]
-                .iter()
-                .filter(|sibling| sibling.name == child.name)
-                .count();
+    let mut names = BTreeMap::new();
+    for child in element.elements() {
+        names
+            .entry(child.name.as_str())
+            .or_insert((0_usize, 0_usize))
+            .0 += 1;
+    }
+    for child in element.elements() {
+        let (namesakes, position) = names.get_mut(child.name.as_str()).unwrap();
+        *position += 1;
+        let child_path = if *namesakes > 1 {
             format!("{path}/{}[{position}]", child.name)
         } else {
             format!("{path}/{}", child.name)
