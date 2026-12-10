@@ -48,6 +48,13 @@ pub struct Liquid {
     /// Solid it carries afloat, none for a clear liquid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub carries: Option<Carried>,
+    /// Mass of grains in its container it takes up into the solid it carries while stirred, none
+    /// when it takes up nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takes_up: Option<Uptake>,
+    /// What the solid it took up gave it, tinting all of it, none for a liquid in its own paint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extract: Option<Extract>,
 }
 
 impl Default for Liquid {
@@ -60,16 +67,21 @@ impl Default for Liquid {
             density: 1.0,
             drag: 10.0,
             carries: None,
+            takes_up: None,
+            extract: None,
         }
     }
 }
 
 impl Liquid {
-    /// Checks the liquid's settings and the solid it carries.
+    /// Checks the liquid's settings, the solid it carries, what it takes up and its extract.
     ///
     /// # Errors
     ///
-    /// Returns [`LiquidError`] for a nonfinite or out-of-range setting.
+    /// Returns [`LiquidError`] for a nonfinite or out-of-range setting, a share of the solid
+    /// outside 0 up to but not including 1, a negative or nonfinite sedimentation coefficient, a
+    /// mass taken up while it carries no solid, negative or nonfinite seconds of stirring, or a
+    /// share of its extract outside 0 up to but not including 1.
     pub fn check(&self) -> Result<(), LiquidError> {
         for (setting, value, in_range) in [
             ("gravity", self.gravity, true),
@@ -82,17 +94,35 @@ impl Liquid {
                 return Err(LiquidError::OutOfRange { setting, value });
             }
         }
-        let Some(carried) = &self.carries else {
-            return Ok(());
-        };
-        if !(0.0..1.0).contains(&carried.share) {
-            return Err(LiquidError::Share(carried.share));
+        if let Some(carried) = &self.carries {
+            if !(0.0..1.0).contains(&carried.share) {
+                return Err(LiquidError::Share(carried.share));
+            }
+            if !carried.sedimentation.is_finite() || carried.sedimentation < 0.0 {
+                return Err(LiquidError::Sedimentation(carried.sedimentation));
+            }
         }
-        if !carried.sedimentation.is_finite() || carried.sedimentation < 0.0 {
-            return Err(LiquidError::Sedimentation(carried.sedimentation));
+        if let Some(uptake) = &self.takes_up {
+            if self.carries.is_none() {
+                return Err(LiquidError::Uncarried);
+            }
+            if !uptake.seconds.is_finite() || uptake.seconds < 0.0 {
+                return Err(LiquidError::Seconds(uptake.seconds));
+            }
+        }
+        if let Some(extract) = &self.extract
+            && !(0.0..1.0).contains(&extract.share)
+        {
+            return Err(LiquidError::Extract(extract.share));
         }
         Ok(())
     }
+}
+
+/// Opacity of a layer of a paint over a liquid of which a solid in that paint takes `share`,
+/// rising steeply from 0 for no solid to 1 for nothing but solid.
+pub(crate) fn veil(share: f64) -> f64 {
+    share.sqrt()
 }
 
 /// A solid a liquid carries afloat, sinking through it under the pull into a pellet.
@@ -109,17 +139,41 @@ pub struct Carried {
     pub paint: String,
 }
 
-impl Carried {
-    /// Opacity of the veil of its paint over the liquid it is afloat in, rising steeply from 0
-    /// for no solid to 1 for nothing but solid.
+/// A mass of grains a liquid takes up into the solid it carries, grain by grain from the top of
+/// the heap down while the liquid is stirred, by its container shaken or by bodies moving through
+/// it. A grain counts its stirring only while no grain of the mass under the liquid lies over it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uptake {
+    /// Id of the instance of the mass, lying inside the container of the liquid.
+    pub mass: String,
+    /// Seconds a grain of the mean area of the mass moves under the stirred liquid with no grain
+    /// over it before the liquid takes it up, a grain of another area taking them in proportion.
+    pub seconds: f64,
+}
+
+/// What a solid a liquid took up gave it, tinting all of it in one paint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Extract {
+    /// Paint of the tint, such as `role:extract`.
+    pub paint: String,
+    /// Share of the liquid over the pellet the solid that gave it took when taken up, from 0 up
+    /// to but not including 1, whose tint deepens as the veil of a solid afloat does.
+    pub share: f64,
+}
+
+impl Extract {
+    /// Opacity of its tint over the liquid.
     #[must_use]
-    pub(crate) fn veil(&self) -> f64 {
-        self.share.sqrt()
+    pub(crate) fn tint(&self) -> f64 {
+        veil(self.share)
     }
 }
 
-/// Why a liquid's settings are invalid.
-#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+/// Why a liquid's settings are invalid, or it cannot carry its solid, take up its mass or take
+/// its tint.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum LiquidError {
     /// A setting is nonfinite or outside its supported range.
     #[error("its liquid has an out-of-range {setting} of {value}")]
@@ -135,6 +189,18 @@ pub enum LiquidError {
     /// The solid sinks at a negative or unbounded speed.
     #[error("its liquid carries a solid of sedimentation coefficient {0}, negative or not finite")]
     Sedimentation(f64),
+    /// The liquid takes up a mass while it carries no solid to take it into.
+    #[error("its liquid takes up a mass of grains though it carries no solid")]
+    Uncarried,
+    /// The grains are stirred for a negative or unbounded time before they go in.
+    #[error("its liquid takes up grains stirred for {0} seconds, negative or not finite")]
+    Seconds(f64),
+    /// The liquid takes up what is no mass of grains lying inside its container.
+    #[error("its liquid takes up `{0}`, which is no mass of grains lying inside it")]
+    Mass(String),
+    /// The extract takes a share outside 0 up to but not including 1.
+    #[error("its liquid holds an extract of share {0} outside 0 up to but not including 1")]
+    Extract(f64),
 }
 
 /// Where the solid a liquid carries lies at one instant, by default none of it packed or afloat
@@ -634,6 +700,8 @@ pub(crate) struct Bed {
     /// `point · normal` of the deepest point of the liquid over the pellet, along the normal of
     /// the surface.
     floor: f64,
+    /// Share of the turbid liquid the solid takes.
+    share: f64,
 }
 
 impl Bed {
@@ -652,6 +720,11 @@ impl Bed {
         ]
     }
 
+    /// Opacity of the veil of the solid's paint over the turbid liquid.
+    pub(crate) fn veil(&self) -> f64 {
+        veil(self.share)
+    }
+
     /// Where no solid lies under `surface` in `vessel`, nothing packed and nothing afloat.
     pub(crate) fn clear(vessel: &Vessel, surface: &Surface) -> Self {
         let level = extent(vessel.outline.iter().copied(), surface.normal).1;
@@ -660,6 +733,7 @@ impl Bed {
             level,
             front: (level - surface.level).max(0.0),
             floor: level,
+            share: 0.0,
         }
     }
 }
@@ -740,6 +814,19 @@ impl Swing {
 /// when it carries none.
 pub(crate) type Instant = (Surface, Option<Bed>);
 
+/// How a liquid moves and what it holds at one instant, as a scene starting there takes it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Moment {
+    /// How it moves, absent when it lies still.
+    pub(crate) swing: Option<Swing>,
+    /// Where the solid it carries lies, absent when it carries none.
+    pub(crate) sediment: Option<Sediment>,
+    /// The solid it carries, absent when it carries none.
+    pub(crate) carries: Option<Carried>,
+    /// What the solid it took up gave it, absent when nothing did.
+    pub(crate) extract: Option<Extract>,
+}
+
 /// What the liquid of one vessel does at the instants asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sloshing {
@@ -774,17 +861,23 @@ pub(crate) struct Sloshing {
     /// When the tool first and last drew up or let out less than its amount asks, absent when
     /// it never did or is no tool.
     pub(crate) short: Option<(f64, f64)>,
+    /// What the solid the liquid took up gave it after the last instant, absent when nothing
+    /// did.
+    pub(crate) extract: Option<Extract>,
+    /// Share of the extract at the instant of each of `surfaces`, none when it holds the share
+    /// of `extract` throughout.
+    pub(crate) tints: Vec<f64>,
 }
 
 impl Sloshing {
     /// The surface and where the solid lies at each instant of `instants`, each instant without
     /// them taking the one before, or the first present, with how the liquid moves after the
     /// last, `end`, the solid it `carried` and where that lies at the first instant and after the
-    /// last, with nothing coming in or leaving.
+    /// last, and what gave it its unchanging `extract`, with nothing coming in or leaving.
     pub(crate) fn new(
         instants: Vec<Option<Instant>>,
         end: Option<Swing>,
-        carried: Option<Carried>,
+        (carried, extract): (Option<Carried>, Option<Extract>),
         (initial, sediment): (Option<Sediment>, Option<Sediment>),
     ) -> Self {
         let mut held = instants.iter().flatten().next().cloned();
@@ -814,6 +907,8 @@ impl Sloshing {
             spilled: None,
             falling: false,
             short: None,
+            extract,
+            tints: Vec::new(),
         }
     }
 }
@@ -867,7 +962,7 @@ fn flattens(frame: &Affine) -> bool {
 }
 
 /// Factor by which `frame` scales areas.
-fn determinant(frame: &Affine) -> f64 {
+pub(crate) fn determinant(frame: &Affine) -> f64 {
     let [a, b, c, d, ..] = frame.matrix();
     (a * d - b * c).abs()
 }
@@ -1533,6 +1628,36 @@ impl Packing {
         self.afloat = (self.afloat + turbid).min((amount - self.pellet).max(0.0));
     }
 
+    /// Stirs `solid` of solid into the liquid holding `amount`, turning all of it over the pellet
+    /// turbid and deepening `extract` by the share the solid takes of that, unless the solid or
+    /// the extract would then take all of it, giving whether the solid went in.
+    pub(crate) fn take_in(
+        &mut self,
+        amount: f64,
+        solid: f64,
+        extract: Option<&mut Extract>,
+    ) -> bool {
+        let turbid = amount - self.pellet;
+        let share = (self.share * self.afloat + solid) / turbid;
+        let tinted = extract
+            .as_ref()
+            .map_or(0.0, |extract| extract.share + solid / turbid);
+        if !(turbid > 0.0 && share < 1.0 && tinted < 1.0) {
+            return false;
+        }
+        if let Some(extract) = extract {
+            extract.share = tinted;
+        }
+        self.share = share;
+        self.afloat = turbid;
+        true
+    }
+
+    /// Share of the turbid liquid the solid takes.
+    pub(crate) fn share(&self) -> f64 {
+        self.share
+    }
+
     /// Sinks the solid for `step` seconds under `pull` through the liquid under `shape` in the
     /// units `frame` maps to the scene, its front clearing at the width of the inside there, or
     /// of the surface where the inside gives none, and packing into the pellet. A pull pointing
@@ -1588,6 +1713,7 @@ impl Packing {
             level: self.level,
             front: (rest.level(surface.normal, self.afloat, displaced) - surface.level).max(0.0),
             floor: extent(rest.outline.iter().copied(), surface.normal).1,
+            share: self.share,
         }
     }
 

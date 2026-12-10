@@ -678,7 +678,12 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
                 spilled: held.spilled,
                 falling: parcels.iter().any(|parcel| parcel.source == source),
                 short: held.short,
-                ..Sloshing::new(held.instants, end, held.carried, (held.initial, sediment))
+                ..Sloshing::new(
+                    held.instants,
+                    end,
+                    (held.carried, sloshed.liquid.extract.clone()),
+                    (held.initial, sediment),
+                )
             }
         })
         .collect()

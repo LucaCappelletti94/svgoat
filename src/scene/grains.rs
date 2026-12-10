@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use super::bodies::{AT_REST, transforms};
 use super::{
-    Compositor, GEOMETRY, Mount, Slot, StepSpec, clip_id, closed, painted_like, swap_channel,
-    thinned, thinned_by, toggle_channel,
+    Compositor, GEOMETRY, Mount, Slot, StepSpec, clip_id, closed, painted_like, thinned,
+    thinned_by, toggle_channel,
 };
 use crate::asset::{drawn_shapes, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, Severity};
@@ -612,15 +612,15 @@ fn push_grains<'s>(
     }
 }
 
-/// Channels of a grain that comes into the world at `from`, drawn alone at the instants `alone`
-/// marks among those of `course`, its centre in the asset units of its mass through the scene,
-/// one hidden while it lies in the powder of its mass when `powder`, keys dropped while the
-/// straight move between those kept reproduces them within `tolerance`.
+/// Channels of a grain in the world from `from` until it is `taken` up, drawn alone at the
+/// instants `alone` marks among those of `course`, its centre in the asset units of its mass
+/// through the scene, one hidden while it lies in the powder of its mass when `powder`, keys
+/// dropped while the straight move between those kept reproduces them within `tolerance`.
 fn grain_channels(
     course: &[(f64, Point)],
     alone: &[bool],
     powder: bool,
-    from: f64,
+    (from, taken): (f64, Option<f64>),
     centre: Point,
     tolerance: f64,
 ) -> Vec<Channel> {
@@ -659,8 +659,15 @@ fn grain_channels(
             .map(|(_, (time, _))| *time)
             .collect();
         channels.push(toggle_channel(alone[0], &switches));
-    } else if from > 1e-9 {
-        channels.push(swap_channel(from, true));
+    } else {
+        let switches: Vec<f64> = (from > 1e-9)
+            .then_some(from)
+            .into_iter()
+            .chain(taken)
+            .collect();
+        if !switches.is_empty() {
+            channels.push(toggle_channel(from <= 1e-9, &switches));
+        }
     }
     channels
 }
@@ -790,7 +797,7 @@ impl Seeded {
         places: &[(Point, Option<usize>)],
     ) -> bool {
         self.powder.is_some()
-            && time >= world.granular.grains[index].from - 1e-9
+            && world.granular.grains[index].present(time)
             && places[index].1 == self.container
     }
 
@@ -1280,8 +1287,7 @@ impl Compositor<'_> {
                     .iter()
                     .zip(grains)
                     .map(|((time, _), places)| {
-                        *time >= grain.from - 1e-9
-                            && !mass.powdered(world, grain_index, *time, places)
+                        grain.present(*time) && !mass.powdered(world, grain_index, *time, places)
                     })
                     .collect();
                 let path = &course[course
@@ -1294,11 +1300,14 @@ impl Compositor<'_> {
                         &course,
                         &alone,
                         mass.powder.is_some(),
-                        grain.from,
+                        (grain.from, grain.taken),
                         mass.centre,
                         tolerance,
                     );
                     channels.push((order, size, own));
+                }
+                if grain.taken.is_some() {
+                    continue;
                 }
                 if let [.., (before, earlier), (after, later)] = path
                     && after > before

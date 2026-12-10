@@ -855,6 +855,9 @@ impl World {
             pool.advance(length);
         }
         self.ready_pools(frame + 1);
+        if grained {
+            self.take_up(time + length, length);
+        }
     }
 
     /// Works out each liquid at boundary `frame` from where the bodies lie.

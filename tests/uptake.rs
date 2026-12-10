@@ -1,0 +1,537 @@
+//! A liquid takes up the grains of a powder lying under it while it is stirred.
+
+use core::time::Duration;
+use std::collections::BTreeMap;
+
+use svgoat::liquid::{Carried, Extract, Liquid, LiquidError, Uptake};
+use svgoat::state::{DifferenceKind, PartState};
+use svgoat::theme::{Role, ThemeSpec};
+use svgoat::{
+    BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Rect, Registry, Scene,
+    SceneBuilder, StandardScene, SvgAsset, Theme,
+};
+
+const TUBE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="83 30 74 182" data-tags="container">
+<defs><clipPath id="inner"><path d="M96 72L96 137L115 198L120 204L125 198L144 137L144 72Z"/></clipPath><path id="inside" d="M96 72L96 137L115 198L120 204L125 198L144 137L144 72Z"/></defs>
+<g clip-path="url(#inner)" stroke="none"><g id="part-liquid"><rect x="96" y="72" width="48" height="132" fill="role:liquid"/></g></g>
+<path d="M92 72L92 138L112 200Q120 212 128 200L148 138L148 72" fill="none" stroke="role:ink" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
+<circle id="anchor-origin" cx="120" cy="206" r="1"/>
+<circle id="anchor-inside" cx="120" cy="204" r="1"/>
+<circle id="anchor-mouth" cx="120" cy="72" r="1"/>
+<circle id="anchor-pivot-liquid" cx="120" cy="204" r="1"/>
+</svg>"#;
+
+const INSIDE: [[f64; 2]; 7] = [
+    [96.0, 72.0],
+    [96.0, 137.0],
+    [115.0, 198.0],
+    [120.0, 204.0],
+    [125.0, 198.0],
+    [144.0, 137.0],
+    [144.0, 72.0],
+];
+
+const LID: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="83 50 74 24">
+<rect x="86" y="58" width="68" height="14" fill="role:ink"/>
+<circle id="anchor-origin" cx="120" cy="72" r="1"/>
+</svg>"#;
+
+const DISC: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">
+<circle id="anchor-origin" cx="6" cy="6" r="1"/><circle cx="6" cy="6" r="6" fill="role:ink"/></svg>"#;
+
+const GRAIN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">
+<circle id="anchor-origin" cx="2" cy="2" r="1"/><path d="M1 1H3V3H1Z" fill="role:sample"/></svg>"#;
+
+const GRAIN_AREA: f64 = 4.0;
+
+const STIRRED_SECONDS: f64 = 0.25;
+
+fn theme() -> Theme {
+    let roles = [
+        ("ink", "#0F172B"),
+        ("paper", "#FFFFFF"),
+        ("liquid", "#0084D1"),
+        ("sample", "#009966"),
+        ("extract", "#E17100"),
+    ]
+    .into_iter()
+    .map(|(name, color)| {
+        (
+            name.to_owned(),
+            Role {
+                color: color.parse().expect("A color parses."),
+                pattern: None,
+            },
+        )
+    })
+    .collect::<BTreeMap<_, _>>();
+    Theme::new(ThemeSpec {
+        min_delta_e: 8.0,
+        roles,
+    })
+    .expect("The theme holds.")
+}
+
+fn registry() -> Registry {
+    let mut registry = Registry::standard();
+    for (name, drawing) in [
+        ("tube", TUBE),
+        ("lid", LID),
+        ("disc", DISC),
+        ("grain", GRAIN),
+    ] {
+        registry.register_asset(
+            name.to_owned(),
+            SvgAsset::parse(drawing).expect("A drawing parses."),
+        );
+    }
+    registry
+}
+
+/// A clear liquid that takes up `powder` after `seconds` of stirring, tinting itself in the
+/// extract paint.
+fn extracting(seconds: f64) -> Liquid {
+    Liquid {
+        carries: Some(Carried {
+            share: 0.0,
+            sedimentation: 1.0e-4,
+            paint: "role:sample".to_owned(),
+        }),
+        takes_up: Some(Uptake {
+            mass: "powder".to_owned(),
+            seconds,
+        }),
+        extract: Some(Extract {
+            paint: "role:extract".to_owned(),
+            share: 0.0,
+        }),
+        ..Liquid::default()
+    }
+}
+
+fn powder(count: u32) -> InstanceSpec {
+    InstanceSpec::new("powder", "grain", [0.0, 0.0])
+        .grains(Grains::new(count))
+        .inside("tube")
+        .mechanics(Mechanics::default())
+}
+
+/// How the tube is stirred.
+#[derive(Clone, Copy, PartialEq)]
+enum Stir {
+    Still,
+    /// Shaken with nothing in its liquid but the powder.
+    Shaken,
+    /// Shaken with three heavy discs in it.
+    ShakenWithDiscs,
+}
+
+/// The tube 0.45 deep in `liquid` with its lid and a powder of 40 grains in it, and three heavy
+/// discs when `shaken`, which moves the tube and lid 5 units up and down eight times a second
+/// from 0.5 s to 3 s of a scene of 4 s.
+fn scene(liquid: Liquid, shaken: bool) -> Built<StandardScene> {
+    let stir = if shaken {
+        Stir::ShakenWithDiscs
+    } else {
+        Stir::Still
+    };
+    filled(liquid, 0.45, 40, stir)
+}
+
+/// The scene of [`scene`] with the tube `depth` deep, a powder of `count` grains and stirred
+/// as `stir` says.
+fn filled(liquid: Liquid, depth: f64, count: u32, stir: Stir) -> Built<StandardScene> {
+    let registry = registry();
+    let theme = theme();
+    let tube = InstanceSpec::new("tube", "tube", [120.0, 206.0])
+        .part(
+            "liquid",
+            PartState {
+                scale_y: depth,
+                ..PartState::default()
+            },
+        )
+        .liquid(liquid)
+        .mechanics(Mechanics::default());
+    let mut scene = SceneBuilder::new(
+        "wet",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .instance_spec(tube)
+    .instance_spec(InstanceSpec::new("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()))
+    .instance_spec(powder(count));
+    if stir == Stir::ShakenWithDiscs {
+        for (id, at) in [
+            ("disc-0", [120.0, 188.0]),
+            ("disc-1", [113.5, 175.5]),
+            ("disc-2", [126.5, 174.5]),
+        ] {
+            scene = scene
+                .instance_spec(
+                    InstanceSpec::new(id, "disc", at)
+                        .mechanics(Mechanics::default().density(8.0).restitution(0.5)),
+                )
+                .step("release", &[id], 0.0, 0.0, Params::new());
+        }
+    }
+    if stir != Stir::Still {
+        let quarter = 1.0 / 32.0;
+        let (mut instant, mut offset, mut heading) = (0.5, 0.0, -1.0);
+        while instant + 2.0 * quarter <= 3.0 {
+            let (by, span) = if offset == 0.0 {
+                (heading * 5.0, quarter)
+            } else {
+                (heading * 10.0, 2.0 * quarter)
+            };
+            for thing in ["tube", "lid"] {
+                scene = scene.step(
+                    "tween",
+                    &[thing],
+                    instant,
+                    instant + span,
+                    Params::new().with("translate", [0.0, by]),
+                );
+            }
+            offset += by;
+            instant += span;
+            heading = -heading;
+        }
+        for thing in ["tube", "lid"] {
+            scene = scene.step(
+                "tween",
+                &[thing],
+                instant,
+                instant + quarter,
+                Params::new().with("translate", [0.0, -offset]),
+            );
+        }
+    }
+    scene.build().expect("The scene builds.")
+}
+
+fn full() -> f64 {
+    INSIDE
+        .iter()
+        .zip(INSIDE.iter().cycle().skip(1))
+        .map(|(from, to)| from[0] * to[1] - to[0] * from[1])
+        .sum::<f64>()
+        .abs()
+        / 2.0
+}
+
+/// Area of the grains of the powder and of the solid the tube's liquid carries, as the scene
+/// starts and as it ends.
+fn areas(built: &Built<StandardScene>) -> [(f64, f64); 2] {
+    [built.output.entry_state(), built.output.exit_state()].map(|state| {
+        let grains = state.instances["powder"].heap.as_ref().map_or(0.0, |heap| {
+            heap.grains
+                .iter()
+                .map(|grain| GRAIN_AREA * grain.size * grain.size)
+                .sum()
+        });
+        let tube = &state.instances["tube"];
+        let solid = tube
+            .sediment
+            .as_ref()
+            .zip(tube.carries.as_ref())
+            .map_or(0.0, |(sediment, carried)| {
+                (sediment.pellet + carried.share * sediment.afloat) * full()
+            });
+        (grains, solid)
+    })
+}
+
+fn grains_left(built: &Built<StandardScene>) -> usize {
+    built.output.exit_state().instances["powder"]
+        .heap
+        .as_ref()
+        .map_or(0, |heap| heap.grains.len())
+}
+
+#[test]
+fn a_shaken_tube_takes_up_the_powder_its_liquid_names() {
+    let built = scene(extracting(STIRRED_SECONDS), true);
+    let left = grains_left(&built);
+    assert!(left < 40, "{left}");
+    let tube = &built.output.exit_state().instances["tube"];
+    let carried = tube.carries.as_ref().expect("The liquid carries a solid.");
+    assert!(carried.share > 0.0, "{carried:?}");
+    let sediment = tube.sediment.as_ref().expect("The solid lies somewhere.");
+    assert!(sediment.afloat > 0.0, "{sediment:?}");
+}
+
+#[test]
+fn a_tube_left_still_keeps_its_powder_a_heap() {
+    let built = scene(extracting(STIRRED_SECONDS), false);
+    assert_eq!(grains_left(&built), 40);
+    let exit = built.output.exit_state();
+    let carried = exit.instances["tube"]
+        .carries
+        .as_ref()
+        .expect("The liquid carries a solid.");
+    assert!(carried.share.abs() < 1e-12, "{carried:?}");
+}
+
+#[test]
+fn a_liquid_stirred_for_less_than_its_seconds_keeps_its_powder() {
+    let built = scene(extracting(10.0), true);
+    assert_eq!(grains_left(&built), 40);
+}
+
+#[test]
+fn a_liquid_naming_no_mass_leaves_the_powder_alone() {
+    let built = scene(Liquid::default(), true);
+    assert_eq!(grains_left(&built), 40);
+    let tube = &built.output.exit_state().instances["tube"];
+    assert!(
+        tube.carries.is_none() && tube.sediment.is_none(),
+        "{tube:?}"
+    );
+}
+
+#[test]
+fn the_grains_and_the_solid_taken_up_keep_their_area() {
+    let built = scene(extracting(STIRRED_SECONDS), true);
+    let [(grains_before, solid_before), (grains_after, solid_after)] = areas(&built);
+    assert!(solid_before.abs() < 1e-9, "{solid_before}");
+    assert!(
+        grains_after < grains_before,
+        "{grains_after} {grains_before}"
+    );
+    let one_grain = GRAIN_AREA * 1.15 * 1.15;
+    let lost = (grains_before + solid_before) - (grains_after + solid_after);
+    assert!(lost.abs() <= one_grain, "{lost}");
+}
+
+#[test]
+fn a_deep_liquid_takes_up_its_powder_grain_by_grain() {
+    let built = filled(extracting(STIRRED_SECONDS), 0.7, 200, Stir::ShakenWithDiscs);
+    let track = &built.output.timeline().tracks["tube--turbid-liquid"];
+    let veils: Vec<f64> = (0..=240)
+        .map(|frame| track.pose_at(f64::from(frame) / 60.0).opacity)
+        .collect();
+    let deepest = veils.iter().copied().fold(0.0, f64::max);
+    assert!(deepest > 0.1, "{deepest}");
+    let steepest = veils
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold(0.0, f64::max);
+    assert!(steepest < deepest / 4.0, "{steepest} of {deepest}");
+    let shows = veils.iter().position(|&veil| veil > 0.0);
+    let most = veils.iter().position(|&veil| veil >= 0.9 * deepest);
+    assert!(
+        shows
+            .zip(most)
+            .is_some_and(|(shows, most)| most - shows >= 30),
+        "{shows:?} {most:?}"
+    );
+}
+
+#[test]
+fn a_tube_shaken_without_bodies_in_it_takes_up_its_powder() {
+    let built = filled(extracting(STIRRED_SECONDS), 0.45, 40, Stir::Shaken);
+    let left = grains_left(&built);
+    assert!(left < 40, "{left}");
+}
+
+#[test]
+fn a_liquid_under_the_top_of_its_powder_takes_up_what_it_covers() {
+    let built = filled(
+        extracting(STIRRED_SECONDS),
+        0.25,
+        300,
+        Stir::ShakenWithDiscs,
+    );
+    let left = grains_left(&built);
+    assert!(left < 300, "{left}");
+}
+
+#[test]
+fn the_veil_and_the_tint_deepen_as_the_liquid_takes_up_the_powder() {
+    let built = scene(extracting(STIRRED_SECONDS), true);
+    let tracks = &built.output.timeline().tracks;
+    for layer in ["tube--turbid-liquid", "tube--extract-liquid"] {
+        let track = &tracks[layer];
+        let (start, end) = (track.pose_at(0.0).opacity, track.pose_at(4.0).opacity);
+        assert!(start.abs() < 1e-9, "{layer} {start}");
+        assert!(end > 0.05, "{layer} {end}");
+    }
+    let root = &built.output.timeline().root;
+    let liquid = root
+        .find("tube--part-liquid")
+        .expect("The tube draws its liquid.");
+    let tint = liquid
+        .find("tube--extract-liquid")
+        .expect("The liquid draws its tint.");
+    assert!(
+        tint.get("fill")
+            .is_some_and(|fill| fill.to_uppercase().contains("#E17100")),
+        "{tint:?}"
+    );
+}
+
+#[test]
+fn a_liquid_takes_up_no_more_powder_than_it_can_hold() {
+    let clear = Liquid {
+        extract: None,
+        ..extracting(0.03)
+    };
+    let built = filled(clear, 0.2, 160, Stir::ShakenWithDiscs);
+    let left = grains_left(&built);
+    assert!(0 < left && left < 160, "{left}");
+    let tube = &built.output.exit_state().instances["tube"];
+    let carried = tube.carries.as_ref().expect("The liquid carries a solid.");
+    assert!(0.9 < carried.share && carried.share < 1.0, "{carried:?}");
+    assert_eq!(tube.extract, None);
+}
+
+#[test]
+fn a_still_liquid_stating_an_extract_is_drawn_in_its_tint() {
+    let registry = registry();
+    let theme = theme();
+    let built = SceneBuilder::new(
+        "tinted",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("tube", "tube", [120.0, 206.0]).liquid(Liquid {
+            extract: Some(Extract {
+                paint: "role:extract".to_owned(),
+                share: 0.25,
+            }),
+            ..Liquid::default()
+        }),
+    )
+    .build()
+    .expect("The scene builds.");
+    let tint = built
+        .output
+        .timeline()
+        .root
+        .find("tube--extract-liquid")
+        .expect("The liquid draws its tint.");
+    assert_eq!(tint.get("fill-opacity"), Some("0.5"), "{tint:?}");
+}
+
+#[test]
+fn tints_apart_at_a_join_are_a_difference_that_names_them() {
+    let exit = scene(extracting(STIRRED_SECONDS), true)
+        .output
+        .exit_state()
+        .clone();
+    let mut entry = exit.clone();
+    entry
+        .instances
+        .get_mut("tube")
+        .expect("The tube is on screen.")
+        .extract
+        .as_mut()
+        .expect("The liquid is tinted.")
+        .share = 0.5;
+    let differences = exit.diff(&entry, 0.5);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DifferenceKind::Liquid);
+    assert!(
+        differences[0].detail.contains("tinted 0.5 of role:extract"),
+        "{differences:?}"
+    );
+}
+
+#[test]
+fn a_scene_continuing_the_wet_grind_starts_with_what_the_liquid_took_up() {
+    let first = scene(extracting(STIRRED_SECONDS), true).output;
+    let registry = registry();
+    let theme = theme();
+    let next = SceneBuilder::new(
+        "next",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .continues(&first)
+    .build()
+    .expect("The continued scene builds.")
+    .output;
+    let (ended, started) = (
+        &first.exit_state().instances["tube"],
+        &next.entry_state().instances["tube"],
+    );
+    assert_eq!(started.carries, ended.carries);
+    assert_eq!(started.extract, ended.extract);
+    assert!(
+        started
+            .extract
+            .as_ref()
+            .is_some_and(|extract| extract.share > 0.0),
+        "{started:?}"
+    );
+    let carried_on = first.exit_state().diff(next.entry_state(), 1e-6);
+    assert!(
+        carried_on.iter().all(|difference| !matches!(
+            difference.kind,
+            DifferenceKind::Liquid | DifferenceKind::Grains
+        )),
+        "{carried_on:?}"
+    );
+}
+
+#[test]
+fn a_liquid_that_cannot_take_up_its_mass_does_not_build() {
+    let registry = registry();
+    let theme = theme();
+    let uncarried = Liquid {
+        carries: None,
+        ..extracting(1.0)
+    };
+    let unnamed = Liquid {
+        takes_up: Some(Uptake {
+            mass: "lid".to_owned(),
+            seconds: 1.0,
+        }),
+        ..extracting(1.0)
+    };
+    let tinted_whole = Liquid {
+        extract: Some(Extract {
+            paint: "role:extract".to_owned(),
+            share: 1.0,
+        }),
+        ..extracting(1.0)
+    };
+    for (liquid, expected) in [
+        (uncarried, LiquidError::Uncarried),
+        (extracting(-1.0), LiquidError::Seconds(-1.0)),
+        (extracting(f64::NAN), LiquidError::Seconds(f64::NAN)),
+        (unnamed, LiquidError::Mass("lid".to_owned())),
+        (tinted_whole, LiquidError::Extract(1.0)),
+    ] {
+        let built = SceneBuilder::new(
+            "wrong",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(1),
+            &registry,
+            &theme,
+        )
+        .instance_spec(
+            InstanceSpec::new("tube", "tube", [120.0, 206.0])
+                .liquid(liquid)
+                .mechanics(Mechanics::default()),
+        )
+        .instance_spec(
+            InstanceSpec::new("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()),
+        )
+        .instance_spec(powder(40))
+        .build();
+        let error = match &built {
+            Err(BuildError::Liquid { error, .. }) => error,
+            other => panic!("{:?}", other.as_ref().err()),
+        };
+        assert_eq!(format!("{error:?}"), format!("{expected:?}"));
+    }
+}

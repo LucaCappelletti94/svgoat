@@ -1,11 +1,21 @@
 //! Grains among the bodies of the world, spinning discs pushed apart where they touch, held by
 //! the inside of their container, pushing back on the bodies they meet and asleep once still.
 
+use core::f64::consts::PI;
+
 use super::{
     Body, Container, Placing, World, add, dot, length, nearest_on, normals, scaled, sub, turned,
 };
 use crate::geom::Point;
 use crate::mechanics::rig::inside;
+
+/// Share of the sum of their radii two grains of a mass under a liquid may lie apart for one to
+/// lie over the other, keeping the liquid from it.
+const OVER_REACH: f64 = 1.25;
+
+/// Least share of the distance between two grains that one rises over the other, against the
+/// liquid's pull, for it to lie over the other.
+const OVER_SLOPE: f64 = 0.5;
 
 /// Rigid substeps of a frame between two grain substeps, a divisor of the substeps of a frame.
 pub(super) const RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP: u32 = 4;
@@ -71,6 +81,11 @@ pub(crate) struct Grain {
     pub(crate) instance: usize,
     /// Seconds from which it is in the world.
     pub(crate) from: f64,
+    /// Seconds at which a liquid took it up, from which it is out of the world, absent while no
+    /// liquid has.
+    pub(crate) taken: Option<f64>,
+    /// Seconds it moved while a liquid that takes it up covered it.
+    stirred: f64,
     /// Container whose inside holds it.
     pub(crate) contained: Option<usize>,
     /// Whether it is in the world, its container decided.
@@ -103,6 +118,8 @@ impl Grain {
             area: 0.0,
             instance: 0,
             from: 0.0,
+            taken: None,
+            stirred: 0.0,
             contained: None,
             arrived: false,
             still: 0.0,
@@ -114,6 +131,11 @@ impl Grain {
     /// Whether it lies asleep.
     pub(crate) fn sleeping(&self) -> bool {
         self.asleep.is_some()
+    }
+
+    /// Whether it is in the world at `time`, come in and not yet taken up.
+    pub(crate) fn present(&self, time: f64) -> bool {
+        self.from <= time + 1e-9 && self.taken.is_none_or(|taken| time < taken - 1e-9)
     }
 
     /// Lays it asleep where it lies, carried by `carrier` when it lies in a container.
@@ -364,7 +386,7 @@ impl World {
         let granular = &mut self.granular;
         granular.taking_part.clear();
         granular.taking_part.extend(
-            (0..granular.grains.len()).filter(|&index| granular.grains[index].from <= end + 1e-9),
+            (0..granular.grains.len()).filter(|&index| granular.grains[index].present(end)),
         );
         granular.pair(length);
 
@@ -469,7 +491,7 @@ impl World {
             holder.holds = false;
         }
         for grain in &granular.grains {
-            if let Some(container) = grain.contained {
+            if let Some(container) = grain.contained.filter(|_| grain.taken.is_none()) {
                 let holder = &mut granular.holders[container];
                 if !holder.holds || grain.gravity.abs() > holder.gravity.abs() {
                     holder.gravity = grain.gravity;
@@ -541,7 +563,7 @@ impl World {
 
         for &(grain_index, slot) in &granular.meetings {
             let grain = &granular.grains[grain_index];
-            if grain.from > time + 1e-9 {
+            if !grain.present(time) {
                 continue;
             }
             let wall = &granular.walls[slot];
@@ -566,7 +588,7 @@ impl World {
 
         for &(grain_index, index) in &granular.near_inside {
             let grain = &granular.grains[grain_index];
-            if grain.from > time + 1e-9 || grain.sleeping() {
+            if !grain.present(time) || grain.sleeping() {
                 continue;
             }
             let (corners, (mouth, _, inward)) = &granular.insides[index];
@@ -594,7 +616,7 @@ impl World {
         }
 
         for grain in &granular.grains {
-            if grain.from > time + 1e-9 || !grain.sleeping() {
+            if !grain.present(time) || !grain.sleeping() {
                 continue;
             }
             let Some(container) = grain.contained else {
@@ -609,7 +631,7 @@ impl World {
             for &(first, second) in &granular.pairs {
                 let (low, high) = granular.grains.split_at_mut(second);
                 let (one, other) = (&mut low[first], &mut high[0]);
-                if one.from <= time + 1e-9 && other.from <= time + 1e-9 {
+                if one.present(time) && other.present(time) {
                     touch(one, other, step);
                 }
             }
@@ -623,7 +645,7 @@ impl World {
     /// container of each as it arrives.
     fn advance_grains(&mut self, time: f64, step: f64) {
         for grain in &mut self.granular.grains {
-            if grain.from > time + 1e-9 {
+            if !grain.present(time) {
                 continue;
             }
             if !grain.arrived {
@@ -669,7 +691,7 @@ impl World {
         let local_to =
             |point: Point, placing: Placing| turned(sub(point, placing.position), -placing.angle);
         for grain in grains.iter_mut() {
-            if grain.from > time + 1e-9 {
+            if !grain.present(time) {
                 continue;
             }
             if grain.sleeping() {
@@ -717,7 +739,10 @@ impl World {
             grains, insides, ..
         } = &mut self.granular;
         place_insides(&self.containers, &self.bodies, insides);
-        for grain in grains.iter_mut().filter(|grain| grain.arrived) {
+        for grain in grains
+            .iter_mut()
+            .filter(|grain| grain.arrived && grain.taken.is_none())
+        {
             if let Some(container) = grain.contained {
                 let (_, (start, _, inward)) = insides[container];
                 if dot(sub(grain.position, start), inward) < -grain.radius {
@@ -731,6 +756,65 @@ impl World {
                 });
                 if grain.contained.is_some() {
                     grain.wake();
+                }
+            }
+        }
+    }
+
+    /// Has each liquid that takes up a mass of grains, while it is stirred, take up those of its
+    /// grains lying in its container under its surface with no such grain over them that moved
+    /// there for its seconds, scaled by the area of each over the mean area of a grain of the
+    /// mass, as a frame of `length` seconds ends at `end`.
+    pub(super) fn take_up(&mut self, end: f64, length: f64) {
+        for pool in &mut self.pools {
+            let Some((container, mass, seconds)) = pool.uptake().filter(|_| pool.stirred()) else {
+                continue;
+            };
+            let covering = pool.covering(&self.bodies);
+            let grains = &mut self.granular.grains;
+            let (count, squares) = grains
+                .iter()
+                .filter(|grain| grain.instance == mass)
+                .fold((0.0, 0.0), |(count, squares), grain| {
+                    (count + 1.0, squares + grain.radius * grain.radius)
+                });
+            let mean = squares / count;
+            let covered: Vec<bool> = grains
+                .iter()
+                .map(|grain| {
+                    grain.instance == mass
+                        && grain.present(end)
+                        && grain.contained == Some(container)
+                        && inside([covering.as_slice()], grain.position)
+                })
+                .collect();
+            let mut buried = vec![false; grains.len()];
+            let down = pool.down();
+            for &(first, second) in &self.granular.pairs {
+                if !(covered[first] && covered[second]) {
+                    continue;
+                }
+                let apart = sub(grains[second].position, grains[first].position);
+                let distance = super::length(apart);
+                if distance > (grains[first].radius + grains[second].radius) * OVER_REACH {
+                    continue;
+                }
+                let rise = -dot(apart, down);
+                if rise >= OVER_SLOPE * distance {
+                    buried[first] = true;
+                } else if -rise >= OVER_SLOPE * distance {
+                    buried[second] = true;
+                }
+            }
+            for ((grain, covered), buried) in grains.iter_mut().zip(covered).zip(buried) {
+                if !covered || buried || grain.sleeping() || grain.pace <= grain.still_speed() {
+                    continue;
+                }
+                grain.stirred += length;
+                if grain.stirred >= seconds * grain.radius * grain.radius / mean
+                    && pool.take_in(PI * grain.radius * grain.radius)
+                {
+                    grain.taken = Some(end);
                 }
             }
         }
