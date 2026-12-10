@@ -19,9 +19,10 @@ jobs:
       - run: rustup toolchain install nightly --profile minimal --component llvm-tools-preview
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,cargo-nextest
       - run: mkdir -p target/coverage
-      - run: cargo +nightly llvm-cov --workspace --all-targets --release --no-report
+      # One process per test, as threads of one process contend on its shared coverage counters.
+      - run: cargo +nightly llvm-cov nextest --workspace --all-targets --release --no-report
       - run: cargo +nightly llvm-cov --workspace --doc --release --no-clean --lcov --output-path target/coverage/coverage.lcov
       - uses: actions/upload-artifact@v4
         with:
