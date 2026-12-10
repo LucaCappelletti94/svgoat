@@ -18,7 +18,7 @@ use svgoat::state::CameraState;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::time::Easing;
 use svgoat::{
-    CameraMove, Composite, Diagnostic, Dissolve, Fade, FadeOut, Join, MoveFade, MoveFadeOut,
+    CameraMove, Composite, Diagnostic, Dissolve, Fade, FadeOut, Join, Light, MoveFade, MoveFadeOut,
     Reframe, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence, SequenceBuilder,
     Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
 };
@@ -83,6 +83,8 @@ struct ProjectFile {
     animations: Option<PathBuf>,
     scenes: PathBuf,
     playlists: Option<PathBuf>,
+    /// Lights of every scene that states none and continues none.
+    lights: Option<Vec<Light>>,
 }
 
 #[derive(Deserialize)]
@@ -437,10 +439,17 @@ fn load(project_path: &Path) -> Result<Project, CliError> {
             registry.register_composite(stem(&path), composite);
         }
     }
-    let scenes = listing(&base.join(&project.scenes), "toml")?
+    let mut scenes: Vec<SceneSpec> = listing(&base.join(&project.scenes), "toml")?
         .iter()
         .map(|path| parse_toml(path))
         .collect::<Result<_, _>>()?;
+    if let Some(lights) = &project.lights {
+        for scene in &mut scenes {
+            if scene.continues.is_none() && scene.lights.is_none() {
+                scene.lights = Some(lights.clone());
+            }
+        }
+    }
     let playlists = match &project.playlists {
         Some(path) => parse_toml::<PlaylistsFile>(&base.join(path))?.playlists,
         None => Vec::new(),

@@ -351,6 +351,34 @@ pub(crate) fn written_path(
     data
 }
 
+/// Corners at `time` of the outline moving through `outlines`, sorted by time, the first holding
+/// before it and the last after it, `None` without outlines.
+pub(crate) fn outline_at(outlines: &[Outline], time: f64) -> Option<Vec<Point>> {
+    let first = outlines.first()?;
+    if time <= first.time {
+        return Some(first.corners.clone());
+    }
+    for pair in outlines.windows(2) {
+        let (from, to) = (&pair[0], &pair[1]);
+        if time < to.time {
+            let progress = (time - from.time) / (to.time - from.time);
+            return Some(
+                from.corners
+                    .iter()
+                    .zip(&to.corners)
+                    .map(|(start, end)| {
+                        Point::new(
+                            start.x + (end.x - start.x) * progress,
+                            start.y + (end.y - start.y) * progress,
+                        )
+                    })
+                    .collect(),
+            );
+        }
+    }
+    outlines.last().map(|last| last.corners.clone())
+}
+
 /// Which stroke factors of the elements around an element the stroke widths drawn inside it take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Strokes {
@@ -419,29 +447,7 @@ impl Track {
     /// Corners of the outline at `time`, `None` when the element keeps its drawn outline.
     #[must_use]
     pub fn outline_at(&self, time: f64) -> Option<Vec<Point>> {
-        let first = self.outlines.first()?;
-        if time <= first.time {
-            return Some(first.corners.clone());
-        }
-        for pair in self.outlines.windows(2) {
-            let (from, to) = (&pair[0], &pair[1]);
-            if time < to.time {
-                let progress = (time - from.time) / (to.time - from.time);
-                return Some(
-                    from.corners
-                        .iter()
-                        .zip(&to.corners)
-                        .map(|(start, end)| {
-                            Point::new(
-                                start.x + (end.x - start.x) * progress,
-                                start.y + (end.y - start.y) * progress,
-                            )
-                        })
-                        .collect(),
-                );
-            }
-        }
-        self.outlines.last().map(|last| last.corners.clone())
+        outline_at(&self.outlines, time)
     }
 
     /// Whether the outline changes over time.
