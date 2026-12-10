@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use crate::geom::{Affine, Point};
 use crate::time::{Easing, fmt_num};
-use crate::timeline::{Channel, Pose, Prop, Timeline, Track, path_data, written_path};
+use crate::timeline::{Channel, Pose, Prop, Strokes, Timeline, Track, path_data, written_path};
 use crate::xml::{Element, Node, Svg};
 use minimize::{Precision, kept, number, stretch};
 
@@ -199,43 +199,117 @@ struct StrokeFactor {
     property: Option<String>,
 }
 
-/// Multiplies every `stroke-width` from `element` down by the `factors` of the elements around it,
-/// keyed by id. `poster` is the product of the factors met above and `fixed` that of the still
-/// ones, while `properties` holds the custom property of each moving one, which drives the width
-/// from an inline style.
+/// What an element's track does to the strokes drawn inside it.
+struct Stroking {
+    /// Which factors around it they take.
+    strokes: Strokes,
+    /// Its own factor, when it has one.
+    factor: Option<StrokeFactor>,
+}
+
+impl Stroking {
+    /// The stroking of `track`, its factor `factor` when it scales strokes, or `None` when it
+    /// leaves them alone.
+    fn of(track: &Track, factor: impl FnOnce() -> StrokeFactor) -> Option<Self> {
+        let factor = scales_strokes(track).then(factor);
+        (factor.is_some() || track.strokes != Strokes::Inherited).then_some(Self {
+            strokes: track.strokes,
+            factor,
+        })
+    }
+}
+
+/// Product of stroke factors, `poster` of all of them and `fixed` of the still ones.
+#[derive(Clone, Copy)]
+struct Product {
+    poster: f64,
+    fixed: f64,
+}
+
+impl Product {
+    const ONE: Self = Self {
+        poster: 1.0,
+        fixed: 1.0,
+    };
+
+    fn times(self, factor: &StrokeFactor) -> Self {
+        Self {
+            poster: self.poster * factor.value,
+            fixed: if factor.property.is_some() {
+                self.fixed
+            } else {
+                self.fixed * factor.value
+            },
+        }
+    }
+}
+
+/// Stroke factors met above an element, `around` all of them and `taken` those its strokes take,
+/// whose custom properties start at `from`.
+#[derive(Clone, Copy)]
+struct Met {
+    around: Product,
+    taken: Product,
+    from: usize,
+}
+
+impl Met {
+    const NONE: Self = Self {
+        around: Product::ONE,
+        taken: Product::ONE,
+        from: 0,
+    };
+}
+
+/// Multiplies every `stroke-width` from `element` down by the factors of the elements around it
+/// that its strokes take, as `stroking` keys them by id. `met` holds the factors met above, while
+/// `properties` holds the custom property of each moving one, which drives the width from an
+/// inline style.
 fn scale_strokes<'factors>(
     element: &mut Element,
-    factors: &'factors BTreeMap<&str, StrokeFactor>,
-    (mut poster, mut fixed): (f64, f64),
+    stroking: &'factors BTreeMap<&str, Stroking>,
+    mut met: Met,
     properties: &mut Vec<&'factors str>,
 ) {
     let depth = properties.len();
-    if let Some(factor) = element.id().and_then(|id| factors.get(id)) {
-        poster *= factor.value;
-        match &factor.property {
-            Some(property) => {
+    if let Some(stroking) = element.id().and_then(|id| stroking.get(id)) {
+        match stroking.strokes {
+            Strokes::Inherited => {}
+            Strokes::Kept => {
+                met.taken = met.around;
+                met.from = 0;
+            }
+            Strokes::Sized => {
+                met.taken = Product::ONE;
+                met.from = depth;
+            }
+        }
+        if let Some(factor) = &stroking.factor {
+            met.around = met.around.times(factor);
+            met.taken = met.taken.times(factor);
+            if let Some(property) = &factor.property {
                 add_style(element, &format!("{property}:{}", fmt_num(factor.value)));
                 properties.push(property);
             }
-            None => fixed *= factor.value,
         }
     }
     if let Some(width) = element
         .get("stroke-width")
         .and_then(|width| width.parse::<f64>().ok())
     {
-        element.set("stroke-width", fmt_num(width * poster));
-        if !properties.is_empty() {
+        element.set("stroke-width", fmt_num(width * met.taken.poster));
+        let taken = &properties[met.from..];
+        if !taken.is_empty() {
             let mut declaration = String::from("stroke-width:calc(");
-            for property in properties.iter() {
+            for property in taken {
                 let _ = write!(declaration, "var({property}) * ");
             }
-            let _ = write!(declaration, "{}px)", fmt_num(width * fixed));
+            let _ = write!(declaration, "{}px)", fmt_num(width * met.taken.fixed));
             add_style(element, &declaration);
         }
     }
     for child in element.elements_mut() {
-        scale_strokes(child, factors, (poster, fixed), properties);
+        scale_strokes(child, stroking, met, properties);
     }
     properties.truncate(depth);
 }
@@ -726,7 +800,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         fmt_num(duration)
     );
     let mut counter = 0_usize;
-    let mut factors = BTreeMap::new();
+    let mut stroking = BTreeMap::new();
     let mut moving = String::new();
     let mut content = content(timeline, options);
     let reach = timeline.view_box.width.hypot(timeline.view_box.height);
@@ -757,14 +831,11 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
             &precision,
             &mut css,
         );
-        if scales_strokes(track) {
-            factors.insert(
-                id.as_str(),
-                StrokeFactor {
-                    value: still.stroke,
-                    property: stroke,
-                },
-            );
+        if let Some(scaling) = Stroking::of(track, || StrokeFactor {
+            value: still.stroke,
+            property: stroke,
+        }) {
+            stroking.insert(id.as_str(), scaling);
         }
         if !names.is_empty() {
             let class = format!("{prefix}a{counter}");
@@ -787,7 +858,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
             "@media (prefers-reduced-motion:no-preference){{{moving}}}"
         );
     }
-    scale_strokes(&mut content, &factors, (1.0, 1.0), &mut Vec::new());
+    scale_strokes(&mut content, &stroking, Met::NONE, &mut Vec::new());
     let mut root = root_element(timeline, options);
     if counter > 0 {
         root.push(Element::new("style").child(css));
@@ -894,7 +965,7 @@ fn prefixed<'timeline>(timeline: &'timeline Timeline, prefix: &str) -> Cow<'time
 pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Element {
     let timeline = &*prefixed(timeline, &options.prefix);
     let mut content = content(timeline, options);
-    let mut factors = BTreeMap::new();
+    let mut stroking = BTreeMap::new();
     content.walk_mut(&mut |element| {
         if let Some((id, track)) = element
             .id()
@@ -903,16 +974,15 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
             let pose = track.pose_at(time);
             pose_attributes(element, &pose, track);
             outline_attribute(element, track, time);
-            if scales_strokes(track) {
-                let factor = StrokeFactor {
-                    value: pose.stroke,
-                    property: None,
-                };
-                factors.insert(id.as_str(), factor);
+            if let Some(scaling) = Stroking::of(track, || StrokeFactor {
+                value: pose.stroke,
+                property: None,
+            }) {
+                stroking.insert(id.as_str(), scaling);
             }
         }
     });
-    scale_strokes(&mut content, &factors, (1.0, 1.0), &mut Vec::new());
+    scale_strokes(&mut content, &stroking, Met::NONE, &mut Vec::new());
     let mut root = root_element(timeline, options);
     if !timeline.defs.is_empty() {
         let mut defs = Element::new("defs");

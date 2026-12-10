@@ -13,7 +13,7 @@ use svgoat::{
     geom::Affine,
     state::{DifferenceKind, PartState},
     theme::{Paint, PaintError, Pattern, Resolved, Role, ThemeError},
-    timeline::{Basis, Channel, Key, Prop, Timeline, Track},
+    timeline::{Basis, Channel, Key, Prop, Strokes, Timeline, Track},
     xml::{Element, XmlError},
 };
 
@@ -566,6 +566,7 @@ fn timeline() -> Timeline {
         poster: Vec::new(),
         outlines: Vec::new(),
         contours: Vec::new(),
+        strokes: Strokes::Inherited,
     };
     Timeline {
         view_box: Rect::new(10.0, 20.0, 100.0, 50.0),
@@ -1104,6 +1105,7 @@ fn empty_channels_preserve_neutral_composition() {
         poster: Vec::new(),
         outlines: Vec::new(),
         contours: Vec::new(),
+        strokes: Strokes::Inherited,
     };
     let pose = track.pose_at(1.0);
     assert!((pose.translate_x - 7.0).abs() < f64::EPSILON);
