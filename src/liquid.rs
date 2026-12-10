@@ -92,8 +92,8 @@ impl Liquid {
     ///
     /// Returns [`LiquidError`] for a nonfinite or out-of-range setting, a share of the solid
     /// outside 0 up to but not including 1, a negative or nonfinite sedimentation coefficient, a
-    /// mass taken up while it carries no solid, negative or nonfinite seconds of stirring, or a
-    /// share of its extract outside 0 up to but not including 1.
+    /// mass taken up while it carries no solid, a negative or nonfinite setting of what it takes
+    /// up, or a share of its extract outside 0 up to but not including 1.
     pub fn check(&self) -> Result<(), LiquidError> {
         for (setting, value, in_range) in [
             ("gravity", self.gravity, true),
@@ -120,8 +120,14 @@ impl Liquid {
             if self.carries.is_none() {
                 return Err(LiquidError::Uncarried);
             }
-            if !uptake.seconds.is_finite() || uptake.seconds < 0.0 {
-                return Err(LiquidError::Seconds(uptake.seconds));
+            for (setting, value) in [
+                ("seconds", uptake.seconds),
+                ("shaking", uptake.shaking),
+                ("stirring", uptake.stirring),
+            ] {
+                if !value.is_finite() || value < 0.0 {
+                    return Err(LiquidError::Uptake { setting, value });
+                }
             }
         }
         if let Some(extract) = &self.extract
@@ -160,7 +166,8 @@ pub struct Carried {
 
 /// A mass of grains a liquid takes up into the solid it carries, grain by grain from the top of
 /// the heap down while the liquid is stirred, by its container shaken or by bodies moving through
-/// it. A grain counts its stirring only while no grain of the mass under the liquid lies over it.
+/// it as hard as it states. A grain counts its stirring only while no grain of the mass under the
+/// liquid lies over it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Uptake {
@@ -169,6 +176,12 @@ pub struct Uptake {
     /// Seconds a grain of the mean area of the mass moves under the stirred liquid with no grain
     /// over it before the liquid takes it up, a grain of another area taking them in proportion.
     pub seconds: f64,
+    /// Share of the liquid's gravity its container speeds up by, other than by whirling, past
+    /// which the container stirs it.
+    pub shaking: f64,
+    /// Speed in scene units per second past which a body whose centre lies under the surface,
+    /// moving through the liquid against its container, stirs it.
+    pub stirring: f64,
 }
 
 /// What a solid a liquid took up gave it, tinting all of it in one paint.
@@ -203,9 +216,14 @@ pub enum LiquidError {
     /// The liquid takes up a mass while it carries no solid to take it into.
     #[error("its liquid takes up a mass of grains though it carries no solid")]
     Uncarried,
-    /// The grains are stirred for a negative or unbounded time before they go in.
-    #[error("its liquid takes up grains stirred for {0} seconds, negative or not finite")]
-    Seconds(f64),
+    /// A setting of what the liquid takes up is negative or unbounded.
+    #[error("its liquid takes up grains at a {setting} of {value}, negative or not finite")]
+    Uptake {
+        /// Name of the setting.
+        setting: &'static str,
+        /// Rejected value.
+        value: f64,
+    },
     /// The liquid takes up what is no mass of grains lying inside its container.
     #[error("its liquid takes up `{0}`, which is no mass of grains lying inside it")]
     Mass(String),

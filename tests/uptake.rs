@@ -46,6 +46,12 @@ const GRAIN_AREA: f64 = 4.0;
 
 const STIRRED_SECONDS: f64 = 0.25;
 
+const SHAKING: f64 = 2.0;
+
+const STIRRING: f64 = 100.0;
+
+const DISCS: [[f64; 2]; 3] = [[120.0, 188.0], [113.5, 175.5], [126.5, 174.5]];
+
 fn theme() -> Theme {
     let roles = [
         ("ink", "#0F172B"),
@@ -100,6 +106,8 @@ fn extracting(seconds: f64) -> Liquid {
         takes_up: Some(Uptake {
             mass: "powder".to_owned(),
             seconds,
+            shaking: SHAKING,
+            stirring: STIRRING,
         }),
         extract: Some(Extract {
             paint: "role:extract".to_owned(),
@@ -116,31 +124,35 @@ fn powder(count: u32) -> InstanceSpec {
         .mechanics(Mechanics::default())
 }
 
-/// How the tube is stirred.
+/// How the tube is moved.
 #[derive(Clone, Copy, PartialEq)]
-enum Stir {
+enum Move {
     Still,
-    /// Shaken with nothing in its liquid but the powder.
+    /// Moved 5 units up and down eight times a second from 0.5 s to 3 s.
     Shaken,
-    /// Shaken with three heavy discs in it.
-    ShakenWithDiscs,
+    /// Carried 30 units sideways once from 0.5 s over this many seconds.
+    Carried(f64),
 }
 
-/// The tube 0.45 deep in `liquid` with its lid and a powder of 40 grains in it, and three heavy
-/// discs when `shaken`, which moves the tube and lid 5 units up and down eight times a second
-/// from 0.5 s to 3 s of a scene of 4 s.
+/// The tube 0.45 deep in `liquid` with its lid and a powder of 40 grains in it, shaken with
+/// three heavy discs in it when `shaken`.
 fn scene(liquid: Liquid, shaken: bool) -> Built<StandardScene> {
-    let stir = if shaken {
-        Stir::ShakenWithDiscs
+    if shaken {
+        filled(liquid, 0.45, 40, Move::Shaken, &DISCS)
     } else {
-        Stir::Still
-    };
-    filled(liquid, 0.45, 40, stir)
+        filled(liquid, 0.45, 40, Move::Still, &[])
+    }
 }
 
-/// The scene of [`scene`] with the tube `depth` deep, a powder of `count` grains and stirred
-/// as `stir` says.
-fn filled(liquid: Liquid, depth: f64, count: u32, stir: Stir) -> Built<StandardScene> {
+/// The tube of a scene of 4 s `depth` deep, with a powder of `count` grains and a heavy disc
+/// released at each of `discs`, moved as `motion` says.
+fn filled(
+    liquid: Liquid,
+    depth: f64,
+    count: u32,
+    motion: Move,
+    discs: &[[f64; 2]],
+) -> Built<StandardScene> {
     let registry = registry();
     let theme = theme();
     let tube = InstanceSpec::new("tube", "tube", [120.0, 206.0])
@@ -163,21 +175,28 @@ fn filled(liquid: Liquid, depth: f64, count: u32, stir: Stir) -> Built<StandardS
     .instance_spec(tube)
     .instance_spec(InstanceSpec::new("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()))
     .instance_spec(powder(count));
-    if stir == Stir::ShakenWithDiscs {
-        for (id, at) in [
-            ("disc-0", [120.0, 188.0]),
-            ("disc-1", [113.5, 175.5]),
-            ("disc-2", [126.5, 174.5]),
-        ] {
-            scene = scene
-                .instance_spec(
-                    InstanceSpec::new(id, "disc", at)
-                        .mechanics(Mechanics::default().density(8.0).restitution(0.5)),
-                )
-                .step("release", &[id], 0.0, 0.0, Params::new());
-        }
+    for (index, &at) in discs.iter().enumerate() {
+        let id = format!("disc-{index}");
+        scene = scene
+            .instance_spec(
+                InstanceSpec::new(&id, "disc", at)
+                    .mechanics(Mechanics::default().density(8.0).restitution(0.5)),
+            )
+            .step("release", &[id.as_str()], 0.0, 0.0, Params::new());
     }
-    if stir != Stir::Still {
+    if let Move::Carried(span) = motion {
+        for thing in ["tube", "lid"] {
+            scene = scene.step(
+                "tween",
+                &[thing],
+                0.5,
+                0.5 + span,
+                Params::new()
+                    .with("translate", [30.0, 0.0])
+                    .with("easing", "bezier(0.65,0,0.35,1)"),
+            );
+        }
+    } else if motion == Move::Shaken {
         let quarter = 1.0 / 32.0;
         let (mut instant, mut offset, mut heading) = (0.5, 0.0, -1.0);
         while instant + 2.0 * quarter <= 3.0 {
@@ -308,7 +327,7 @@ fn the_grains_and_the_solid_taken_up_keep_their_area() {
 
 #[test]
 fn a_deep_liquid_takes_up_its_powder_grain_by_grain() {
-    let built = filled(extracting(STIRRED_SECONDS), 0.7, 200, Stir::ShakenWithDiscs);
+    let built = filled(extracting(STIRRED_SECONDS), 0.7, 200, Move::Shaken, &DISCS);
     let track = &built.output.timeline().tracks["tube--turbid-liquid"];
     let veils: Vec<f64> = (0..=240)
         .map(|frame| track.pose_at(f64::from(frame) / 60.0).opacity)
@@ -332,19 +351,63 @@ fn a_deep_liquid_takes_up_its_powder_grain_by_grain() {
 
 #[test]
 fn a_tube_shaken_without_bodies_in_it_takes_up_its_powder() {
-    let built = filled(extracting(STIRRED_SECONDS), 0.45, 40, Stir::Shaken);
+    let built = filled(extracting(STIRRED_SECONDS), 0.45, 40, Move::Shaken, &[]);
     let left = grains_left(&built);
     assert!(left < 40, "{left}");
 }
 
 #[test]
-fn a_liquid_under_the_top_of_its_powder_takes_up_what_it_covers() {
-    let built = filled(
-        extracting(STIRRED_SECONDS),
-        0.25,
-        300,
-        Stir::ShakenWithDiscs,
+fn a_carried_tube_keeps_the_powder_a_shake_takes_up_whole() {
+    assert_eq!(
+        grains_left(&filled(extracting(0.045), 0.45, 300, Move::Shaken, &[])),
+        0
     );
+    for span in [0.45, 2.0] {
+        for discs in [&DISCS[..], &[]] {
+            let built = filled(extracting(0.045), 0.45, 300, Move::Carried(span), discs);
+            assert_eq!(grains_left(&built), 300, "{span} {}", discs.len());
+        }
+    }
+}
+
+#[test]
+fn a_body_falling_through_a_still_liquid_stirs_it_as_hard_as_it_states() {
+    let stirred_past = |stirring| {
+        let liquid = Liquid {
+            takes_up: Some(Uptake {
+                mass: "powder".to_owned(),
+                seconds: 0.045,
+                shaking: SHAKING,
+                stirring,
+            }),
+            ..extracting(0.045)
+        };
+        grains_left(&filled(liquid, 0.45, 40, Move::Still, &[[120.0, 110.0]]))
+    };
+    assert!(stirred_past(20.0) < 40);
+    assert_eq!(stirred_past(1000.0), 40);
+}
+
+#[test]
+fn a_shake_short_of_the_stated_shaking_keeps_the_powder() {
+    let liquid = Liquid {
+        takes_up: Some(Uptake {
+            mass: "powder".to_owned(),
+            seconds: STIRRED_SECONDS,
+            shaking: 100.0,
+            stirring: STIRRING,
+        }),
+        ..extracting(STIRRED_SECONDS)
+    };
+    assert_eq!(
+        grains_left(&filled(liquid, 0.45, 40, Move::Shaken, &[])),
+        40
+    );
+}
+
+#[test]
+fn a_liquid_under_the_top_of_its_powder_takes_up_what_it_covers() {
+    let built = filled(extracting(STIRRED_SECONDS), 0.25, 300, Move::Shaken, &DISCS);
     let left = grains_left(&built);
     assert!(left < 300, "{left}");
 }
@@ -379,7 +442,7 @@ fn a_liquid_takes_up_no_more_powder_than_it_can_hold() {
         extract: None,
         ..extracting(0.03)
     };
-    let built = filled(clear, 0.2, 160, Stir::ShakenWithDiscs);
+    let built = filled(clear, 0.2, 160, Move::Shaken, &DISCS);
     let left = grains_left(&built);
     assert!(0 < left && left < 160, "{left}");
     let tube = &built.output.exit_state().instances["tube"];
@@ -490,10 +553,12 @@ fn a_liquid_that_cannot_take_up_its_mass_does_not_build() {
         carries: None,
         ..extracting(1.0)
     };
-    let unnamed = Liquid {
+    let stating = |mass: &str, shaking, stirring| Liquid {
         takes_up: Some(Uptake {
-            mass: "lid".to_owned(),
+            mass: mass.to_owned(),
             seconds: 1.0,
+            shaking,
+            stirring,
         }),
         ..extracting(1.0)
     };
@@ -506,9 +571,38 @@ fn a_liquid_that_cannot_take_up_its_mass_does_not_build() {
     };
     for (liquid, expected) in [
         (uncarried, LiquidError::Uncarried),
-        (extracting(-1.0), LiquidError::Seconds(-1.0)),
-        (extracting(f64::NAN), LiquidError::Seconds(f64::NAN)),
-        (unnamed, LiquidError::Mass("lid".to_owned())),
+        (
+            extracting(-1.0),
+            LiquidError::Uptake {
+                setting: "seconds",
+                value: -1.0,
+            },
+        ),
+        (
+            extracting(f64::NAN),
+            LiquidError::Uptake {
+                setting: "seconds",
+                value: f64::NAN,
+            },
+        ),
+        (
+            stating("powder", -1.0, STIRRING),
+            LiquidError::Uptake {
+                setting: "shaking",
+                value: -1.0,
+            },
+        ),
+        (
+            stating("powder", SHAKING, f64::INFINITY),
+            LiquidError::Uptake {
+                setting: "stirring",
+                value: f64::INFINITY,
+            },
+        ),
+        (
+            stating("lid", SHAKING, STIRRING),
+            LiquidError::Mass("lid".to_owned()),
+        ),
         (tinted_whole, LiquidError::Extract(1.0)),
     ] {
         let built = SceneBuilder::new(
