@@ -167,25 +167,35 @@ fn dust(count: u32) -> InstanceSpec {
         .mechanics(Mechanics::default())
 }
 
-/// Area of the outline of the powder of mass `id` at each of its keys, in its asset units.
+/// Area enclosed by the polygon `corners`.
+fn enclosed(corners: &[svgoat::Point]) -> f64 {
+    let twice: f64 = (0..corners.len())
+        .map(|index| {
+            let (one, next) = (corners[index], corners[(index + 1) % corners.len()]);
+            one.x * next.y - next.x * one.y
+        })
+        .sum();
+    twice.abs() / 2.0
+}
+
+/// Area of the outline of the powder of mass `id` at each key of its lying band, in its asset
+/// units, its flying band included.
 fn powder_areas(built: &Built<StandardScene>, id: &str) -> Vec<(f64, f64)> {
-    built.output.timeline().tracks[&format!("{id}--powder")]
+    let tracks = &built.output.timeline().tracks;
+    let flying = tracks.get(&format!("{id}--powder-flying"));
+    tracks[&format!("{id}--powder")]
         .outlines
         .iter()
         .map(|outline| {
-            let corners = &outline.corners;
-            let twice: f64 = (0..corners.len())
-                .map(|index| {
-                    let (one, next) = (corners[index], corners[(index + 1) % corners.len()]);
-                    one.x * next.y - next.x * one.y
-                })
-                .sum();
-            (outline.time, twice.abs() / 2.0)
+            let flown = flying
+                .and_then(|track| track.outline_at(outline.time))
+                .map_or(0.0, |corners| enclosed(&corners));
+            (outline.time, enclosed(&outline.corners) + flown)
         })
         .collect()
 }
 
-/// The last outline of the powder of mass `id`, in its asset units.
+/// The last outline of the lying band of the powder of mass `id`, in its asset units.
 fn last_outline(built: &Built<StandardScene>, id: &str) -> Vec<svgoat::Point> {
     built.output.timeline().tracks[&format!("{id}--powder")]
         .outlines
@@ -863,6 +873,85 @@ fn grains_of_powder_falling_into_a_beaker_are_drawn_alone_until_they_join_its_su
         shown(0.4),
         shown(0.6),
         shown(3.0)
+    );
+}
+
+/// Lowest and highest corner of the outline track `id` of `built` at `time`, downwards positive.
+fn reach_at(built: &Built<StandardScene>, id: &str, time: f64) -> (f64, f64) {
+    built.output.timeline().tracks[id]
+        .outline_at(time)
+        .expect("The track has an outline.")
+        .iter()
+        .fold((f64::MIN, f64::MAX), |(low, high), corner| {
+            (low.max(corner.y), high.min(corner.y))
+        })
+}
+
+#[test]
+fn a_grain_falling_inside_a_beaker_over_a_powder_leaves_its_surface_where_it_lies() {
+    let built = scene(
+        2.0,
+        vec![beaker(), dust(200)],
+        &[(
+            "add-grains",
+            &["dust"],
+            1.0,
+            1.0,
+            Params::new().with("count", 1.0).with("at", [200.0, 200.0]),
+        )],
+    )
+    .expect("The scene builds.");
+    let (_, rested) = reach_at(&built, "dust--powder", 0.95);
+    for sixtieth in 60..=120 {
+        let time = f64::from(sixtieth) / 60.0;
+        let (_, surface) = reach_at(&built, "dust--powder", time);
+        assert!(
+            rested - surface < 4.0 * DUST_RADIUS,
+            "the surface rises from {rested} to {surface} at {time}"
+        );
+    }
+    assert!(
+        (opacity(&built, "dust--grain-200", 1.05) - 1.0).abs() < 1e-9,
+        "the falling grain is not drawn alone"
+    );
+}
+
+#[test]
+fn a_powder_its_beaker_drops_away_from_is_drawn_where_it_flies() {
+    let built = scene(
+        1.5,
+        vec![beaker_at([200.0, 240.0]), dust(200)],
+        &[(
+            "tween",
+            &["beaker"],
+            1.0,
+            1.05,
+            Params::new()
+                .with("translate", [0.0, 40.0])
+                .with("easing", "bezier(0.37,0,0.63,1)"),
+        )],
+    )
+    .expect("The scene builds.");
+    let (floor, _) = reach_at(&built, "dust--powder", 0.95);
+    let (bottom, _) = reach_at(&built, "dust--powder-flying", 1.04);
+    assert!(
+        bottom < floor - 5.0,
+        "the powder thrown clear of the floor at {floor} is drawn down to {bottom}"
+    );
+    let lying = powder_areas(&built, "dust")[0].1;
+    let (corners, flown) = (
+        built.output.timeline().tracks["dust--powder"]
+            .outline_at(1.04)
+            .expect("The powder has an outline."),
+        built.output.timeline().tracks["dust--powder-flying"]
+            .outline_at(1.04)
+            .expect("The flying powder has an outline."),
+    );
+    assert!(
+        enclosed(&flown) > 0.9 * lying && enclosed(&corners) < 0.1 * lying,
+        "{} of {lying} flies and {} lies",
+        enclosed(&flown),
+        enclosed(&corners)
     );
 }
 
