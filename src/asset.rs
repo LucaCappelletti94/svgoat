@@ -559,11 +559,7 @@ pub(crate) fn confining_outline(
     let mut clip = None;
     for group in enclosing {
         transform = transform.then(&local_transform(group));
-        if let Some(id) = property(group, "clip-path")
-            .and_then(crate::xml::local_url)
-            .filter(|(before, _, after)| before.is_empty() && after.starts_with(')'))
-            .map(|(_, target, _)| target)
-        {
+        if let Some(id) = property(group, "clip-path").and_then(crate::xml::leading_local_url) {
             clip = Some((id, transform));
         }
     }
@@ -1677,10 +1673,7 @@ impl Painter<'_> {
         transform: Affine,
         part: Option<&str>,
     ) -> Option<Arc<[PaintedHull]>> {
-        let (before, id, after) = crate::xml::local_url(property(element, name)?)?;
-        if !before.is_empty() || !after.starts_with(')') {
-            return None;
-        }
+        let id = crate::xml::leading_local_url(property(element, name)?)?;
         let &(source, paint) = self.references.get(id)?;
         let (kind, units) = if name == "mask" {
             ("mask", "maskContentUnits")
@@ -1908,7 +1901,11 @@ fn outline(element: &Element, view_box: Option<Rect>, tolerance: f64, stroke: bo
     let points: Vec<Point> = match element.name.as_str() {
         "rect" if matches!(rectangle_radii(element), (horizontal, vertical) if horizontal > 0.0 && vertical > 0.0) =>
         {
-            return sampled_bezier(&rectangle_path(element, tolerance), tolerance, stroke);
+            return sampled_path(
+                &rectangle_path(element, tolerance).to_svg(),
+                tolerance,
+                stroke,
+            );
         }
         "rect" | "image" => Rect::new(number("x"), number("y"), number("width"), number("height"))
             .corners()
@@ -2018,63 +2015,15 @@ fn text_box(element: &Element) -> Rect {
     )
 }
 
-/// Samples a Bézier outline within the geometry budget.
-fn sampled_bezier(path: &kurbo::BezPath, tolerance: f64, stroke: bool) -> Outline {
-    use kurbo::PathEl;
-    use svgtypes::SimplePathSegment as Segment;
-    sampled_segments(
-        path.iter().map(|segment| match segment {
-            PathEl::MoveTo(point) => Segment::MoveTo {
-                x: point.x,
-                y: point.y,
-            },
-            PathEl::LineTo(point) => Segment::LineTo {
-                x: point.x,
-                y: point.y,
-            },
-            PathEl::QuadTo(control, point) => Segment::Quadratic {
-                x1: control.x,
-                y1: control.y,
-                x: point.x,
-                y: point.y,
-            },
-            PathEl::CurveTo(first, second, point) => Segment::CurveTo {
-                x1: first.x,
-                y1: first.y,
-                x2: second.x,
-                y2: second.y,
-                x: point.x,
-                y: point.y,
-            },
-            PathEl::ClosePath => Segment::ClosePath,
-        }),
-        tolerance,
-        stroke,
-    )
-}
-
 /// Samples an SVG path within the geometry budget.
 fn sampled_path(data: &str, tolerance: f64, stroke: bool) -> Outline {
-    sampled_segments(
-        svgtypes::SimplifyingPathParser::from(data).flatten(),
-        tolerance,
-        stroke,
-    )
-}
-
-/// Samples path segments while retaining curve tangents for stroke caps and joins.
-fn sampled_segments(
-    segments: impl IntoIterator<Item = svgtypes::SimplePathSegment>,
-    tolerance: f64,
-    stroke: bool,
-) -> Outline {
     use svgtypes::SimplePathSegment as Segment;
     let mut outline = Outline::default();
     let mut path = StrokePath::default();
     let mut current = Point::default();
     let mut start = current;
     let mut remaining = SAMPLE_BUDGET;
-    for segment in segments {
+    for segment in svgtypes::SimplifyingPathParser::from(data).flatten() {
         match segment {
             Segment::MoveTo { x, y } => {
                 if !path.segments.is_empty() {

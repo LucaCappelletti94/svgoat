@@ -295,6 +295,13 @@ pub(crate) fn local_url(value: &str) -> Option<(&str, &str, &str)> {
     Some((&value[..start], &target[..end], &target[end..]))
 }
 
+/// The target of a value that opens with a closed local URL.
+pub(crate) fn leading_local_url(value: &str) -> Option<&str> {
+    local_url(value)
+        .filter(|(before, _, after)| before.is_empty() && after.starts_with(')'))
+        .map(|(_, target, _)| target)
+}
+
 fn rewrite_urls(value: &str, prefix: &str, ids: &[String]) -> String {
     let mut out = String::with_capacity(value.len() + prefix.len());
     let mut rest = value;
