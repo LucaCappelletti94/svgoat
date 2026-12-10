@@ -1638,18 +1638,20 @@ impl<'a> Compositor<'a> {
                                 })
                                 .map(|(index, grain)| (index, grain.position, grain.radius)),
                         );
-                        let Some((covering, down)) = flow.uptake(&sloshed, position) else {
+                        let uptake = sloshed[position]
+                            .liquid
+                            .takes_up
+                            .as_ref()
+                            .expect("a liquid with an uptake mass states its uptake");
+                        let moving = world.moving_in(holder.container, uptake.stirring);
+                        let Some((covering, down)) = flow.uptake(&sloshed, position, &moving)
+                        else {
                             continue;
                         };
                         let absorption = Absorption {
                             container: holder.container,
                             mass,
-                            seconds: sloshed[position]
-                                .liquid
-                                .takes_up
-                                .as_ref()
-                                .expect("a liquid with an uptake mass states its seconds")
-                                .seconds,
+                            seconds: uptake.seconds,
                             covering,
                             down,
                         };

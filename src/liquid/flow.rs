@@ -11,8 +11,6 @@ use crate::geom::{Affine, Point, Rect, convex_hull, moments};
 
 const DISCHARGE: f64 = 0.6;
 
-const SHAKEN: f64 = 0.25;
-
 /// Area a second, in the units of the scene, that leaves over the lower end of an opening at least
 /// `head` across lying `head` under the surface of a liquid pulled by `gravity`.
 pub(crate) fn spilling_rate(gravity: f64, head: f64) -> f64 {
@@ -810,28 +808,27 @@ impl Flow {
 
     /// Corners in the scene of a polygon whose overlap with the inside is the liquid of
     /// `vessels[index]` now, with the unit vector in the scene from its straight surface into it,
-    /// absent unless it is stirred, swinging or shaken by its container speeding up, other than
-    /// by whirling, by more than [`SHAKEN`] of the pull of gravity.
+    /// absent unless its container speeds up, other than by whirling, by more than the share of
+    /// the pull of gravity its uptake states, or one of the centres `moving` in the scene of the
+    /// bodies moving through it faster than its uptake states lies in it.
     pub(crate) fn uptake(
         &mut self,
         vessels: &[Sloshed<'_>],
         index: usize,
+        moving: &[Point],
     ) -> Option<(Vec<Point>, Point)> {
         let (sloshed, held, time) = (&vessels[index], &mut self.held[index], self.time);
         if !sloshed.present.contains(&time) {
             return None;
         }
-        let amount = held.amount(sloshed, time);
-        let shape = held.shape(sloshed, time, amount)?;
         let speeding = sloshed.speeding(time);
-        if speeding.x.hypot(speeding.y) <= SHAKEN * sloshed.liquid.gravity
-            && held
-                .motion
-                .swing(&sloshed.pull(time), Some(&shape))
-                .is_none()
-        {
+        let shaken = speeding.x.hypot(speeding.y)
+            > sloshed.liquid.takes_up.as_ref()?.shaking * sloshed.liquid.gravity;
+        if !shaken && moving.is_empty() {
             return None;
         }
+        let amount = held.amount(sloshed, time);
+        let shape = held.shape(sloshed, time, amount)?;
         let frame = (sloshed.frame)(time);
         let covering = held
             .motion
@@ -839,7 +836,10 @@ impl Flow {
             .outline(sloshed.vessel)
             .into_iter()
             .map(|corner| frame.apply(corner))
-            .collect();
+            .collect::<Vec<Point>>();
+        if !shaken && !moving.iter().any(|&centre| encloses(&covering, centre)) {
+            return None;
+        }
         let (sin, cos) = held.motion.angle().sin_cos();
         Some((covering, Point::new(cos, sin)))
     }

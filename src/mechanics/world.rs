@@ -1333,6 +1333,22 @@ impl World {
         self.enter_containers(&here);
     }
 
+    /// Centres of mass of the bodies lying in the inside of container `container` that move
+    /// against it faster than `speed` scene units per second.
+    pub(crate) fn moving_in(&self, container: usize, speed: f64) -> Vec<Point> {
+        let carrier = &self.bodies[self.containers[container].body];
+        self.bodies
+            .iter()
+            .filter(|body| body.contained == Some(container))
+            .filter(|body| {
+                let borne =
+                    carrier.velocity_at(sub(body.placing.position, carrier.placing.position));
+                length(sub(body.velocity, borne)) > speed
+            })
+            .map(|body| body.placing.position)
+            .collect()
+    }
+
     /// Puts each free group inside a container once its outline passes the container's opening,
     /// every point of it past the opening lying in the inside or sunk into the container and every
     /// other point over the mouth, or once the centre of mass of one of its bodies crosses the
