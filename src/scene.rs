@@ -5125,11 +5125,14 @@ impl<'a> Compositor<'a> {
             .collect();
         let mut flowed = BTreeMap::new();
         for (container, sloshes, start) in containers {
-            if let Some(moved) = self.model.liquids.remove(&container.index) {
-                let index = container.index;
-                let poured = self.poured(container, sloshes, (moved.sloshing, start), &moved.times);
-                flowed.insert(index, poured);
-            }
+            let index = container.index;
+            let moved = self
+                .model
+                .liquids
+                .remove(&index)
+                .expect("the model of bodies moves the liquid of every moving container");
+            let poured = self.poured(container, sloshes, (moved.sloshing, start), &moved.times);
+            flowed.insert(index, poured);
         }
         flowed
     }
