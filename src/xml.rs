@@ -287,19 +287,32 @@ impl From<String> for Node {
     }
 }
 
+/// Splits the first local URL into its preceding text, target and remaining text.
+pub(crate) fn local_url(value: &str) -> Option<(&str, &str, &str)> {
+    let start = value.find("url(#")?;
+    let target = &value[start + 5..];
+    let end = target.find(')').unwrap_or(target.len());
+    Some((&value[..start], &target[..end], &target[end..]))
+}
+
+/// The target of a value that opens with a closed local URL.
+pub(crate) fn leading_local_url(value: &str) -> Option<&str> {
+    local_url(value)
+        .filter(|(before, _, after)| before.is_empty() && after.starts_with(')'))
+        .map(|(_, target, _)| target)
+}
+
 fn rewrite_urls(value: &str, prefix: &str, ids: &[String]) -> String {
     let mut out = String::with_capacity(value.len() + prefix.len());
     let mut rest = value;
-    while let Some(start) = rest.find("url(#") {
-        out.push_str(&rest[..start + 5]);
-        rest = &rest[start + 5..];
-        let end = rest.find(')').unwrap_or(rest.len());
-        let target = &rest[..end];
+    while let Some((before, target, after)) = local_url(rest) {
+        out.push_str(before);
+        out.push_str("url(#");
         if ids.iter().any(|id| id == target) {
             out.push_str(prefix);
         }
         out.push_str(target);
-        rest = &rest[end..];
+        rest = after;
     }
     out.push_str(rest);
     out
@@ -331,7 +344,8 @@ fn convert(node: roxmltree::Node<'_, '_>) -> Element {
     element
 }
 
-fn escape(text: &str, attribute: bool, out: &mut String) {
+/// Appends XML-escaped text or an attribute value.
+pub(crate) fn escape(text: &str, attribute: bool, out: &mut String) {
     for character in text.chars() {
         match character {
             '&' => out.push_str("&amp;"),

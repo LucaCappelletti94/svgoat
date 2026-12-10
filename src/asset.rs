@@ -559,10 +559,7 @@ pub(crate) fn confining_outline(
     let mut clip = None;
     for group in enclosing {
         transform = transform.then(&local_transform(group));
-        if let Some(id) = property(group, "clip-path")
-            .and_then(|value| value.strip_prefix("url(#")?.split_once(')'))
-            .map(|(id, _)| id)
-        {
+        if let Some(id) = property(group, "clip-path").and_then(crate::xml::leading_local_url) {
             clip = Some((id, transform));
         }
     }
@@ -1257,16 +1254,7 @@ pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, 
             .get("d")
             .and_then(|data| BezPath::from_svg(data).ok())
             .unwrap_or_default(),
-        "rect" => {
-            let radius = match (element.get("rx"), element.get("ry")) {
-                (None, None) => 0.0,
-                (Some(_), _) => number("rx"),
-                (None, Some(_)) => number("ry"),
-            };
-            let (x, y) = (number("x"), number("y"));
-            kurbo::RoundedRect::new(x, y, x + number("width"), y + number("height"), radius)
-                .to_path(tolerance)
-        }
+        "rect" => rectangle_path(element, tolerance),
         "circle" => {
             kurbo::Circle::new((number("cx"), number("cy")), number("r")).to_path(tolerance)
         }
@@ -1308,6 +1296,46 @@ pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, 
     });
     runs.retain(|(points, _)| points.len() > 1);
     runs
+}
+
+/// Resolves omitted rectangle radii from the other axis.
+fn rectangle_radii(element: &Element) -> (f64, f64) {
+    let radius = |name| {
+        element
+            .get(name)
+            .map(|value| value.parse::<f64>().unwrap_or(0.0))
+    };
+    let horizontal = radius("rx");
+    let vertical = radius("ry");
+    (
+        horizontal.or(vertical).unwrap_or(0.0),
+        vertical.or(horizontal).unwrap_or(0.0),
+    )
+}
+
+/// Builds the rectangle outline with independently clamped elliptical corner radii.
+fn rectangle_path(element: &Element, tolerance: f64) -> kurbo::BezPath {
+    use kurbo::Shape as _;
+    let number = |name| {
+        element
+            .get(name)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let (horizontal, vertical) = rectangle_radii(element);
+    let (width, height) = (number("width"), number("height"));
+    let (x, y) = (number("x"), number("y"));
+    let horizontal = horizontal.max(0.0).min(width / 2.0);
+    let vertical = vertical.max(0.0).min(height / 2.0);
+    if horizontal.to_bits() == vertical.to_bits() {
+        return kurbo::RoundedRect::new(x, y, x + width, y + height, horizontal).to_path(tolerance);
+    }
+    if horizontal <= 0.0 || vertical <= 0.0 {
+        return kurbo::Rect::new(x, y, x + width, y + height).to_path(tolerance);
+    }
+    kurbo::Affine::new([horizontal, 0.0, 0.0, vertical, x, y])
+        * kurbo::RoundedRect::new(0.0, 0.0, width / horizontal, height / vertical, 1.0)
+            .to_path(tolerance / horizontal.max(vertical))
 }
 
 fn collect_groups(
@@ -1632,10 +1660,7 @@ impl Painter<'_> {
         transform: Affine,
         part: Option<&str>,
     ) -> Option<Arc<[PaintedHull]>> {
-        let id = property(element, name)?
-            .strip_prefix("url(#")?
-            .split_once(')')?
-            .0;
+        let id = crate::xml::leading_local_url(property(element, name)?)?;
         let &(source, paint) = self.references.get(id)?;
         let (kind, units) = if name == "mask" {
             ("mask", "maskContentUnits")
@@ -1856,6 +1881,14 @@ fn outline(element: &Element, view_box: Option<Rect>, tolerance: f64, stroke: bo
             .unwrap_or(0.0)
     };
     let points: Vec<Point> = match element.name.as_str() {
+        "rect" if matches!(rectangle_radii(element), (horizontal, vertical) if horizontal > 0.0 && vertical > 0.0) =>
+        {
+            return sampled_path(
+                &rectangle_path(element, tolerance).to_svg(),
+                tolerance,
+                stroke,
+            );
+        }
         "rect" | "image" => Rect::new(number("x"), number("y"), number("width"), number("height"))
             .corners()
             .to_vec(),
@@ -1964,6 +1997,7 @@ fn text_box(element: &Element) -> Rect {
     )
 }
 
+/// Samples an SVG path within the geometry budget.
 fn sampled_path(data: &str, tolerance: f64, stroke: bool) -> Outline {
     use svgtypes::SimplePathSegment as Segment;
     let mut outline = Outline::default();
@@ -2124,6 +2158,56 @@ fn sample_cubic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_rectangles_have_rounded_collision_outlines() {
+        for attributes in [
+            vec![("rx", "10")],
+            vec![("ry", "10")],
+            vec![("rx", "20"), ("ry", "10")],
+        ] {
+            let mut shape = Element::new("rect")
+                .with("width", "80")
+                .with("height", "40");
+            for (name, value) in attributes {
+                shape.set(name, value);
+            }
+            let outline = outline(&shape, None, 0.025, true);
+            assert!(!outline.points.contains(&Point::new(0.0, 0.0)));
+            assert!(outline.points.iter().all(|point| point.x + point.y > 2.0));
+            assert!(outline.strokes[0].closed);
+            assert_eq!(
+                Rect::from_points(outline.points.iter().copied()),
+                Some(Rect::new(0.0, 0.0, 80.0, 40.0))
+            );
+        }
+    }
+
+    #[test]
+    fn rounded_rectangle_radii_are_clamped_independently() {
+        for (horizontal, vertical, expected) in [
+            ("20", "10", Point::new(20.0, 0.0)),
+            ("60", "60", Point::new(40.0, 0.0)),
+            ("0", "10", Point::new(0.0, 0.0)),
+        ] {
+            let shape = Element::new("rect")
+                .with("width", "80")
+                .with("height", "40")
+                .with("rx", horizontal)
+                .with("ry", vertical);
+            for points in [
+                outline(&shape, None, 0.025, false).points,
+                shape_runs(&shape, 0.025).remove(0).0,
+            ] {
+                assert!(
+                    points
+                        .iter()
+                        .any(|point| (point.x - expected.x).hypot(point.y - expected.y) < 1e-10),
+                    "{horizontal} {vertical} {points:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn drawn_shape_sampling_keeps_a_conservative_bounded_outline() {

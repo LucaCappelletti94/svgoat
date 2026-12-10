@@ -476,6 +476,20 @@ fn cut_entries_join_mismatched_scenes_under_deny_warnings() {
 }
 
 #[test]
+fn fade_out_without_framing_reports_the_missing_framing() {
+    let project = ProjectDirectory::new();
+    fs::write(
+        project.0.join("playlists.toml"),
+        "[[playlist]]\nid = \"demo\"\nscenes = [\"s1-pour\", { scene = \"s2-mix\", camera = 1.0, fade-out = { instances = [\"bottle\"], seconds = 0.5 } }]\n",
+    )
+    .unwrap();
+    assert_failure(
+        &project.run("check", &[]),
+        "a reframe needs a `to` or a `from` framing",
+    );
+}
+
+#[test]
 fn continuations_build_after_their_predecessor_and_cycles_fail() {
     let project = ProjectDirectory::new();
     fs::write(
@@ -717,17 +731,27 @@ fn reframe_entries_switch_through_their_framing_and_compare_the_pixels() {
     );
     project.replace("playlists.toml", &ghost, whole);
 
-    for entry in [
-        "{ scene = \"s2-mix\", camera = 0.5, fade-out = { instances = [\"bottle\"], seconds = 0.2 } }",
-        "{ scene = \"s2-mix\", camera = 0.5, from = { x = 240.0, y = 135.0, zoom = 1.0 }, fade-out = { instances = [\"bottle\"], seconds = 0.0 } }",
-        "{ scene = \"s2-mix\", cut = true, from = { x = 240.0, y = 135.0, zoom = 1.0 } }",
-        "{ scene = \"s2-mix\", from = { x = 240.0, y = 135.0, zoom = 1.0 } }",
+    let invalid = "playlist `demo`: scene `s2-mix` takes a cut or a camera move";
+    for (entry, message) in [
+        (
+            "{ scene = \"s2-mix\", camera = 0.5, fade-out = { instances = [\"bottle\"], seconds = 0.2 } }",
+            "a reframe needs a `to` or a `from` framing",
+        ),
+        (
+            "{ scene = \"s2-mix\", camera = 0.5, from = { x = 240.0, y = 135.0, zoom = 1.0 }, fade-out = { instances = [\"bottle\"], seconds = 0.0 } }",
+            invalid,
+        ),
+        (
+            "{ scene = \"s2-mix\", cut = true, from = { x = 240.0, y = 135.0, zoom = 1.0 } }",
+            invalid,
+        ),
+        (
+            "{ scene = \"s2-mix\", from = { x = 240.0, y = 135.0, zoom = 1.0 } }",
+            invalid,
+        ),
     ] {
         project.replace("playlists.toml", whole, entry);
-        assert_failure(
-            &project.run("check", &[]),
-            "playlist `demo`: scene `s2-mix` takes a cut or a camera move",
-        );
+        assert_failure(&project.run("check", &[]), message);
         project.replace("playlists.toml", entry, whole);
     }
     let zero = whole.replace("zoom = 1.0", "zoom = 0.0");

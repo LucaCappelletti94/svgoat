@@ -11,6 +11,10 @@ use crate::liquid::{Carried, Extract, Sediment, Swing};
 use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
 
+const SCALE_TOLERANCE: f64 = 0.01;
+const ANGLE_TOLERANCE: f64 = 0.5;
+const OPACITY_TOLERANCE: f64 = 0.02;
+
 /// Pose of an animated part, recorded only when it differs from the drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -195,11 +199,11 @@ impl OverlayState {
             && self.text == other.text
             && close(self.x, other.x, tolerance)
             && close(self.y, other.y, tolerance)
-            && close(self.scale_x, other.scale_x, 0.01)
-            && close(self.scale_y, other.scale_y, 0.01)
-            && close(self.rotate, other.rotate, 0.5)
-            && close(self.skew_x, other.skew_x, 0.5)
-            && close(self.opacity, other.opacity, 0.02)
+            && close(self.scale_x, other.scale_x, SCALE_TOLERANCE)
+            && close(self.scale_y, other.scale_y, SCALE_TOLERANCE)
+            && close(self.rotate, other.rotate, ANGLE_TOLERANCE)
+            && close(self.skew_x, other.skew_x, ANGLE_TOLERANCE)
+            && close(self.opacity, other.opacity, OPACITY_TOLERANCE)
     }
 }
 
@@ -326,11 +330,11 @@ fn close(before: f64, after: f64, tolerance: f64) -> bool {
 fn part_close(before: &PartState, after: &PartState, tolerance: f64) -> bool {
     close(before.translate_x, after.translate_x, tolerance)
         && close(before.translate_y, after.translate_y, tolerance)
-        && close(before.rotate, after.rotate, 0.5)
-        && close(before.scale_x, after.scale_x, 0.01)
-        && close(before.scale_y, after.scale_y, 0.01)
-        && close(before.skew_x, after.skew_x, 0.5)
-        && close(before.opacity, after.opacity, 0.02)
+        && close(before.rotate, after.rotate, ANGLE_TOLERANCE)
+        && close(before.scale_x, after.scale_x, SCALE_TOLERANCE)
+        && close(before.scale_y, after.scale_y, SCALE_TOLERANCE)
+        && close(before.skew_x, after.skew_x, ANGLE_TOLERANCE)
+        && close(before.opacity, after.opacity, OPACITY_TOLERANCE)
         && close(before.draw, after.draw, 0.02)
 }
 
@@ -532,10 +536,10 @@ impl SceneState {
                     ),
                 );
             }
-            if !close(before.scale_x, after.scale_x, 0.01)
-                || !close(before.scale_y, after.scale_y, 0.01)
-                || !close(before.rotate, after.rotate, 0.5)
-                || !close(before.skew_x, after.skew_x, 0.5)
+            if !close(before.scale_x, after.scale_x, SCALE_TOLERANCE)
+                || !close(before.scale_y, after.scale_y, SCALE_TOLERANCE)
+                || !close(before.rotate, after.rotate, ANGLE_TOLERANCE)
+                || !close(before.skew_x, after.skew_x, ANGLE_TOLERANCE)
             {
                 push(
                     id,
@@ -543,7 +547,7 @@ impl SceneState {
                     format!("{} → {}", transform_text(before), transform_text(after)),
                 );
             }
-            if !close(before.opacity, after.opacity, 0.02) {
+            if !close(before.opacity, after.opacity, OPACITY_TOLERANCE) {
                 push(
                     id,
                     DifferenceKind::Opacity,
