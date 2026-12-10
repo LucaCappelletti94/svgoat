@@ -646,6 +646,38 @@ impl Contact {
     }
 }
 
+#[derive(Default)]
+struct PlacedHull {
+    corners: Vec<Point>,
+    normals: Vec<Point>,
+}
+
+#[derive(Default)]
+struct ContactHulls {
+    hulls: Vec<PlacedHull>,
+    ready: bool,
+}
+
+impl ContactHulls {
+    /// Places a body's hulls once for this contact pass.
+    fn prepare(&mut self, body: &Body) {
+        if self.ready {
+            return;
+        }
+        self.hulls
+            .resize_with(body.hulls.len(), PlacedHull::default);
+        for (placed, hull) in self.hulls.iter_mut().zip(&body.hulls) {
+            placed.corners.clear();
+            placed
+                .corners
+                .extend(hull.iter().map(|point| body.placing.apply(*point)));
+            placed.normals.clear();
+            placed.normals.extend(normals(&placed.corners));
+        }
+        self.ready = true;
+    }
+}
+
 /// Bodies, joints, containers and the liquids in them stepped together.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct World {
@@ -815,6 +847,47 @@ impl World {
         })
     }
 
+    /// Collects nearby pairs in body order.
+    fn contact_candidates(&self, duration: f64, candidates: &mut Vec<(usize, usize)>) {
+        let mut active: Vec<(usize, f64)> = (0..self.bodies.len())
+            .filter(|&index| !self.bodies[index].hulls.is_empty())
+            .map(|index| (index, length(self.bodies[index].velocity)))
+            .collect();
+        active.sort_unstable_by(|&(first, _), &(second, _)| {
+            self.bodies[first]
+                .placing
+                .position
+                .x
+                .total_cmp(&self.bodies[second].placing.position.x)
+        });
+        let maximum_reach = active
+            .iter()
+            .map(|&(index, _)| self.bodies[index].reach)
+            .fold(0.0, f64::max);
+        let maximum_speed = active.iter().map(|&(_, speed)| speed).fold(0.0, f64::max);
+        candidates.clear();
+        for (offset, &(first, speed)) in active.iter().enumerate() {
+            let one = &self.bodies[first];
+            let bound =
+                (one.reach + maximum_reach + MARGIN + duration * (speed + maximum_speed)).next_up();
+            for &(second, second_speed) in &active[offset + 1..] {
+                let other = &self.bodies[second];
+                if other.placing.position.x - one.placing.position.x > bound {
+                    break;
+                }
+                let pair = (first.min(second), first.max(second));
+                let reach = one.reach + other.reach + MARGIN + duration * (speed + second_speed);
+                if length(sub(one.placing.position, other.placing.position)) <= reach
+                    && self.may_touch(pair.0, pair.1)
+                    && !self.excluded.contains(&pair)
+                {
+                    candidates.push(pair);
+                }
+            }
+        }
+        candidates.sort_unstable();
+    }
+
     /// Steps the world through one frame of `length` seconds from `time`, the keyed bodies
     /// following their placings `frame` and `frame + 1` and the liquids `presses` gives lifting
     /// and holding back the bodies lying in them.
@@ -823,19 +896,9 @@ impl World {
         let mut excluded = std::mem::take(&mut self.excluded);
         excluded.retain(|&(first, second)| self.overlap(first, second));
         self.excluded = excluded;
-        self.candidates = (0..self.bodies.len())
-            .flat_map(|first| (first + 1..self.bodies.len()).map(move |second| (first, second)))
-            .filter(|&(first, second)| {
-                let (one, other) = (&self.bodies[first], &self.bodies[second]);
-                let reach = one.reach
-                    + other.reach
-                    + MARGIN
-                    + (length * (self::length(one.velocity) + self::length(other.velocity)));
-                self.may_touch(first, second)
-                    && !self.excluded.contains(&(first, second))
-                    && self::length(sub(one.placing.position, other.placing.position)) <= reach
-            })
-            .collect();
+        let mut candidates = std::mem::take(&mut self.candidates);
+        self.contact_candidates(length, &mut candidates);
+        self.candidates = candidates;
         let before: Vec<Point> = self
             .bodies
             .iter()
@@ -849,6 +912,7 @@ impl World {
             self.prepare_grains(time, length);
         }
         let grain_step = step * f64::from(grains::RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP);
+        let mut hulls = Vec::new();
         for substep in 0..SUBSTEPS {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
             self.substep(
@@ -857,6 +921,7 @@ impl World {
                 frame,
                 progress,
                 presses,
+                &mut hulls,
             );
             if grained && (substep + 1) % grains::RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP == 0 {
                 self.grain_substep(
@@ -932,6 +997,7 @@ impl World {
         frame: usize,
         progress: f64,
         presses: &mut [Press],
+        hulls: &mut Vec<ContactHulls>,
     ) {
         for press in presses.iter_mut() {
             press.press(&mut self.bodies, step);
@@ -967,7 +1033,7 @@ impl World {
         for tree in &mut self.trees {
             tree.solve(&mut self.bodies, &self.joints, step);
         }
-        let mut contacts = self.contacts();
+        let mut contacts = self.contacts(hulls);
         for contact in &contacts {
             self.record_blow(contact);
         }
@@ -1095,14 +1161,18 @@ impl World {
     }
 
     /// Points where bodies press together now.
-    fn contacts(&self) -> Vec<Contact> {
+    fn contacts(&self, hulls: &mut Vec<ContactHulls>) -> Vec<Contact> {
+        hulls.resize_with(self.bodies.len(), ContactHulls::default);
+        for body in hulls.iter_mut() {
+            body.ready = false;
+        }
         let mut contacts = Vec::new();
         for &(first, second) in &self.candidates {
-            let (one, other) = (&self.bodies[first], &self.bodies[second]);
-            let hulls = other.placed_hulls();
-            for hull in one.placed_hulls() {
-                for second_hull in &hulls {
-                    if let Some((normal, points)) = manifold(&hull, second_hull) {
+            hulls[first].prepare(&self.bodies[first]);
+            hulls[second].prepare(&self.bodies[second]);
+            for hull in &hulls[first].hulls {
+                for second_hull in &hulls[second].hulls {
+                    if let Some((normal, points)) = manifold(hull, second_hull) {
                         contacts.extend(points.into_iter().map(|(on_first, on_second)| {
                             Contact::new(
                                 &self.bodies,
@@ -1121,10 +1191,11 @@ impl World {
                 continue;
             };
             let (corners, (mouth, _, inward)) = container.placed(&self.bodies);
-            for point in body
-                .placed_hulls()
-                .into_iter()
-                .flatten()
+            hulls[index].prepare(body);
+            for point in hulls[index]
+                .hulls
+                .iter()
+                .flat_map(|hull| hull.corners.iter().copied())
                 .filter(|&point| dot(sub(point, mouth), inward) > 0.0)
             {
                 if let Some((wall, depth)) = beyond(&corners, container.opening, point) {
@@ -1939,17 +2010,23 @@ fn overlapping(first: &[Point], second: &[Point], depth: f64) -> bool {
 
 /// Unit normal pushing `second` away from `first` and the pairs of points, one on `first` and one
 /// on `second`, where they press together, when two convex polygons overlap.
-fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Point)>)> {
+fn manifold(
+    first_hull: &PlacedHull,
+    second_hull: &PlacedHull,
+) -> Option<(Point, Vec<(Point, Point)>)> {
+    let (first, second) = (
+        first_hull.corners.as_slice(),
+        second_hull.corners.as_slice(),
+    );
     if first.len() < 3 || second.len() < 3 {
         return None;
     }
-    let (first_normals, second_normals): (Vec<Point>, Vec<Point>) =
-        (normals(first).collect(), normals(second).collect());
-    let (first_gap, first_side) = separation(first, &first_normals, second);
+    let (first_normals, second_normals) = (&first_hull.normals, &second_hull.normals);
+    let (first_gap, first_side) = separation(first, first_normals, second);
     if first_gap > 0.0 {
         return None;
     }
-    let (second_gap, second_side) = separation(second, &second_normals, first);
+    let (second_gap, second_side) = separation(second, second_normals, first);
     if second_gap > 0.0 {
         return None;
     }
@@ -1957,19 +2034,19 @@ fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Poi
         if second_gap > first_gap + 1e-9 {
             (
                 second,
-                &second_normals,
+                second_normals,
                 second_side,
                 first,
-                &first_normals,
+                first_normals,
                 true,
             )
         } else {
             (
                 first,
-                &first_normals,
+                first_normals,
                 first_side,
                 second,
-                &second_normals,
+                second_normals,
                 false,
             )
         };
@@ -2040,6 +2117,65 @@ fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Poi
 mod tests {
     use super::*;
     use crate::mechanics::rig::inside;
+
+    /// Finds contact points using normals from the supplied polygons.
+    fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Point)>)> {
+        super::manifold(
+            &PlacedHull {
+                corners: first.to_vec(),
+                normals: normals(first).collect(),
+            },
+            &PlacedHull {
+                corners: second.to_vec(),
+                normals: normals(second).collect(),
+            },
+        )
+    }
+
+    #[test]
+    fn swept_candidates_keep_body_order_and_the_exact_distance_boundary() {
+        let mut world = World::default();
+        for index in 0..32 {
+            let position = Point::new(f64::from(31 - index) * 2.0, 0.0);
+            let mut body = resting(
+                position,
+                index % 7 == 0,
+                vec![square(Point::default(), 1.0)],
+            );
+            body.group = world.bodies.len();
+            body.velocity = Point::new(f64::from(index % 5), 0.0);
+            if index % 11 == 0 {
+                body.retire();
+            }
+            world.bodies.push(body);
+        }
+        world.excluded.insert((2, 3));
+        let reach = world.bodies[1].reach + world.bodies[2].reach + MARGIN;
+        for distance in [reach.next_down(), reach, reach.next_up()] {
+            world.bodies[1].placing.position = Point::default();
+            world.bodies[2].placing.position = Point::new(distance, 0.0);
+            for duration in [0.0, World::FRAME] {
+                let expected: Vec<_> = (0..world.bodies.len())
+                    .flat_map(|first| {
+                        (first + 1..world.bodies.len()).map(move |second| (first, second))
+                    })
+                    .filter(|&(first, second)| {
+                        let (one, other) = (&world.bodies[first], &world.bodies[second]);
+                        let reach = one.reach
+                            + other.reach
+                            + MARGIN
+                            + duration * (length(one.velocity) + length(other.velocity));
+                        world.may_touch(first, second)
+                            && !world.excluded.contains(&(first, second))
+                            && length(sub(one.placing.position, other.placing.position)) <= reach
+                    })
+                    .collect();
+                let mut actual = Vec::new();
+                world.contact_candidates(duration, &mut actual);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
 
     fn square(centre: Point, half: f64) -> Vec<Point> {
         vec![
@@ -2276,7 +2412,7 @@ mod tests {
             corners: square(Point::default(), 10.0),
             opening: 0,
         });
-        let contacts = world.contacts();
+        let contacts = world.contacts(&mut Vec::new());
         assert_eq!(contacts.len(), 1, "{contacts:?}");
         let contact = contacts[0];
         let depth = 0.5_f64.hypot(0.3);
@@ -2352,8 +2488,9 @@ mod tests {
             corners: square(Point::default(), 10.0),
             opening: 0,
         });
+        let mut hulls = Vec::new();
         for _ in 0..100 {
-            world.substep(0.0, 1e-3, 0, 1.0, &mut []);
+            world.substep(0.0, 1e-3, 0, 1.0, &mut [], &mut hulls);
             let body = &world.bodies[1];
             assert!(
                 length(body.velocity) < 1e-6 && body.spin.abs() < 1e-6,
