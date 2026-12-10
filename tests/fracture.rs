@@ -111,6 +111,19 @@ fn registry() -> Registry {
 <circle id="anchor-origin" cx="3" cy="2.5" r="1"/><rect x="0" y="0" width="6" height="5" fill="role:ink"/></svg>"#,
         ),
     );
+    for (name, fill, stroke) in [
+        ("haloed-grit", "role:ink", "role:paper"),
+        ("inked-grit", "role:ink", "role:ink"),
+        ("outlined-grit", "none", "role:ink"),
+    ] {
+        registry.register_asset(
+            name,
+            parsed(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 8 7">
+<circle id="anchor-origin" cx="3" cy="2.5" r="1"/><rect x="0" y="0" width="6" height="5" fill="{fill}" stroke="{stroke}" stroke-width="1" paint-order="stroke fill"/></svg>"#
+            )),
+        );
+    }
     registry.register_asset(
         "grain",
         parsed(
@@ -1054,6 +1067,40 @@ fn pieces_a_blow_breaks_off_grind_into_the_mass_keeping_the_area() {
         (area - 240.0).abs() <= bound,
         "{area} of {pieces:?} and {grains:?}"
     );
+}
+
+/// The grains the grit drawn as `asset`, a rectangle of 30 square units with an outline 1 unit
+/// wide, grinds into under a `fragment` step.
+fn stroked_grit_ground(asset: &str) -> Vec<GrainState> {
+    let built = on_slab(
+        1,
+        vec![
+            dust_mass(),
+            InstanceSpec::new("grit", asset, [120.0, 571.0]).mechanics(
+                Mechanics::default().fracture(Fracture::new(TOUGHNESS, 5.0).grinds_into("dust")),
+            ),
+        ],
+        &[("fragment", &["grit"], 0.5, 0.5, blow())],
+    )
+    .expect("The scene of the blow builds.");
+    assert!(!built.output.exit_state().instances.contains_key("grit"));
+    dust(&built).to_vec()
+}
+
+#[test]
+fn stroked_grit_grinds_into_the_grains_its_fill_paints() {
+    for asset in ["haloed-grit", "inked-grit"] {
+        let area = painted(&stroked_grit_ground(asset));
+        assert!(
+            (area - 30.0).abs() <= GRAIN_AREA,
+            "`{asset}` grinds into {area}"
+        );
+    }
+}
+
+#[test]
+fn grit_painting_only_its_outline_grinds_into_no_grains() {
+    assert_eq!(stroked_grit_ground("outlined-grit"), []);
 }
 
 #[test]

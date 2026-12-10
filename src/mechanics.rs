@@ -268,8 +268,8 @@ pub struct Fracture {
     /// only into pieces at least that large and a piece too small to halve so breaking no more.
     pub smallest: f64,
     /// Id of the mass of [`Grains`](crate::Grains) a piece too small to halve turns into, under a
-    /// blow that pays for the cracks between as many of its grains as paint the piece, staying a
-    /// piece when absent.
+    /// blow that pays for the cracks between as many of its grains as cover what the fills of the
+    /// piece paint, staying a piece when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grains: Option<String>,
 }

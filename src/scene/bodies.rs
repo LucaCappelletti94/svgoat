@@ -1794,15 +1794,15 @@ impl<'a> Compositor<'a> {
             .iter()
             .position(|mass| self.instances[mass.mass].spec.id == *id)
             .expect("a fracture grinds into a mass of the scene");
-        let area = fracture::painted(hulls);
-        let orders = seeded[mass].painting(area);
+        let fills = &world.bodies[body].fills;
+        let orders = seeded[mass].painting(fracture::painted(fills));
         let consumed = fracture::ground(
-            hulls,
+            fills,
             seeded[mass].radii(orders.clone()),
             fracture.toughness,
         );
         let halvable = || {
-            area >= 2.0 * fracture.smallest * fracture.smallest
+            fracture::painted(hulls) >= 2.0 * fracture.smallest * fracture.smallest
                 && fracture::split(hulls, impact, f64::INFINITY, fracture, seed).is_some()
         };
         (consumed <= energy && !halvable()).then_some(Struck::Ground {

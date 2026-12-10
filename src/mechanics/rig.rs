@@ -645,6 +645,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
     let mut masses = vec![Samples::default(); count];
     let mut widths: BTreeMap<Option<String>, Vec<(f64, f64)>> = BTreeMap::new();
     let mut hulls: Vec<Vec<Vec<Point>>> = vec![Vec::new(); count];
+    let mut fills: Vec<Vec<Vec<Point>>> = vec![Vec::new(); count];
     let placed_piece: Option<Vec<Point>> =
         piece.map(|piece| piece.iter().map(|point| placement.apply(*point)).collect());
     let piece_bounds =
@@ -718,12 +719,24 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             .spine
             .as_ref()
             .map_or(f64::INFINITY, |spine| spine.step() / 4.0);
+        // Convex outline of `points`, cut to the piece when the body is one, absent when it
+        // encloses nothing.
+        let outline = |mut points: Vec<Point>| {
+            convex_hull(&mut points);
+            if let Some(within) = &placed_piece {
+                points = intersection(&points, within);
+            }
+            (points.len() >= 3).then_some(points)
+        };
         for (run, closed) in &runs {
             let mut grouped: BTreeMap<usize, Vec<Point>> = BTreeMap::new();
+            let mut filled: BTreeMap<usize, Vec<Point>> = BTreeMap::new();
             for point in densified(run, *closed, longest) {
-                let points = grouped
-                    .entry(rig.owner(&shape.part, point) - base)
-                    .or_default();
+                let body = rig.owner(&shape.part, point) - base;
+                if shape.filled {
+                    filled.entry(body).or_default().push(placement.apply(point));
+                }
+                let points = grouped.entry(body).or_default();
                 if half > 0.0 {
                     points.extend((0..8).map(|step| {
                         let angle = real(step) * TAU / 8.0;
@@ -736,14 +749,11 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                     points.push(placement.apply(point));
                 }
             }
-            for (body, mut points) in grouped {
-                convex_hull(&mut points);
-                if let Some(within) = &placed_piece {
-                    points = intersection(&points, within);
-                }
-                if points.len() >= 3 {
-                    hulls[body].push(points);
-                }
+            for (body, points) in grouped {
+                hulls[body].extend(outline(points));
+            }
+            for (body, points) in filled {
+                fills[body].extend(outline(points));
             }
         }
     }
@@ -770,14 +780,18 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         } else {
             (floor, fallback[local], floor)
         };
-        let hulls = std::mem::take(&mut hulls[local])
-            .into_iter()
-            .map(|hull| {
-                hull.into_iter()
-                    .map(|point| Point::new(point.x - centre.x, point.y - centre.y))
-                    .collect()
-            })
-            .collect();
+        let centred = |outlines: Vec<Vec<Point>>| -> Vec<Vec<Point>> {
+            outlines
+                .into_iter()
+                .map(|outline| {
+                    outline
+                        .into_iter()
+                        .map(|point| Point::new(point.x - centre.x, point.y - centre.y))
+                        .collect()
+                })
+                .collect()
+        };
+        let hulls = centred(std::mem::take(&mut hulls[local]));
         let mut body = Body::new(
             total,
             inertia,
@@ -794,6 +808,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         body.friction = mechanics.friction;
         body.restitution = mechanics.restitution;
         body.area = mass.area;
+        body.fills = centred(std::mem::take(&mut fills[local]));
         world.bodies.push(body);
     }
     for (key, region) in &rig.regions {
@@ -1267,6 +1282,56 @@ mod tests {
         assert!(
             width.is_finite() && width > 0.0,
             "the base bends as a beam {width} wide"
+        );
+    }
+
+    #[test]
+    fn a_body_drawn_over_a_halo_grinds_for_its_fill_whole_or_in_pieces() {
+        use crate::asset::{Asset, SvgAsset, drawn_shapes};
+        let asset = SvgAsset::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-13 -13 26 26">
+<circle id="anchor-origin" cx="0" cy="0" r="1"/>
+<path d="M-10 -10H10V10H-10Z" fill="role:ink" stroke="role:paper" stroke-width="5" paint-order="stroke fill"/>
+</svg>"#,
+        )
+        .expect("The drawing parses.");
+        let shapes = drawn_shapes(&asset.render());
+        let filled = |piece: Option<&[Point]>| {
+            let mut world = World::default();
+            rig(
+                &mut world,
+                &Drawing {
+                    info: asset.info(),
+                    shapes: &shapes,
+                    mechanics: &Mechanics::default(),
+                    placement: Affine::default(),
+                    separate: &BTreeSet::new(),
+                    absent: &BTreeSet::new(),
+                    instance: 0,
+                    piece,
+                },
+            )
+            .expect("The drawing rigs.");
+            super::super::fracture::painted(&world.bodies[0].fills)
+        };
+        let left = [
+            Point::new(-13.0, -13.0),
+            Point::new(4.0, -13.0),
+            Point::new(-2.0, 13.0),
+            Point::new(-13.0, 13.0),
+        ];
+        let right = [
+            Point::new(4.0, -13.0),
+            Point::new(13.0, -13.0),
+            Point::new(13.0, 13.0),
+            Point::new(-2.0, 13.0),
+        ];
+        let (whole, left, right) = (filled(None), filled(Some(&left)), filled(Some(&right)));
+        assert!((whole - 400.0).abs() < 1e-9, "the whole fills {whole}");
+        assert!((left - 220.0).abs() < 1e-9, "the left piece fills {left}");
+        assert!(
+            (right - 180.0).abs() < 1e-9,
+            "the right piece fills {right}"
         );
     }
 }
