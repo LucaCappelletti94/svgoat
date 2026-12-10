@@ -270,9 +270,14 @@ fn scale_strokes<'factors>(
     stroking: &'factors BTreeMap<&str, Stroking>,
     mut met: Met,
     properties: &mut Vec<&'factors str>,
+    prefix: &str,
 ) {
     let depth = properties.len();
-    if let Some(stroking) = element.id().and_then(|id| stroking.get(id)) {
+    if let Some(stroking) = element
+        .id()
+        .and_then(|id| id.strip_prefix(prefix))
+        .and_then(|id| stroking.get(id))
+    {
         match stroking.strokes {
             Strokes::Inherited => {}
             Strokes::Kept => {
@@ -309,7 +314,7 @@ fn scale_strokes<'factors>(
         }
     }
     for child in element.elements_mut() {
-        scale_strokes(child, stroking, met, properties);
+        scale_strokes(child, stroking, met, properties, prefix);
     }
     properties.truncate(depth);
 }
@@ -683,8 +688,7 @@ fn root_element(timeline: &Timeline, options: &RenderCtx) -> Element {
     root
 }
 
-fn content(timeline: &Timeline, options: &RenderCtx) -> Element {
-    let mut content = timeline.root.clone();
+fn content(mut content: Element, timeline: &Timeline, options: &RenderCtx) -> Element {
     if !options.captions {
         strip_captions(&mut content);
     }
@@ -702,6 +706,7 @@ fn content(timeline: &Timeline, options: &RenderCtx) -> Element {
     content.walk_mut(&mut |element| {
         if element
             .id()
+            .and_then(|id| id.strip_prefix(&options.prefix))
             .and_then(|id| timeline.tracks.get(id))
             .is_some_and(draws)
         {
@@ -784,7 +789,6 @@ fn keyframed(
 /// Animated SVG: static attributes hold the poster frame, CSS keyframes drive the motion.
 #[must_use]
 pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
-    let timeline = &*prefixed(timeline, &options.prefix);
     let prefix = &options.prefix;
     let duration = timeline.duration;
     let poster = options.poster.unwrap_or(duration);
@@ -802,11 +806,13 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     let mut counter = 0_usize;
     let mut stroking = BTreeMap::new();
     let mut moving = String::new();
-    let mut content = content(timeline, options);
+    let (content_root, defs) = prefixed(timeline, prefix);
+    let mut content = content(content_root, timeline, options);
     let reach = timeline.view_box.width.hypot(timeline.view_box.height);
     content.walk_mut(&mut |element| {
         let Some((id, track)) = element
             .id()
+            .and_then(|id| id.strip_prefix(prefix))
             .and_then(|id| timeline.tracks.get_key_value(id))
         else {
             return;
@@ -858,24 +864,21 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
             "@media (prefers-reduced-motion:no-preference){{{moving}}}"
         );
     }
-    scale_strokes(&mut content, &stroking, Met::NONE, &mut Vec::new());
+    scale_strokes(&mut content, &stroking, Met::NONE, &mut Vec::new(), prefix);
     let mut root = root_element(timeline, options);
     if counter > 0 {
         root.push(Element::new("style").child(css));
     }
-    if !timeline.defs.is_empty() {
-        let mut defs = Element::new("defs");
-        defs.children
-            .extend(timeline.defs.iter().cloned().map(Node::Element));
+    if !defs.children.is_empty() {
         root.push(defs);
     }
     root.push(content);
-    prune(&mut root, &timeline.tracks);
+    prune(&mut root, &timeline.tracks, prefix);
     Svg::from_root(root)
 }
 
 /// Drops unused ids, identity transforms, redundant widths and bare groups.
-fn prune(root: &mut Element, tracks: &BTreeMap<String, Track>) {
+fn prune(root: &mut Element, tracks: &BTreeMap<String, Track>, prefix: &str) {
     let mut referenced = BTreeSet::new();
     root.walk(&mut |element| {
         for (key, value) in &element.attrs {
@@ -891,7 +894,7 @@ fn prune(root: &mut Element, tracks: &BTreeMap<String, Track>) {
             }
         }
     });
-    prune_element(root, &referenced, tracks, None, false);
+    prune_element(root, &referenced, tracks, None, false, prefix);
 }
 
 /// Prunes a subtree while preserving presentation inside referenced elements.
@@ -901,12 +904,15 @@ fn prune_element(
     tracks: &BTreeMap<String, Track>,
     inherited: Option<&str>,
     mut reusable: bool,
+    prefix: &str,
 ) {
     reusable |= element.id().is_some_and(|id| referenced.contains(id));
-    if element
-        .id()
-        .is_some_and(|id| !referenced.contains(id) && !tracks.contains_key(id))
-    {
+    if element.id().is_some_and(|id| {
+        !referenced.contains(id)
+            && !id
+                .strip_prefix(prefix)
+                .is_some_and(|id| tracks.contains_key(id))
+    }) {
         element.remove("id");
     }
     if element.get("transform").and_then(Affine::parse) == Some(Affine::default()) {
@@ -932,7 +938,7 @@ fn prune_element(
     };
     for child in &mut element.children {
         if let Node::Element(child) = child {
-            prune_element(child, referenced, tracks, passed, reusable);
+            prune_element(child, referenced, tracks, passed, reusable, prefix);
         }
     }
     let bare = |node: &Node| matches!(node, Node::Element(group) if is_bare_group(group));
@@ -957,25 +963,34 @@ fn is_bare_group(group: &Element) -> bool {
             .any(|child| matches!(child.name.as_str(), "title" | "desc"))
 }
 
-/// The timeline with every id, track key and internal reference starting with `prefix`.
-fn prefixed<'timeline>(timeline: &'timeline Timeline, prefix: &str) -> Cow<'timeline, Timeline> {
-    if prefix.is_empty() {
-        return Cow::Borrowed(timeline);
+/// Clones and prefixes the drawable content and shared definitions together.
+fn prefixed(timeline: &Timeline, prefix: &str) -> (Element, Element) {
+    let mut content = Timeline {
+        view_box: timeline.view_box,
+        duration: timeline.duration,
+        defs: timeline.defs.clone(),
+        root: timeline.root.clone(),
+        tracks: BTreeMap::new(),
+    };
+    if !prefix.is_empty() {
+        content.prefix_ids(prefix);
     }
-    let mut renamed = timeline.clone();
-    renamed.prefix_ids(prefix);
-    Cow::Owned(renamed)
+    let mut defs = Element::new("defs");
+    defs.children
+        .extend(content.defs.into_iter().map(Node::Element));
+    (content.root, defs)
 }
 
 /// Static `<svg>` element of the frame at `time`, for nesting in storyboards and galleries.
 #[must_use]
 pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Element {
-    let timeline = &*prefixed(timeline, &options.prefix);
-    let mut content = content(timeline, options);
+    let (content_root, defs) = prefixed(timeline, &options.prefix);
+    let mut content = content(content_root, timeline, options);
     let mut stroking = BTreeMap::new();
     content.walk_mut(&mut |element| {
         if let Some((id, track)) = element
             .id()
+            .and_then(|id| id.strip_prefix(&options.prefix))
             .and_then(|id| timeline.tracks.get_key_value(id))
         {
             let pose = track.pose_at(time);
@@ -989,16 +1004,19 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
             }
         }
     });
-    scale_strokes(&mut content, &stroking, Met::NONE, &mut Vec::new());
+    scale_strokes(
+        &mut content,
+        &stroking,
+        Met::NONE,
+        &mut Vec::new(),
+        &options.prefix,
+    );
     let mut root = root_element(timeline, options);
-    if !timeline.defs.is_empty() {
-        let mut defs = Element::new("defs");
-        defs.children
-            .extend(timeline.defs.iter().cloned().map(Node::Element));
+    if !defs.children.is_empty() {
         root.push(defs);
     }
     root.push(content);
-    prune(&mut root, &timeline.tracks);
+    prune(&mut root, &timeline.tracks, &options.prefix);
     root
 }
 

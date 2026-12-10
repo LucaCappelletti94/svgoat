@@ -251,15 +251,16 @@ fn with_path_lengths(
     }
     let mut identifiers = Vec::with_capacity(shapes.len());
     let mut edits = Vec::new();
+    let taken: std::collections::BTreeSet<_> = document
+        .descendants()
+        .filter_map(|node| node.attribute("id"))
+        .collect();
     for (index, (node, attribute, _)) in shapes.iter().enumerate() {
         let identifier = if let Some(identifier) = node.attribute("id") {
             Cow::Borrowed(identifier)
         } else {
             let mut identifier = format!("svgoat-measure-{index}");
-            while document
-                .descendants()
-                .any(|node| node.attribute("id") == Some(&identifier))
-            {
+            while taken.contains(identifier.as_str()) {
                 identifier.push('-');
             }
             edits.push((attribute.range(), format!("id=\"{identifier}\"")));
