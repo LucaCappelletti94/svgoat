@@ -54,6 +54,14 @@ impl Placing {
     pub(crate) fn apply(self, offset: Point) -> Point {
         plus(self.position, turned(offset, self.angle))
     }
+
+    /// Outlines mapped to this placement.
+    pub(crate) fn outlines(self, outlines: &[Vec<Point>]) -> Vec<Vec<Point>> {
+        outlines
+            .iter()
+            .map(|outline| outline.iter().map(|point| self.apply(*point)).collect())
+            .collect()
+    }
 }
 
 /// A rigid body.
@@ -194,14 +202,7 @@ impl Body {
 
     /// Outlines as placed now.
     pub(crate) fn placed_hulls(&self) -> Vec<Vec<Point>> {
-        self.hulls
-            .iter()
-            .map(|hull| {
-                hull.iter()
-                    .map(|point| self.placing.apply(*point))
-                    .collect()
-            })
-            .collect()
+        self.placing.outlines(&self.hulls)
     }
 
     /// Leaves it standing for nothing, as a body broken into others: it no longer moves, touches,

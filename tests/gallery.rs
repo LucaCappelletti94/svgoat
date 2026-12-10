@@ -94,7 +94,7 @@ fn asset_cards_list_features_and_render_each_state_with_isolated_paints() {
         "viewBox=\"6 16 48 68\"",
         "fill=\"#FFFFFF\"",
         "fill=\"#E1E1E1\"",
-        "style=\"fill:#000000;stroke:none;opacity:0.5;\"",
+        "style=\"fill:#000000;fill:var(--svgoat-ink, #000000);stroke:none;opacity:0.5\"",
     ] {
         assert!(html.contains(expected), "{expected}");
     }

@@ -148,10 +148,8 @@ pub(super) struct Seeded {
     reason = "53 bits, which a float holds exactly"
 )]
 fn size_of(order: usize) -> f64 {
-    let mut mixed = (order as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^= mixed >> 31;
+    // The grain order supplies the low 64 bits of the hash seed.
+    let mixed = fracture::splitmix64(&mut (order as u64));
     let share = (mixed >> 11) as f64 / (1_u64 << 53) as f64;
     1.0 + SIZE_SPREAD * (2.0 * share - 1.0)
 }
@@ -879,24 +877,13 @@ impl Seeded {
         }
         let start = self.sizes.len();
         let orders = start..start + count;
-        let placed = |placing: &Placing, outlines: &[Vec<Point>]| -> Vec<Vec<Point>> {
-            outlines
-                .iter()
-                .map(|outline| {
-                    outline
-                        .iter()
-                        .map(|corner| placing.apply(*corner))
-                        .collect()
-                })
-                .collect()
-        };
         let ground = &world.bodies[body];
         let others: Vec<Vec<Point>> = world
             .bodies
             .iter()
             .enumerate()
             .filter(|(index, _)| *index != body)
-            .flat_map(|(_, other)| placed(&other.placing, &other.hulls))
+            .flat_map(|(_, other)| other.placed_hulls())
             .collect();
         let holding = ground
             .contained
@@ -908,7 +895,7 @@ impl Seeded {
                     .is_some_and(|corners| !inside([corners.as_slice()], point))
         };
         let entries: Vec<(Point, Point, f64)> = ground_sites(
-            &placed(&ground.placing, &ground.fills),
+            &ground.placing.outlines(&ground.fills),
             orders.len(),
             blocked,
         )
@@ -1145,13 +1132,7 @@ fn packed_sites(
         .bodies
         .iter()
         .filter(|body| body.group != group)
-        .flat_map(|body| {
-            body.hulls.iter().map(|hull| {
-                hull.iter()
-                    .map(|corner| body.placing.apply(*corner))
-                    .collect()
-            })
-        })
+        .flat_map(Body::placed_hulls)
         .collect();
     packed_in(
         &corners,
@@ -1173,21 +1154,9 @@ impl Compositor<'_> {
 
     /// Records the grains of an `add-grains` step.
     pub(super) fn add_grains(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
-        let fail = |message: String| BuildError::Animation {
-            scene: self.scene.clone(),
-            step: index,
-            animation: ADD_GRAINS.to_owned(),
-            message,
-        };
-        let [name] = step.targets.as_slice() else {
-            return Err(BuildError::TargetCount {
-                scene: self.scene.clone(),
-                animation: ADD_GRAINS.to_owned(),
-                got: step.targets.len(),
-                expected: "1".to_owned(),
-            });
-        };
-        let mass = self.find_instance(index, name)?;
+        let fail = |message| self.step_error(index, ADD_GRAINS, message);
+        let mass = self.sole_target(index, step)?;
+        let name = &self.instances[mass].spec.id;
         if !self.mass(mass) {
             return Err(fail(format!("`{name}` states no grains")));
         }
@@ -1236,18 +1205,7 @@ impl Compositor<'_> {
             if placed.mount.as_ref().is_some_and(|mount| !mount.contained) {
                 return Err(self.mechanics_error(mass, MechanicsError::Mounted));
             }
-            let pose = &placed.spec.pose;
-            if [
-                pose.translate_x,
-                pose.translate_y,
-                pose.rotate,
-                pose.skew_x,
-                pose.scale_x - 1.0,
-                pose.scale_y - 1.0,
-            ]
-            .iter()
-            .any(|value| value.abs() > 1e-9)
-            {
+            if placed.spec.pose.is_transformed() {
                 return Err(self.mechanics_error(mass, MechanicsError::MovedGrains));
             }
         }

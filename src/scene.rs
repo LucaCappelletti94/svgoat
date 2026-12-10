@@ -2054,6 +2054,48 @@ fn themed_style(
     Ok(rebuilt.join(";"))
 }
 
+/// Resolves drawing paints while preserving themed styles and the first error.
+pub(crate) fn resolve_paints(
+    element: &mut Element,
+    theme: &Theme,
+    lookup: &dyn Fn(&str) -> String,
+) -> Result<(), PaintError> {
+    let mut error = None;
+    element.walk_mut(&mut |node| {
+        let mut themed = Vec::new();
+        for (key, value) in &mut node.attrs {
+            if paint_attributes().contains(&key.as_str()) {
+                match theme.resolve(value, key == "fill", lookup) {
+                    Ok(Paint::Value(resolved)) => {
+                        if let Some(css) = resolved.themed {
+                            themed.push(format!("{key}:{css}"));
+                        }
+                        *value = resolved.literal;
+                    }
+                    Ok(Paint::Keep) => {}
+                    Err(paint) => error = error.take().or(Some(paint)),
+                }
+            } else if key == "style" {
+                match themed_style(theme, value, lookup) {
+                    Ok(style) => *value = style,
+                    Err(paint) => error = error.take().or(Some(paint)),
+                }
+            }
+        }
+        // Page variables reach paints through style declarations.
+        if !themed.is_empty() {
+            let style = match node.get("style") {
+                Some(existing) if !existing.is_empty() => {
+                    format!("{};{existing}", themed.join(";"))
+                }
+                _ => themed.join(";"),
+            };
+            node.set("style", style);
+        }
+    });
+    error.map_or(Ok(()), Err)
+}
+
 /// The state an instance starts a scene in while it plays, from `ends`, and the one it ends it in
 /// once it is over.
 fn end_state<T: Clone>(ends: Option<&(Option<T>, Option<T>)>, playing: bool) -> Option<T> {
@@ -2787,15 +2829,7 @@ impl<'a> Compositor<'a> {
             return self.transfer_into(index, step);
         }
         if step.animation == CAMERA {
-            let [name] = step.targets.as_slice() else {
-                return Err(BuildError::TargetCount {
-                    scene,
-                    animation: CAMERA.to_owned(),
-                    got: step.targets.len(),
-                    expected: "1".to_owned(),
-                });
-            };
-            let target = self.find_instance(index, name)?;
+            let target = self.sole_target(index, step)?;
             self.camera_steps.push((index, target, step.clone()));
             return Ok(());
         }
@@ -2846,12 +2880,7 @@ impl<'a> Compositor<'a> {
         };
         animation
             .apply(&mut context)
-            .map_err(|error| BuildError::Animation {
-                scene,
-                step: index,
-                animation: step.animation.clone(),
-                message: error.0,
-            })?;
+            .map_err(|error| self.step_error(index, &step.animation, error.0))?;
         let mut output = context.out;
         for (_, channel) in &mut output.channels {
             channel.step = Some(position);
@@ -2877,12 +2906,7 @@ impl<'a> Compositor<'a> {
             warnings,
             notes,
         } = output;
-        let failure = |message: String| BuildError::Animation {
-            scene: self.scene.clone(),
-            step: index,
-            animation: step.animation.clone(),
-            message,
-        };
+        let failure = |message| self.step_error(index, &step.animation, message);
         let slot_of = |path: &TargetPath| {
             let slot = slot_for(indices, overlay_base, path);
             match &slot {
@@ -3112,7 +3136,6 @@ impl<'a> Compositor<'a> {
         owner: &str,
         slots: &BTreeMap<String, String>,
     ) -> Result<(), BuildError> {
-        let mut error = None;
         let mut unbound = BTreeSet::new();
         let theme = self.theme;
         let slot = |name: &str| -> String {
@@ -3123,39 +3146,7 @@ impl<'a> Compositor<'a> {
         };
         let slot_cell = std::cell::RefCell::new(slot);
         let lookup = |name: &str| (slot_cell.borrow_mut())(name);
-        element.walk_mut(&mut |node| {
-            let mut themed = Vec::new();
-            for (key, value) in &mut node.attrs {
-                if paint_attributes().contains(&key.as_str()) {
-                    match theme.resolve(value, key == "fill", &lookup) {
-                        Ok(Paint::Value(resolved)) => {
-                            if let Some(css) = resolved.themed {
-                                themed.push(format!("{key}:{css}"));
-                            }
-                            *value = resolved.literal;
-                        }
-                        Ok(Paint::Keep) => {}
-                        Err(paint) => error = error.take().or(Some(paint)),
-                    }
-                } else if key == "style" {
-                    match themed_style(theme, value, &lookup) {
-                        Ok(style) => *value = style,
-                        Err(paint) => error = error.take().or(Some(paint)),
-                    }
-                }
-            }
-            // the page's role variables reach a paint only through a style declaration
-            if !themed.is_empty() {
-                let style = match node.get("style") {
-                    Some(existing) if !existing.is_empty() => {
-                        format!("{};{existing}", themed.join(";"))
-                    }
-                    _ => themed.join(";"),
-                };
-                node.set("style", style);
-            }
-        });
-        if let Some(error) = error {
+        if let Err(error) = resolve_paints(element, theme, &lookup) {
             return Err(BuildError::Paint {
                 scene: self.scene.clone(),
                 instance: owner.to_owned(),
@@ -3820,7 +3811,7 @@ impl<'a> Compositor<'a> {
     /// part's siblings and shown while it is turned over, the part itself hidden meanwhile, so a
     /// folded panel lands on top.
     fn add_turnovers(&self, root: &mut Element, tracks: &mut BTreeMap<String, Track>) {
-        let samples = self.sample_times();
+        let samples = self.sample_times(20.0);
         for placed in &self.instances {
             for part in &placed.asset.info().parts {
                 let id = part_id(&placed.key, &part.name);
@@ -3942,16 +3933,14 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    fn sample_times(&self) -> Vec<f64> {
-        let steps = (self.duration * 20.0).ceil().max(1.0);
-        debug_assert!(
-            steps < f64::from(u32::MAX),
-            "scene durations are seconds to minutes"
-        );
+    /// Evenly spaced instants with at most one million intervals.
+    fn sample_times(&self, per_second: f64) -> Vec<f64> {
+        let steps = (self.duration * per_second).ceil().clamp(1.0, 1e6);
+        debug_assert!(steps.is_finite(), "scene durations are finite");
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "positive whole number below u32::MAX"
+            reason = "a whole number clamped to 1..=1e6"
         )]
         let count = steps as u32;
         (0..=count)
@@ -3963,12 +3952,7 @@ impl<'a> Compositor<'a> {
     fn parent_frame(&self, index: usize, time: f64, pose: &dyn Fn(&Slot, f64) -> Pose) -> Frame {
         match &self.instances[index].mount {
             None => Frame::SCENE,
-            Some(Mount {
-                parent,
-                part: Some(part),
-                ..
-            }) => self.part_frame(*parent, part, time, pose),
-            Some(mount) => self.frame(mount.parent, time, pose),
+            Some(mount) => self.part_frame(mount.parent, mount.part.as_deref(), time, pose),
         }
     }
 
@@ -3976,12 +3960,15 @@ impl<'a> Compositor<'a> {
     fn part_frame(
         &self,
         index: usize,
-        part: &str,
+        part: Option<&str>,
         time: f64,
         pose: &dyn Fn(&Slot, f64) -> Pose,
     ) -> Frame {
-        let info = self.instances[index].asset.info();
         let mut frame = self.frame(index, time, pose);
+        let Some(part) = part else {
+            return frame;
+        };
+        let info = self.instances[index].asset.info();
         for name in self.part_chain(index, part).into_iter().rev() {
             let (pivot, axis) = info
                 .part(&name)
@@ -3991,18 +3978,24 @@ impl<'a> Compositor<'a> {
         frame
     }
 
-    /// Swaps a step's target, attached or carrying the part the step names, for a free instance.
-    fn release(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
-        let scene = self.scene.clone();
+    /// Finds the only target of a step.
+    fn sole_target(&self, index: usize, step: &StepSpec) -> Result<usize, BuildError> {
         let [name] = step.targets.as_slice() else {
             return Err(BuildError::TargetCount {
-                scene,
-                animation: RELEASE.to_owned(),
+                scene: self.scene.clone(),
+                animation: step.animation.clone(),
                 got: step.targets.len(),
                 expected: "1".to_owned(),
             });
         };
-        let target = self.find_instance(index, name)?;
+        self.find_instance(index, name)
+    }
+
+    /// Swaps a step's target, attached or carrying the part the step names, for a free instance.
+    fn release(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
+        let scene = self.scene.clone();
+        let target = self.sole_target(index, step)?;
+        let name = &self.instances[target].spec.id;
         let fail = |error| BuildError::Release {
             scene: scene.clone(),
             step: index,
@@ -4126,10 +4119,7 @@ impl<'a> Compositor<'a> {
         let mount = Mount::on(info, container, "inside", true).ok_or_else(|| missing("inside"))?;
         let (start, end) = (step.start, step.end);
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
-        let holder = match &mount.part {
-            Some(part) => self.part_frame(container, part, start, &pose),
-            None => self.frame(container, start, &pose),
-        };
+        let holder = self.part_frame(container, mount.part.as_deref(), start, &pose);
         let landed = self.frame(item, if animation == CONTAIN { start } else { end }, &pose);
         if landed.opacity > holder.opacity * (1.0 + 1e-9) {
             return Err(fail(PlaceError::TransparentContainer));
@@ -4296,10 +4286,12 @@ impl<'a> Compositor<'a> {
                 error,
             };
             let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
-            let holder = match &transfer.part {
-                Some(part) => self.part_frame(transfer.container, part, transfer.start, &pose),
-                None => self.frame(transfer.container, transfer.start, &pose),
-            };
+            let holder = self.part_frame(
+                transfer.container,
+                transfer.part.as_deref(),
+                transfer.start,
+                &pose,
+            );
             if transfer.item_opacity > holder.opacity * (1.0 + 1e-9) {
                 return Err(fail(PlaceError::TransparentContainer));
             }
@@ -4407,7 +4399,7 @@ impl<'a> Compositor<'a> {
             self.check_still(step, &id, &slots, &riders, time)?;
         }
         let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
-        let world = self.part_frame(target, part, time, &pose);
+        let world = self.part_frame(target, Some(part), time, &pose);
         let (placement, root_pose) = free_pose(&world, asset.info());
         let source = &self.instances[target].spec;
         let spec = InstanceSpec {
@@ -4753,7 +4745,7 @@ impl<'a> Compositor<'a> {
         pose: &dyn Fn(&Slot, f64) -> Pose,
         kept: &dyn Fn(usize) -> bool,
     ) -> Vec<(Container<'a>, bool)> {
-        let samples = self.sample_times();
+        let samples = self.sample_times(20.0);
         let containers: Vec<(Container<'a>, bool)> = (0..self.instances.len())
             .filter(|&index| !self.undrawn(index))
             .filter_map(|index| self.container(index))
@@ -4906,7 +4898,7 @@ impl<'a> Compositor<'a> {
                     self.instances[*owner].asset.info().pivot,
                 ),
                 Slot::Part(owner, name) if self.carries(slot, index) => (
-                    self.part_frame(*owner, name, time, pose).affine,
+                    self.part_frame(*owner, Some(name), time, pose).affine,
                     self.instances[*owner]
                         .asset
                         .info()
@@ -4977,15 +4969,12 @@ impl<'a> Compositor<'a> {
     /// Scene frame of the asset units the `liquid` part of instance `index` is posed in, its own
     /// pose left out.
     fn holder_frame(&self, index: usize, time: f64, pose: &dyn Fn(&Slot, f64) -> Pose) -> Affine {
-        match self.instances[index]
+        let part = self.instances[index]
             .asset
             .info()
             .part(LIQUID_PART)
-            .and_then(|part| part.within.as_deref())
-        {
-            Some(within) => self.part_frame(index, within, time, pose).affine,
-            None => self.frame(index, time, pose).affine,
-        }
+            .and_then(|part| part.within.as_deref());
+        self.part_frame(index, part, time, pose).affine
     }
 
     /// Area the liquid the instance `indices[target]` holds and the bodies lying in it take at a
@@ -5059,22 +5048,6 @@ impl<'a> Compositor<'a> {
                     extract: liquid.and_then(|liquid| liquid.extract.clone()),
                 }
             })
-    }
-
-    /// Instants the liquids are keyed at, evenly through the scene.
-    fn key_times(&self) -> Vec<f64> {
-        const KEYS_PER_SECOND: f64 = 30.0;
-        let steps = (self.duration * KEYS_PER_SECOND).ceil().clamp(1.0, 1e6);
-        debug_assert!(steps.is_finite(), "scene durations are finite");
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a whole number clamped to 1..=1e6"
-        )]
-        let count = steps as u32;
-        (0..=count)
-            .map(|key| self.duration * f64::from(key) / f64::from(count))
-            .collect()
     }
 
     /// Outlines of the liquid of every container that sloshes or has a mouth, of every container
@@ -5442,7 +5415,7 @@ impl<'a> Compositor<'a> {
         let frame = hull
             .part
             .as_deref()
-            .map_or(frame, |part| self.part_frame(index, part, time, pose));
+            .map_or(frame, |part| self.part_frame(index, Some(part), time, pose));
         let unscaled = static_scale.recip();
         let stroke = hull
             .stroke
@@ -5580,7 +5553,7 @@ impl<'a> Compositor<'a> {
     }
 
     fn check_bounds(&mut self) {
-        let times = self.sample_times();
+        let times = self.sample_times(20.0);
         let mut found = Vec::new();
         let tracks = self.slot_tracks();
         let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
@@ -5832,5 +5805,33 @@ impl<'a> Compositor<'a> {
                     .any(|placed| &placed.name == candidate)
             })
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_samples_bound_long_deserialized_durations() {
+        let registry = Registry::standard();
+        let theme = Theme::new(serde_json::from_str(r##"{"roles":{"ink":{"color":"#000000"},"paper":{"color":"#ffffff"}},"min_delta_e":0}"##).unwrap()).unwrap();
+        for seconds in [50_001, 1_000_000_000_000] {
+            let duration = Duration::from_secs(seconds);
+            let builder = SceneBuilder::new(
+                "long",
+                Rect::new(0.0, 0.0, 100.0, 100.0),
+                duration,
+                &registry,
+                &theme,
+            );
+            let spec: SceneSpec =
+                serde_json::from_str(&serde_json::to_string(&builder.spec).unwrap()).unwrap();
+            let compositor = Compositor::new(&spec, &registry, &theme, None).unwrap();
+            let samples = compositor.sample_times(20.0);
+            assert_eq!(samples.len(), 1_000_001);
+            assert_eq!(samples.first(), Some(&0.0));
+            assert_eq!(samples.last(), Some(&duration.as_secs_f64()));
+        }
     }
 }
