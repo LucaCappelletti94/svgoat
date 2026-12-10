@@ -2172,21 +2172,27 @@ mod tests {
     }
 
     #[test]
-    fn bodies_drawn_touching_stay_in_contact_when_one_is_released() {
+    fn bodies_drawn_touching_stay_in_contact_when_one_is_released_or_broken_off() {
         for (gap, excluded) in [(1e-14, false), (-1e-14, false), (-0.5, true)] {
-            let mut world = World::default();
-            let mut released = resting(
-                Point::default(),
-                false,
-                vec![square(Point::new(0.0, 2.0 + gap), 1.0)],
-            );
-            released.group = 1;
-            world.bodies.extend([
-                resting(Point::default(), false, vec![square(Point::default(), 1.0)]),
-                released,
-            ]);
-            world.exclude_overlapping(&[1]);
-            assert_eq!(world.excluded.contains(&(0, 1)), excluded, "{gap}");
+            for among in [false, true] {
+                let mut world = World::default();
+                let mut released = resting(
+                    Point::default(),
+                    false,
+                    vec![square(Point::new(0.0, 2.0 + gap), 1.0)],
+                );
+                released.group = 1;
+                world.bodies.extend([
+                    resting(Point::default(), false, vec![square(Point::default(), 1.0)]),
+                    released,
+                ]);
+                if among {
+                    world.exclude_among(&[0, 1]);
+                } else {
+                    world.exclude_overlapping(&[1]);
+                }
+                assert_eq!(world.excluded.contains(&(0, 1)), excluded, "{gap} {among}");
+            }
         }
     }
 
