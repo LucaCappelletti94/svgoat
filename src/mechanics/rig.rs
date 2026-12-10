@@ -1127,7 +1127,8 @@ mod tests {
             let asset = SvgAsset::parse(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
 <circle id="anchor-origin" cx="120" cy="220" r="1"/>
-<rect x="1e17" y="0" width="12" height="12" fill="role:ink"/></svg>"#,
+<rect x="1e17" y="0" width="12" height="12" fill="role:ink"/>
+<rect x="0" y="1e17" width="12" height="12" fill="role:ink"/></svg>"#,
             )
             .expect("The drawing parses.");
             let mut world = World::default();
