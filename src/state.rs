@@ -55,6 +55,20 @@ impl Default for PartState {
 }
 
 impl PartState {
+    /// Whether the transform differs from identity beyond the mechanics tolerance.
+    pub(crate) fn is_transformed(&self) -> bool {
+        [
+            self.translate_x,
+            self.translate_y,
+            self.rotate,
+            self.skew_x,
+            self.scale_x - 1.0,
+            self.scale_y - 1.0,
+        ]
+        .iter()
+        .any(|value| value.abs() > 1e-9)
+    }
+
     /// One constant absolute channel per property away from the drawing.
     pub(crate) fn channels(&self) -> impl Iterator<Item = Channel> {
         let identity = Self::default();

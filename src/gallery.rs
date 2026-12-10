@@ -5,10 +5,7 @@ use std::fmt::Write as _;
 
 use crate::{
     Animation, Asset, Diagnostic, Join, MoveFade, RenderCtx, Scene, Sequence, Svg, Theme,
-    playlist::Playlist,
-    state::SceneState,
-    theme::{Paint, PaintError},
-    xml::Element,
+    playlist::Playlist, scene::resolve_paints, state::SceneState, theme::PaintError, xml::Element,
 };
 
 /// One generated file with a relative path.
@@ -223,7 +220,7 @@ impl Gallery {
         let mut body = String::from("<div class=\"states\">");
         for (index, state) in states.iter().enumerate() {
             let mut drawing = asset.render_state(state);
-            resolve_paints(&mut drawing, theme)?;
+            resolve_paints(&mut drawing, theme, &|_| String::from(UNBOUND_SLOT))?;
             if index == shown {
                 drawing = Element::new("g").with("id", "drawing").child(drawing);
             }
@@ -550,47 +547,39 @@ const SCRIPT: &str = "const search=document.getElementById(\"search\"),empty=doc
 /// Role token drawn for colour slots in asset previews, where no instance binds them.
 const UNBOUND_SLOT: &str = "ink/25";
 
-fn resolve_paints(drawing: &mut Element, theme: &Theme) -> Result<(), PaintError> {
-    let mut failure = None;
-    drawing.walk_mut(&mut |element| {
-        for (attribute, value) in &mut element.attrs {
-            if crate::asset::paint_attributes().contains(&attribute.as_str()) {
-                match theme.resolve(value, attribute == "fill", &|_| String::from(UNBOUND_SLOT)) {
-                    Ok(Paint::Value(resolved)) => *value = resolved.literal,
-                    Ok(Paint::Keep) => (),
-                    Err(error) => failure = Some(error),
-                }
-            } else if attribute == "style" {
-                let mut resolved = String::new();
-                for declaration in value.split(';').filter(|text| !text.trim().is_empty()) {
-                    if let Some((key, paint)) = declaration.split_once(':') {
-                        let key = key.trim();
-                        let paint = if crate::asset::paint_attributes().contains(&key) {
-                            match theme
-                                .resolve(paint, key == "fill", &|_| String::from(UNBOUND_SLOT))
-                            {
-                                Ok(Paint::Value(value)) => value.literal,
-                                Ok(Paint::Keep) => paint.to_owned(),
-                                Err(error) => {
-                                    failure = Some(error);
-                                    paint.to_owned()
-                                }
-                            }
-                        } else {
-                            paint.to_owned()
-                        };
-                        let _ = write!(resolved, "{key}:{paint};");
-                    }
-                }
-                *value = resolved;
-            }
-        }
-    });
-    failure.map_or(Ok(()), Err)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Supplies the base roles for paint previews.
+    fn paint_theme() -> Theme {
+        Theme::new(serde_json::from_str(r##"{"roles":{"ink":{"color":"#000000"},"paper":{"color":"#ffffff"}},"min_delta_e":0}"##).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn gallery_paints_preserve_theme_variables() {
+        let mut drawing = Element::new("rect");
+        drawing.set("fill", "role:ink");
+        drawing.set("style", "stroke:role:paper");
+        resolve_paints(&mut drawing, &paint_theme(), &|_| {
+            String::from(UNBOUND_SLOT)
+        })
+        .unwrap();
+        let style = drawing.get("style").unwrap();
+        assert!(style.contains("var(--svgoat-ink"));
+        assert!(style.contains("var(--svgoat-paper"));
+    }
+
+    #[test]
+    fn gallery_paints_report_first_error() {
+        let mut drawing = Element::new("g");
+        drawing.set("fill", "role:missing-first");
+        drawing.set("stroke", "role:missing-last");
+        assert!(matches!(
+            resolve_paints(&mut drawing, &paint_theme(), &|_| String::from(UNBOUND_SLOT)),
+            Err(PaintError::UnknownRole(role)) if role == "missing-first"
+        ));
+    }
 
     #[test]
     fn gallery_escapes_titles_card_names_and_tags() {

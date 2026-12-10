@@ -724,6 +724,16 @@ impl<'a> Compositor<'a> {
         }
     }
 
+    /// An animation failure at one scene step.
+    pub(super) fn step_error(&self, index: usize, animation: &str, message: String) -> BuildError {
+        BuildError::Animation {
+            scene: self.scene.clone(),
+            step: index,
+            animation: animation.to_owned(),
+            message,
+        }
+    }
+
     /// Whether instance `index` starts the scene free of its keys, as the scene it continues left
     /// it.
     fn starts_free(&self, index: usize) -> bool {
@@ -773,12 +783,7 @@ impl<'a> Compositor<'a> {
 
     /// Records the break of a `fragment` step.
     pub(super) fn fragment(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
-        let fail = |message: String| BuildError::Animation {
-            scene: self.scene.clone(),
-            step: index,
-            animation: FRAGMENT.to_owned(),
-            message,
-        };
+        let fail = |message| self.step_error(index, FRAGMENT, message);
         let energy = match step.params.get("energy") {
             Some(ParamValue::Number(value)) if value.is_finite() && *value > 0.0 => *value,
             _ => return Err(fail("`energy` needs a positive number".to_owned())),
@@ -799,6 +804,7 @@ impl<'a> Compositor<'a> {
             return Err(fail("it names no instance".to_owned()));
         }
         for name in &step.targets {
+            let fail = |message| self.step_error(index, FRAGMENT, message);
             let target = self.find_instance(index, name)?;
             if !self.modelled(target) {
                 return Err(fail(format!("`{name}` is not modelled as a rigid body")));
@@ -828,12 +834,7 @@ impl<'a> Compositor<'a> {
 
     /// Records the wind of a `wind` step.
     pub(super) fn wind(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
-        let fail = |message: String| BuildError::Animation {
-            scene: self.scene.clone(),
-            step: index,
-            animation: WIND.to_owned(),
-            message,
-        };
+        let fail = |message| self.step_error(index, WIND, message);
         let number = |name: &str| match step.params.get(name) {
             None => Ok(None),
             Some(ParamValue::Number(value)) if value.is_finite() => Ok(Some(*value)),
@@ -866,15 +867,8 @@ impl<'a> Compositor<'a> {
 
     /// Records the pull of a `pull` step.
     pub(super) fn pull(&mut self, index: usize, step: &StepSpec) -> Result<(), BuildError> {
-        let [name] = step.targets.as_slice() else {
-            return Err(BuildError::TargetCount {
-                scene: self.scene.clone(),
-                animation: PULL.to_owned(),
-                got: step.targets.len(),
-                expected: "1".to_owned(),
-            });
-        };
-        let target = self.find_instance(index, name)?;
+        let target = self.sole_target(index, step)?;
+        let name = &self.instances[target].spec.id;
         let fail = |error| BuildError::Pull {
             scene: self.scene.clone(),
             step: index,
@@ -960,19 +954,12 @@ impl<'a> Compositor<'a> {
             if scaled(placed.spec.pose.scale_x, placed.spec.pose.scale_y) {
                 return Err(self.mechanics_error(source, MechanicsError::Scaled));
             }
-            if let Some((name, _)) = placed.spec.parts.iter().find(|(name, pose)| {
-                !self.liquid_part(source, name)
-                    && [
-                        pose.translate_x,
-                        pose.translate_y,
-                        pose.rotate,
-                        pose.skew_x,
-                        pose.scale_x - 1.0,
-                        pose.scale_y - 1.0,
-                    ]
-                    .iter()
-                    .any(|value| value.abs() > 1e-9)
-            }) {
+            if let Some((name, _)) = placed
+                .spec
+                .parts
+                .iter()
+                .find(|(name, pose)| !self.liquid_part(source, name) && pose.is_transformed())
+            {
                 return Err(self.mechanics_error(source, MechanicsError::KeyedPart(name.clone())));
             }
         }
@@ -1322,7 +1309,7 @@ impl<'a> Compositor<'a> {
                 })
             })
             .collect();
-        let keys = self.key_times();
+        let keys = self.sample_times(30.0);
         let mut flow = Flow::new(&sloshed, 0.0, keys.len());
         flow.record(&sloshed, keys[0]);
         let mut liquid_states: Vec<Vec<Moment>> = (0..sloshed.len())
@@ -1421,11 +1408,12 @@ impl<'a> Compositor<'a> {
                 .get(struck)
                 .filter(|next| next.time <= time + 1e-9)
             {
-                let fail = |message: &str| BuildError::Animation {
-                    scene: self.scene.clone(),
-                    step: next.step,
-                    animation: FRAGMENT.to_owned(),
-                    message: format!("`{}` {message}", self.instances[next.target].spec.id),
+                let fail = |message: &str| {
+                    self.step_error(
+                        next.step,
+                        FRAGMENT,
+                        format!("`{}` {message}", self.instances[next.target].spec.id),
+                    )
                 };
                 let (rigged, part) = self
                     .model
