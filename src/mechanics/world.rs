@@ -1240,15 +1240,38 @@ impl World {
         }
     }
 
-    /// Puts each free group inside a container once its outline passes the container's opening
-    /// while all of it lies over the mouth, or once the centre of mass of one of its bodies
-    /// crosses the mouth this frame, as for a group straddling the rim.
+    /// Puts each free group lying in a container as the world stands inside it.
+    pub(crate) fn contain(&mut self) {
+        let here: Vec<Point> = self
+            .bodies
+            .iter()
+            .map(|body| body.placing.position)
+            .collect();
+        self.enter_containers(&here);
+    }
+
+    /// Puts each free group inside a container once its outline passes the container's opening,
+    /// every point of it past the opening lying in the inside or sunk into the container and every
+    /// other point over the mouth, or once the centre of mass of one of its bodies crosses the
+    /// mouth this frame, as for a group straddling the rim.
     fn enter_containers(&mut self, before: &[Point]) {
         for (index, container) in self.containers.iter().enumerate() {
             let (corners, (left, right, normal)) = container.placed(&self.bodies);
             let (span, owner) = (sub(right, left), self.bodies[container.body].group);
             let past = |point: Point| dot(sub(point, left), normal);
-            let inside = |point: Point| beyond(&corners, container.opening, point).is_none();
+            let sunk = |point: Point| {
+                self.bodies
+                    .iter()
+                    .filter(|body| body.group == owner)
+                    .any(|body| {
+                        let drawn = turned(sub(point, body.placing.position), -body.placing.angle);
+                        body.hulls
+                            .iter()
+                            .any(|hull| super::rig::inside([hull.as_slice()], drawn))
+                    })
+            };
+            let inside =
+                |point: Point| beyond(&corners, container.opening, point).is_none() || sunk(point);
             let over = |point: Point| {
                 let along = dot(sub(point, left), span);
                 (-1e-9..=dot(span, span) + 1e-9).contains(&along)
@@ -1275,7 +1298,7 @@ impl World {
                     let point = candidate.placing.apply(*drawn);
                     let through = past(point) > 0.0;
                     *passed |= through;
-                    *clean &= over(point) && (!through || inside(point));
+                    *clean &= if through { inside(point) } else { over(point) };
                 }
             }
             entering.extend(

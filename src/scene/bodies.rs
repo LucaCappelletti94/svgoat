@@ -339,14 +339,52 @@ pub(super) fn bend(drawing: &mut Element, bends: &[Bend]) {
     });
 }
 
-/// Groups that went into a container or out of one at the end of a frame.
+/// Groups that went into a container or out of one as the scene starts or at the end of a frame.
 struct Crossing {
-    /// Seconds at the end of that frame.
+    /// Seconds then.
     time: f64,
     /// Where every body was then.
     placings: Vec<Placing>,
     /// Each group that crossed, with the container it is in from then on, if any.
     moved: Vec<(usize, Option<usize>)>,
+}
+
+impl Crossing {
+    /// The groups of `world` that went into a container or out of one at `time` since `inside`
+    /// held them, which it updates, leaving out each group whose whole drawing broke in `broke`.
+    fn since(
+        world: &World,
+        broke: &[Broke],
+        inside: &mut BTreeMap<usize, usize>,
+        time: f64,
+    ) -> Option<Self> {
+        let now: BTreeMap<usize, usize> = world
+            .bodies
+            .iter()
+            .filter_map(|body| Some((body.group, body.contained?)))
+            .collect();
+        let gone: BTreeSet<usize> = broke
+            .iter()
+            .filter(|broke| broke.part.is_none())
+            .map(|broke| broke.owner)
+            .collect();
+        let moved: Vec<(usize, Option<usize>)> = inside
+            .keys()
+            .filter(|group| !now.contains_key(group) && !gone.contains(group))
+            .map(|&group| (group, None))
+            .chain(
+                now.iter()
+                    .filter(|(group, container)| inside.get(group) != Some(container))
+                    .map(|(&group, &container)| (group, Some(container))),
+            )
+            .collect();
+        *inside = now;
+        (!moved.is_empty()).then(|| Self {
+            time,
+            placings: world.bodies.iter().map(|body| body.placing).collect(),
+            moved,
+        })
+    }
 }
 
 /// How the model draws one instance.
@@ -735,8 +773,8 @@ impl Compositor<'_> {
 
     /// Steps the bodies of every modelled instance and the grains of every mass among the first
     /// `entry` through the scene and writes how they move into the channels of their instances,
-    /// the copies inside containers they fall into, the outlines of what bends and the elements
-    /// of each grain.
+    /// the copies inside containers they lie in or fall into, the outlines of what bends and the
+    /// elements of each grain.
     #[expect(
         clippy::too_many_lines,
         reason = "one pass from the steps' events to the written keys"
@@ -1174,6 +1212,15 @@ impl Compositor<'_> {
                 shot = Some((placings(&world), grain_places(&world)));
                 struck += 1;
             }
+            if frame == 0 {
+                world.contain();
+                crossings.extend(Crossing::since(
+                    &world,
+                    &shards.broke,
+                    &mut inside_before,
+                    time,
+                ));
+            }
             let end = boundary(frame + 1);
             let mut saved = (!shards.breakers.is_empty()).then(|| world.clone());
             world.frame(time, end - time, frame);
@@ -1226,36 +1273,12 @@ impl Compositor<'_> {
                     }
                 }
             }
-            let inside_now: BTreeMap<usize, usize> = world
-                .bodies
-                .iter()
-                .filter_map(|body| Some((body.group, body.contained?)))
-                .collect();
-            let gone: BTreeSet<usize> = shards
-                .broke
-                .iter()
-                .filter(|broke| broke.part.is_none())
-                .map(|broke| broke.owner)
-                .collect();
-            let moved: Vec<(usize, Option<usize>)> = inside_before
-                .keys()
-                .filter(|group| !inside_now.contains_key(group) && !gone.contains(group))
-                .map(|&group| (group, None))
-                .chain(
-                    inside_now
-                        .iter()
-                        .filter(|(group, container)| inside_before.get(group) != Some(container))
-                        .map(|(&group, &container)| (group, Some(container))),
-                )
-                .collect();
-            if !moved.is_empty() {
-                crossings.push(Crossing {
-                    time: end,
-                    placings: placings(&world),
-                    moved,
-                });
-            }
-            inside_before = inside_now;
+            crossings.extend(Crossing::since(
+                &world,
+                &shards.broke,
+                &mut inside_before,
+                end,
+            ));
             if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {
                 snapshots.push((end, placings(&world)));
                 grain_snapshots.push(grain_places(&world));
