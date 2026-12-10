@@ -681,6 +681,9 @@ pub enum MechanicsError {
     /// It breaks, though it holds an inside, which its pieces cannot share.
     #[error("it breaks, though it holds an inside, which its pieces cannot share")]
     FractureContainer,
+    /// It breaks, though it paints no area.
+    #[error("it breaks, though it paints no area")]
+    FractureEmpty,
     /// A part breaks, though it bends, swings or holds a part moving on its own.
     #[error("part `{0}` breaks, though it bends, swings or holds a part moving on its own")]
     PartFractureJointed(String),
@@ -692,6 +695,9 @@ pub enum MechanicsError {
         "part `{0}` breaks, though it holds the inside of its instance, which its pieces cannot share"
     )]
     PartFractureContainer(String),
+    /// A part states a fracture while painting no area.
+    #[error("part `{0}` states a fracture but paints no area")]
+    PartFractureEmpty(String),
     /// A `release` step cuts free a part that broke before.
     #[error("part `{0}` is released after it broke into pieces")]
     ReleasedBroken(String),

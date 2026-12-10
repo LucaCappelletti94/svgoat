@@ -1,7 +1,6 @@
 //! The model of bodies of the instances that state [`Mechanics`], worked out once every step is
 //! applied and written as the channels and outlines that draw it.
 
-use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
@@ -157,11 +156,10 @@ struct Broke {
 enum Struck {
     /// It breaks into pieces.
     Broke(Break),
-    /// It turns into the grains of the mass at index `mass` of the seeded masses, of `orders` in
-    /// that mass, the cracks between them taking `consumed`.
+    /// It turns into `count` grains of mass `mass`, the cracks taking `consumed`.
     Ground {
         mass: usize,
-        orders: Range<usize>,
+        count: usize,
         consumed: f64,
     },
 }
@@ -535,6 +533,9 @@ impl Compositor<'_> {
         }
         for name in &step.targets {
             let target = self.find_instance(index, name)?;
+            if !self.modelled(target) {
+                return Err(fail(format!("`{name}` is not modelled as a rigid body")));
+            }
             let breaks = self.instances[target]
                 .spec
                 .mechanics
@@ -1824,7 +1825,7 @@ impl<'a> Compositor<'a> {
         };
         (consumed <= energy && !halvable()).then_some(Struck::Ground {
             mass,
-            orders,
+            count: orders.len(),
             consumed,
         })
     }
@@ -1842,12 +1843,12 @@ impl<'a> Compositor<'a> {
     ) -> Result<Vec<usize>, BuildError> {
         match struck {
             Struck::Broke(broken) => self.shatter(world, rigs, shards, body, &broken.cells, time),
-            Struck::Ground { mass, orders, .. } => {
+            Struck::Ground { mass, count, .. } => {
                 let (owner, part) = shards
                     .breakers
                     .remove(&body)
                     .expect("only a breakable body turns into grains");
-                seeded[mass].grind(world, body, orders, time);
+                seeded[mass].grind(world, body, count, time);
                 world.retire(body);
                 shards.broke.push(Broke { owner, part, time });
                 Ok(Vec::new())

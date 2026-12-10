@@ -745,6 +745,16 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             }
         }
     }
+    for (part, region) in &rig.regions {
+        if mechanics.fracture_of(part.as_deref()).is_some()
+            && super::fracture::painted(&hulls[region.bodies[0] - base]) <= 0.0
+        {
+            return Err(part.clone().map_or(
+                MechanicsError::FractureEmpty,
+                MechanicsError::PartFractureEmpty,
+            ));
+        }
+    }
 
     // Where each body sits when nothing is painted on it.
     let mut fallback = vec![placement.apply(info.pivot); count];

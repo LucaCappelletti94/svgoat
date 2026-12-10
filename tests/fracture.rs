@@ -1218,3 +1218,123 @@ fn grit_falling_into_a_beaker_grinds_into_the_powder_of_its_mass_there() {
         surface(powder.len() - 1)
     );
 }
+
+#[test]
+fn a_fragment_step_on_a_mass_with_a_part_fracture_fails() {
+    let mass = InstanceSpec::new("dust", "grain", [40.0, 400.0])
+        .grains(Grains::new(0))
+        .mechanics(Mechanics::default().part_fracture("chunk", Fracture::new(TOUGHNESS, 4.0)));
+    assert!(
+        on_slab(
+            1,
+            vec![mass],
+            &[(
+                "fragment",
+                &["dust"],
+                0.5,
+                0.5,
+                blow().with("part", "chunk")
+            )],
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_mass_with_a_part_fracture_fails_without_a_fragment_step() {
+    let mass = dust_mass()
+        .mechanics(Mechanics::default().part_fracture("chunk", Fracture::new(TOUGHNESS, 4.0)));
+    assert!(matches!(
+        mechanics_error(&on_slab(1, vec![mass], &[])),
+        Some(("dust", MechanicsError::FracturedGrains))
+    ));
+}
+
+#[test]
+fn a_fracture_painting_nothing_fails_without_hanging() {
+    let fracture = || Fracture::new(TOUGHNESS, 4.0).grinds_into("dust");
+    for (drawing, mechanics, params, expected) in [
+        (
+            r#"<rect x="0" y="0" width="40" height="6" fill="role:ink"/><g id="part-ghost"></g>"#,
+            Mechanics::default().part_fracture("ghost", fracture()),
+            blow().with("part", "ghost"),
+            MechanicsError::PartFractureEmpty("ghost".to_owned()),
+        ),
+        (
+            "",
+            Mechanics::default().fracture(fracture()),
+            blow(),
+            MechanicsError::FractureEmpty,
+        ),
+    ] {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut registry = registry();
+            registry.register_asset(
+                "ghosted",
+                parsed(&format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 6">
+<circle id="anchor-origin" cx="20" cy="3" r="1"/>{drawing}</svg>"#
+                )),
+            );
+            let theme = theme();
+            let built = SceneBuilder::new(
+                "slab",
+                Rect::new(0.0, 0.0, 240.0, 600.0),
+                Duration::from_secs(1),
+                &registry,
+                &theme,
+            )
+            .instance_spec(
+                InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
+            )
+            .instance_spec(dust_mass())
+            .instance_spec(
+                InstanceSpec::new("ghosted", "ghosted", [120.0, 571.0]).mechanics(mechanics),
+            )
+            .step("fragment", &["ghosted"], 0.5, 0.5, params)
+            .build();
+            sender
+                .send(mechanics_error(&built).map(|(_, error)| error.clone()))
+                .ok();
+        });
+        let result = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the build returns");
+        assert_eq!(result, Some(expected));
+    }
+}
+
+#[test]
+fn bodies_ground_in_one_frame_get_distinct_grain_sizes() {
+    let grit_at = |id: &str, position: f64| {
+        InstanceSpec::new(id, "grit", [position, 571.5]).mechanics(
+            Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into("dust")),
+        )
+    };
+    let disc_at = |id: &str, position: f64| {
+        InstanceSpec::new(id, "disc", [position, 257.0])
+            .mechanics(Mechanics::default().density(50.0))
+    };
+    let built = on_slab(
+        2,
+        vec![
+            dust_mass(),
+            grit_at("grit-a", 70.0),
+            grit_at("grit-b", 170.0),
+            disc_at("disc-a", 70.0),
+            disc_at("disc-b", 170.0),
+        ],
+        &[
+            ("release", &["grit-a"], 0.0, 0.0, Params::new()),
+            ("release", &["grit-b"], 0.0, 0.0, Params::new()),
+            ("release", &["disc-a"], 0.0, 0.0, Params::new()),
+            ("release", &["disc-b"], 0.0, 0.0, Params::new()),
+        ],
+    )
+    .expect("The scene builds.");
+    let sizes: Vec<f64> = dust(&built).iter().map(|grain| grain.size).collect();
+    let half = sizes.len() / 2;
+    assert!(half > 0, "{sizes:?}");
+    assert_ne!(sizes[..half], sizes[half..], "{sizes:?}");
+}

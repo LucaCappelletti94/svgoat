@@ -581,7 +581,9 @@ fn holder_of(
 
 /// Fails on the first setting of `mechanics` a mass of grains cannot take.
 fn checked(mechanics: &Mechanics) -> Result<(), MechanicsError> {
-    if mechanics.fracture_of(None).is_some() {
+    if mechanics.fracture_of(None).is_some()
+        || mechanics.parts.values().any(|part| part.fracture.is_some())
+    {
         return Err(MechanicsError::FracturedGrains);
     }
     crate::mechanics::rig::checked(mechanics.gravity, "gravity", |_| true)?;
@@ -719,19 +721,15 @@ impl Seeded {
         }
     }
 
-    /// Adds its next grains, of `orders`, from `time`, in the place of body `body` of `world` and
-    /// moving as it moves there, at the sites [`ground_sites`] gives over its fills, those in
-    /// another body or outside the inside holding `body` taken last.
-    pub(super) fn grind(
-        &mut self,
-        world: &mut World,
-        body: usize,
-        orders: Range<usize>,
-        time: f64,
-    ) {
-        if orders.is_empty() {
+    /// Adds `count` fresh grains from `time` in the place of body `body` of `world` and moving as
+    /// it moves there, at the sites [`ground_sites`] gives over its fills, those in another body
+    /// or outside the inside holding `body` taken last.
+    pub(super) fn grind(&mut self, world: &mut World, body: usize, count: usize, time: f64) {
+        if count == 0 {
             return;
         }
+        let start = self.sizes.len();
+        let orders = start..start + count;
         let placed = |placing: &Placing, outlines: &[Vec<Point>]| -> Vec<Vec<Point>> {
             outlines
                 .iter()
@@ -775,7 +773,6 @@ impl Seeded {
         })
         .collect();
         let first = world.granular.grains.len();
-        let start = self.sizes.len();
         self.sizes.extend(orders.map(size_of));
         push_grains(
             world,

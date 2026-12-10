@@ -1559,16 +1559,27 @@ fn a_mass_stating_a_fracture_is_refused() {
         )],
     ] {
         let refused = failure(vec![fractured.clone()], &steps);
-        assert!(
-            matches!(
-                refused,
-                BuildError::Mechanics {
-                    error: MechanicsError::FracturedGrains,
-                    ..
-                }
-            ),
-            "{refused:?}"
-        );
+        if steps.is_empty() {
+            assert!(
+                matches!(
+                    refused,
+                    BuildError::Mechanics {
+                        error: MechanicsError::FracturedGrains,
+                        ..
+                    }
+                ),
+                "{refused:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    refused,
+                    BuildError::Animation { ref animation, ref message, .. }
+                        if animation == "fragment" && message.contains("rigid body")
+                ),
+                "{refused:?}"
+            );
+        }
     }
 }
 
