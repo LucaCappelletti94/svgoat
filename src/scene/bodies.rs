@@ -1,6 +1,7 @@
 //! The model of bodies of the instances that state [`Mechanics`], worked out once every step is
 //! applied and written as the channels and outlines that draw it.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
@@ -13,15 +14,16 @@ use crate::animation::{Placement, parse_easing};
 use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline, transform_scale};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
-use crate::liquid::{Instant, LIQUID_PART, Moment, Sloshing, covered, liquid_corners};
+use crate::liquid::{Flow, LIQUID_PART, Landing, Moment, Push, Sloshing, liquid_corners};
 use crate::mechanics::fracture::{self, Break};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
 use crate::mechanics::world::{
-    Blow, Body, Container, Gust, Holder, Placing, Pool, World, turned, walls,
+    Absorption, Blow, Body, Container, Gust, Placing, Press, World, turned, walls,
 };
 use crate::mechanics::{Bodies, Fracture, JointState, Mechanics};
 use crate::params::{ParamValue, Params};
 use crate::time::Easing;
+use crate::timeline::Pose;
 use crate::timeline::{Basis, Channel, Contour, Key, Outline, Prop, Track};
 use crate::xml::Element;
 
@@ -199,6 +201,8 @@ struct Shards<'a> {
 /// What the steps of a scene ask of the model, and what it gives back for drawing.
 #[derive(Default)]
 pub(super) struct Model {
+    /// Instances in the scene as it enters, before its steps add any.
+    pub(super) entered: usize,
     cuts: Vec<Cut>,
     /// Instances freed of their keys, each with when.
     drops: Vec<(usize, f64)>,
@@ -212,11 +216,12 @@ pub(super) struct Model {
     pub(super) states: BTreeMap<usize, (Option<Bodies>, Option<Bodies>)>,
     /// What the steps ask of the masses of grains and what the model gives back for them.
     pub(super) masses: Masses,
-    /// The liquid of each modelled container, by instance.
+    /// The liquid of each container moved with the bodies, by instance.
     pub(super) liquids: BTreeMap<usize, Modelled>,
 }
 
-/// The liquid of a modelled container at the keys of the model.
+/// The liquid of a container through the scene, as the model of bodies and the liquids stepped
+/// together move it.
 #[derive(Clone)]
 pub(super) struct Modelled {
     /// Times of the keys.
@@ -225,6 +230,166 @@ pub(super) struct Modelled {
     pub(super) sloshing: Sloshing,
     /// How it moves and what it holds at each key.
     pub(super) states: Vec<Moment>,
+    /// Whether the world holds it, lifting and holding back the bodies lying in it.
+    pub(super) held: bool,
+}
+
+/// A liquid held by a modelled container.
+struct Holder {
+    liquid: usize,
+    container: usize,
+    carrier: usize,
+    mass: Option<usize>,
+}
+
+/// The bodies, grains and liquids stepped together, with what happened to them.
+struct Run<'a> {
+    /// Modelled instances among those the scene enters with.
+    sources: Vec<usize>,
+    world: World,
+    rigs: BTreeMap<usize, Rig>,
+    /// Instance and mount of each container of the world.
+    containers: Vec<(usize, Mount)>,
+    seeded: Vec<Seeded>,
+    snapshots: Vec<(f64, Vec<Placing>)>,
+    grain_snapshots: Vec<Vec<(Point, Option<usize>)>>,
+    shards: Shards<'a>,
+    crossings: Vec<Crossing>,
+    /// Instance showing each group of bodies at the end.
+    showing: BTreeMap<usize, usize>,
+    /// Joints that cannot hold what is drawn on them, with their instances.
+    overloaded: Vec<(usize, String)>,
+    /// The liquid of each container moved, by instance.
+    liquids: BTreeMap<usize, Modelled>,
+    /// Area the liquid of each container moved and the bodies lying in it take at the end, in
+    /// the units of its inside, by instance.
+    occupied: BTreeMap<usize, f64>,
+}
+
+/// Placings of every body at the last three frame boundaries stepped, the oldest first.
+struct History {
+    times: [f64; 3],
+    placings: [Vec<Placing>; 3],
+}
+
+impl History {
+    /// The bodies of `world` as they lie now at time zero, the two boundaries before moved back
+    /// at the speeds they move at now.
+    fn new(world: &World) -> Self {
+        let back = |frames: f64| -> Vec<Placing> {
+            let lapse = frames * World::FRAME;
+            world
+                .bodies
+                .iter()
+                .map(|body| Placing {
+                    position: Point::new(
+                        body.placing.position.x - body.velocity.x * lapse,
+                        body.placing.position.y - body.velocity.y * lapse,
+                    ),
+                    angle: body.placing.angle - body.spin * lapse,
+                })
+                .collect()
+        };
+        Self {
+            times: [-2.0 * World::FRAME, -World::FRAME, 0.0],
+            placings: [
+                back(2.0),
+                back(1.0),
+                world.bodies.iter().map(|body| body.placing).collect(),
+            ],
+        }
+    }
+
+    /// Notes the bodies of `world` as they lie at `time`, the boundary after the last noted.
+    fn push(&mut self, time: f64, world: &World) {
+        self.times.rotate_left(1);
+        self.placings.rotate_left(1);
+        self.times[2] = time;
+        self.placings[2].clear();
+        self.placings[2].extend(world.bodies.iter().map(|body| body.placing));
+    }
+
+    /// Placing of `body` at `time` on the parabola through its last three placings noted.
+    fn placing(&self, body: usize, time: f64) -> Placing {
+        let [first, second, third] = self.times;
+        let weights = [
+            (time - second) * (time - third) / ((first - second) * (first - third)),
+            (time - first) * (time - third) / ((second - first) * (second - third)),
+            (time - first) * (time - second) / ((third - first) * (third - second)),
+        ];
+        let mut placing = Placing {
+            position: Point::default(),
+            angle: 0.0,
+        };
+        for (weight, placings) in weights.iter().zip(&self.placings) {
+            let noted = placings[body];
+            placing.position.x += weight * noted.position.x;
+            placing.position.y += weight * noted.position.y;
+            placing.angle += weight * noted.angle;
+        }
+        placing
+    }
+}
+
+/// A body of a modelled instance as its drawing is placed.
+struct Carrier {
+    body: usize,
+    drawn: Point,
+    drawing: Affine,
+}
+
+impl Carrier {
+    /// Map of the drawing of the body as `history` places it at `time`.
+    fn map(&self, history: &History, time: f64) -> Affine {
+        carried(self.drawn, history.placing(self.body, time), self.drawing)
+    }
+}
+
+/// A slot of a modelled instance whose pose the bodies give while they move.
+enum Live {
+    /// The root of an instance placed by the inverse of `unplaced`, turning about `pivot`.
+    Root {
+        carrier: Carrier,
+        unplaced: Affine,
+        pivot: Point,
+    },
+    /// A part turning about `pivot` on its own body, drawn within the part `parent` carries.
+    Part {
+        carrier: Carrier,
+        parent: Carrier,
+        pivot: Point,
+    },
+}
+
+impl Live {
+    /// `posed` with the offset and turn `history` gives at `time`.
+    fn pose(&self, history: &History, time: f64, posed: Pose) -> Pose {
+        let (offset, rotate) = match self {
+            Self::Root {
+                carrier,
+                unplaced,
+                pivot,
+            } => decomposed(carrier.map(history, time).then(unplaced), *pivot),
+            Self::Part {
+                carrier,
+                parent,
+                pivot,
+            } => decomposed(
+                parent
+                    .map(history, time)
+                    .inverse()
+                    .unwrap_or_default()
+                    .then(&carrier.map(history, time)),
+                *pivot,
+            ),
+        };
+        Pose {
+            translate_x: offset.x,
+            translate_y: offset.y,
+            rotate,
+            ..posed
+        }
+    }
 }
 
 /// The mechanics of `mechanics` that bear on part `part` drawn alone as `info`, the part's own
@@ -465,10 +630,74 @@ fn pose_channels(times: &[f64], poses: &[(Point, f64)], start: f64) -> Vec<Chann
     ]
 }
 
-impl Compositor<'_> {
+impl<'a> Compositor<'a> {
     /// Whether instance `index` states mechanics and is no mass of grains.
     pub(super) fn modelled(&self, index: usize) -> bool {
         self.instances[index].spec.mechanics.is_some() && !self.mass(index)
+    }
+
+    /// The slots of each of `sources` whose pose its bodies in `world`, rigged as `rigs` says and
+    /// freed of their keys as `drops` says, give while they move, which are its root unless keys
+    /// move it all through and each part on a body of its own but its `liquid` part.
+    fn live_slots(
+        &self,
+        sources: &[usize],
+        rigs: &BTreeMap<usize, Rig>,
+        world: &World,
+        drops: &[(usize, f64)],
+    ) -> BTreeMap<Slot, Live> {
+        let mut live = BTreeMap::new();
+        for &source in sources {
+            let (rig, placed) = (&rigs[&source], &self.instances[source]);
+            let info = placed.asset.info();
+            let carrier = |body: usize| Carrier {
+                body,
+                drawn: world.bodies[body].drawn,
+                drawing: rig.drawing,
+            };
+            let root = rig.regions[&None].bodies[0];
+            let free = drops.iter().any(|(target, _)| *target == source);
+            let placement = placed.placement.affine();
+            if (rig.anchor.is_some() || free)
+                && let Some(unplaced) = placement.inverse()
+            {
+                live.insert(
+                    Slot::Root(source),
+                    Live::Root {
+                        carrier: carrier(root),
+                        unplaced,
+                        pivot: placement.apply(info.pivot),
+                    },
+                );
+            }
+            for part in &info.parts {
+                if part.name == LIQUID_PART
+                    || placed
+                        .spec
+                        .released
+                        .iter()
+                        .any(|gone| nested(info, &part.name, gone))
+                {
+                    continue;
+                }
+                let body = rig.carriers[&part.name];
+                let parent = part
+                    .within
+                    .as_ref()
+                    .map_or(root, |within| rig.carriers[within]);
+                if body != parent {
+                    live.insert(
+                        Slot::Part(source, part.name.clone()),
+                        Live::Part {
+                            carrier: carrier(body),
+                            parent: carrier(parent),
+                            pivot: part.pivot,
+                        },
+                    );
+                }
+            }
+        }
+        live
     }
 
     /// Adds to `tracks` the outline tracks of the shapes of instance `index`, drawn as `id`, that
@@ -772,29 +1001,55 @@ impl Compositor<'_> {
     }
 
     /// Steps the bodies of every modelled instance and the grains of every mass among the first
-    /// `entry` through the scene and writes how they move into the channels of their instances,
-    /// the copies inside containers they lie in or fall into, the outlines of what bends and the
-    /// elements of each grain.
+    /// `entry` with the liquids of the containers through the scene and writes how they move
+    /// into the channels of their instances, the copies inside containers they lie in or fall
+    /// into, the outlines of what bends and the elements of each grain.
+    pub(super) fn simulate(&mut self, entry: usize) -> Result<(), BuildError> {
+        if let Some(run) = self.stepped(entry, self.duration)? {
+            self.write_run(run, entry);
+        }
+        Ok(())
+    }
+
+    /// Area the liquid of each container moved and the bodies lying in it take at `time`, in the
+    /// units of its inside, as the steps applied so far move them, by instance. Empty when the
+    /// steps so far leave the model of bodies unable to run, which the scene then reports.
+    pub(super) fn occupied_at(&self, time: f64) -> BTreeMap<usize, f64> {
+        self.stepped(self.model.entered, time.max(0.0))
+            .ok()
+            .flatten()
+            .map_or_else(BTreeMap::new, |run| run.occupied)
+    }
+
+    /// The bodies of every modelled instance and the grains of every mass among the first
+    /// `entry` with the liquids of the containers, as the steps applied so far move them,
+    /// stepped together from the start to `until`. Absent when the scene has none of them.
     #[expect(
         clippy::too_many_lines,
-        reason = "one pass from the steps' events to the written keys"
+        reason = "one pass from the steps' events to the stepped world"
     )]
-    pub(super) fn simulate(&mut self, entry: usize) -> Result<(), BuildError> {
+    fn stepped(&self, entry: usize, until: f64) -> Result<Option<Run<'a>>, BuildError> {
         let sources: Vec<usize> = (0..entry).filter(|&index| self.modelled(index)).collect();
         let masses: Vec<usize> = (0..entry).filter(|&index| self.mass(index)).collect();
-        if sources.is_empty() && masses.is_empty() {
-            return Ok(());
+        let vessels = (0..self.instances.len()).any(|index| self.container(index).is_some());
+        if sources.is_empty() && masses.is_empty() && !vessels {
+            return Ok(None);
         }
         self.check_model(&sources)?;
         self.check_masses(&masses)?;
         self.check_grinding(&sources, &masses)?;
+        let mut drops = self.model.drops.clone();
         for &source in &sources {
-            if self.starts_free(source) {
-                self.model.drops.push((source, 0.0));
+            if self.starts_free(source)
+                && !drops
+                    .iter()
+                    .any(|&(target, time)| target == source && time <= 0.0)
+            {
+                drops.push((source, 0.0));
             }
         }
         let tracks = self.slot_tracks();
-        let duration = self.duration;
+        let duration = until;
         let mut frames = 0;
         while real(frames) * World::FRAME < duration - 1e-9 {
             frames += 1;
@@ -803,7 +1058,8 @@ impl Compositor<'_> {
         let mut world = World::default();
         let mut rigs: BTreeMap<usize, Rig> = BTreeMap::new();
         let mut containers: Vec<(usize, Mount)> = Vec::new();
-        let mut pools: Vec<usize> = Vec::new();
+        // Instance, container among the world's and carrier body of each liquid the world holds.
+        let mut pooled: Vec<(usize, usize, usize)> = Vec::new();
         let mut overloaded = Vec::new();
         for &source in &sources {
             let placed = &self.instances[source];
@@ -948,50 +1204,17 @@ impl Compositor<'_> {
                         opening,
                     });
                     containers.push((source, mount));
-                    if let Some((vessel, part)) = vessel {
-                        let slot = Slot::Part(source, LIQUID_PART.to_owned());
-                        let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
-                        let boundaries = (0..=frames)
-                            .map(|frame| {
-                                let time = boundary(frame);
-                                let at = self.holder_frame(source, time, &pose).apply(info.pivot);
-                                (
-                                    covered(&vessel, part, &pose(&slot, time)),
-                                    self.whirled(source, time, at, &pose),
-                                )
-                            })
-                            .collect();
-                        let full = vessel.area_within(&part.bounds.corners());
-                        world.pools.push(Pool::new(
-                            liquid,
-                            vessel,
-                            Holder {
-                                container: world.containers.len() - 1,
-                                body: rig.carriers[LIQUID_PART],
-                                drawing: rig.drawing,
-                                pivot: info.pivot,
-                                mass: super::uptake_mass(&self.instances, source)
-                                    .expect("the scene checks the mass a liquid takes up"),
-                            },
-                            boundaries,
-                            full,
-                            (placed.spec.swing.as_ref(), placed.spec.sediment.as_ref()),
+                    if vessel.is_some() {
+                        pooled.push((
+                            source,
+                            world.containers.len() - 1,
+                            rig.carriers[LIQUID_PART],
                         ));
-                        pools.push(source);
                     }
                 }
             }
             overloaded.extend(rig.overloaded.iter().map(|joint| (source, joint.clone())));
             rigs.insert(source, rig);
-        }
-        for (source, joint) in overloaded {
-            let location = self.location(Some(&self.instances[source].spec.id), Some((0.0, 0.0)));
-            self.diagnose(
-                DiagnosticCode::Overloaded,
-                Severity::Warning,
-                format!("joint `{joint}` cannot hold what is drawn on it and starts yielding"),
-                location,
-            );
         }
         world.gusts.clone_from(&self.model.winds);
         // Body each pull holds, the point as an offset from its centre of mass as drawn, and the
@@ -1058,7 +1281,6 @@ impl Compositor<'_> {
 
         let mut cuts: Vec<&Cut> = self.model.cuts.iter().collect();
         cuts.sort_by(|first, second| first.time.total_cmp(&second.time));
-        let mut drops = self.model.drops.clone();
         drops.sort_by(|first, second| first.1.total_cmp(&second.1));
         let (mut cut, mut dropped) = (0, 0);
         let mut showing: BTreeMap<usize, usize> =
@@ -1067,14 +1289,46 @@ impl Compositor<'_> {
             world.bodies.iter().map(|body| body.placing).collect()
         };
         let mut snapshots: Vec<(f64, Vec<Placing>)> = vec![(0.0, placings(&world))];
-        world.ready_pools(0);
-        let mut poured: Vec<Vec<Option<Instant>>> = world
-            .pools
-            .iter()
-            .map(|pool| vec![pool.instant()])
+        let live = self.live_slots(&sources, &rigs, &world, &drops);
+        let history = RefCell::new(History::new(&world));
+        let track_pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
+        let pose = |slot: &Slot, time: f64| {
+            let posed = Self::slot_pose(&tracks, slot, time);
+            live.get(slot)
+                .map_or(posed, |live| live.pose(&history.borrow(), time, posed))
+        };
+        let pooled_in = |index: usize| pooled.iter().any(|&(source, ..)| source == index);
+        let moving: Vec<super::Container<'_>> = self
+            .moving_containers(&track_pose, &|index| {
+                sources
+                    .iter()
+                    .any(|&source| self.carries(&Slot::Root(source), index))
+            })
+            .into_iter()
+            .map(|(container, _)| container)
             .collect();
-        let mut liquid_states: Vec<Vec<Moment>> =
-            world.pools.iter().map(|pool| vec![pool.state()]).collect();
+        let vessels = self.vessels(&moving, &pose);
+        let sloshed = self.sloshed(&moving, &vessels);
+        let holders: Vec<Holder> = pooled
+            .iter()
+            .filter_map(|&(source, container, carrier)| {
+                let liquid = moving.iter().position(|vessel| vessel.index == source)?;
+                Some(Holder {
+                    liquid,
+                    container,
+                    carrier,
+                    mass: super::uptake_mass(&self.instances, source)
+                        .expect("the scene checks the mass a liquid takes up"),
+                })
+            })
+            .collect();
+        let keys = self.key_times();
+        let mut flow = Flow::new(&sloshed, 0.0, keys.len());
+        flow.record(&sloshed, keys[0]);
+        let mut liquid_states: Vec<Vec<Moment>> = (0..sloshed.len())
+            .map(|index| vec![flow.state(&sloshed, index, keys[0])])
+            .collect();
+        let mut key = 1;
         let mut crossings: Vec<Crossing> = Vec::new();
         let mut inside_before: BTreeMap<usize, usize> = BTreeMap::new();
         for frame in 0..frames {
@@ -1221,9 +1475,54 @@ impl Compositor<'_> {
                     time,
                 ));
             }
+            let (mut presses, mut stirred) = (Vec::new(), Vec::new());
+            for &Holder {
+                liquid: position,
+                container,
+                carrier,
+                ..
+            } in &holders
+            {
+                let hulls = world
+                    .bodies
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, body)| body.contained == Some(container))
+                    .flat_map(|(index, body)| {
+                        body.placed_hulls()
+                            .into_iter()
+                            .map(move |hull| (index, hull))
+                    });
+                let grains = world
+                    .granular
+                    .grains
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, grain)| grain.contained == Some(container) && grain.present(time))
+                    .map(|(index, grain)| (index, grain.position, grain.radius));
+                if let Some((region, lift, along)) = flow.sink(&sloshed, position, hulls, grains) {
+                    let placing = world.bodies[carrier].placing;
+                    let local = |point: Point| {
+                        turned(
+                            Point::new(point.x - placing.position.x, point.y - placing.position.y),
+                            -placing.angle,
+                        )
+                    };
+                    presses.push(Press {
+                        container,
+                        carrier,
+                        region: region.into_iter().map(local).collect(),
+                        lift: turned(lift, -placing.angle),
+                        drag: sloshed[position].liquid.drag,
+                        along,
+                        impulses: Vec::new(),
+                    });
+                    stirred.push(position);
+                }
+            }
             let end = boundary(frame + 1);
             let mut saved = (!shards.breakers.is_empty()).then(|| world.clone());
-            world.frame(time, end - time, frame);
+            world.frame(time, end - time, frame, &mut presses);
             while let Some(before) = saved.take() {
                 let mut settled: BTreeMap<(usize, usize), (usize, Blow, f64)> = BTreeMap::new();
                 let mut breaks: Vec<(usize, Struck)> = Vec::new();
@@ -1242,6 +1541,9 @@ impl Compositor<'_> {
                     break;
                 }
                 world = before;
+                for press in &mut presses {
+                    press.impulses.clear();
+                }
                 for (body, blow, consumed) in settled.values() {
                     world.absorb(*body, blow, *consumed);
                 }
@@ -1259,7 +1561,7 @@ impl Compositor<'_> {
                 backfill(&mut grain_snapshots, &world);
                 shot = Some((placings(&world), grain_places(&world)));
                 saved = Some(world.clone());
-                world.frame(time, end - time, frame);
+                world.frame(time, end - time, frame, &mut presses);
             }
             if let Some((shot, grains)) = shot {
                 match (snapshots.last_mut(), grain_snapshots.last_mut()) {
@@ -1279,41 +1581,193 @@ impl Compositor<'_> {
                 &mut inside_before,
                 end,
             ));
+            history.borrow_mut().push(end, &world);
+            let length = end - time;
+            let stirs: Vec<(usize, Vec<Push>)> = stirred
+                .into_iter()
+                .zip(presses)
+                .map(|(position, press)| {
+                    let pushes = press
+                        .impulses
+                        .into_iter()
+                        .map(|(at, impulse, width)| Push {
+                            at,
+                            force: Point::new(impulse.x / length, impulse.y / length),
+                            width,
+                            plunge: 0.0,
+                            lasting: true,
+                        })
+                        .collect();
+                    (position, pushes)
+                })
+                .collect();
+            while flow.time() < end - 1e-9 {
+                for (position, pushes) in &stirs {
+                    flow.stir(*position, pushes.iter().copied());
+                }
+                let until = keys.get(key).copied().unwrap_or(end).min(end);
+                let step = until - flow.time();
+                flow.pour(&sloshed, step);
+                flow.fall(&sloshed, step, self.view_box);
+                if flow.time() >= end - 1e-9 && !world.granular.grains.is_empty() {
+                    for holder in &holders {
+                        let Some(mass) = holder.mass else {
+                            continue;
+                        };
+                        let position = holder.liquid;
+                        flow.sink(
+                            &sloshed,
+                            position,
+                            world
+                                .bodies
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, body)| body.contained == Some(holder.container))
+                                .flat_map(|(index, body)| {
+                                    body.placed_hulls()
+                                        .into_iter()
+                                        .map(move |hull| (index, hull))
+                                }),
+                            world
+                                .granular
+                                .grains
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, grain)| {
+                                    grain.contained == Some(holder.container) && grain.present(end)
+                                })
+                                .map(|(index, grain)| (index, grain.position, grain.radius)),
+                        );
+                        let Some((covering, down)) = flow.uptake(&sloshed, position) else {
+                            continue;
+                        };
+                        let absorption = Absorption {
+                            container: holder.container,
+                            mass,
+                            seconds: sloshed[position]
+                                .liquid
+                                .takes_up
+                                .as_ref()
+                                .expect("a liquid with an uptake mass states its seconds")
+                                .seconds,
+                            covering,
+                            down,
+                        };
+                        world.take_up(end, length, &absorption, |area| {
+                            flow.take_in(&sloshed, position, area)
+                        });
+                    }
+                }
+                while let Some(&at) = keys.get(key).filter(|&&at| at <= flow.time() + 1e-9) {
+                    flow.record(&sloshed, at);
+                    for (index, states) in liquid_states.iter_mut().enumerate() {
+                        states.push(flow.state(&sloshed, index, at));
+                    }
+                    key += 1;
+                }
+            }
+            for (landed, at, impulse) in flow.struck() {
+                match landed {
+                    Landing::Body(index) => {
+                        let body = &mut world.bodies[index];
+                        let offset = Point::new(
+                            at.x - body.placing.position.x,
+                            at.y - body.placing.position.y,
+                        );
+                        body.kick(offset, impulse);
+                    }
+                    Landing::Grain(index) => world.granular.grains[index].kick(impulse),
+                }
+            }
             if (frame + 1) % FRAMES_PER_KEY == 0 || frame + 1 == frames {
                 snapshots.push((end, placings(&world)));
                 grain_snapshots.push(grain_places(&world));
-                for ((instants, states), pool) in
-                    poured.iter_mut().zip(&mut liquid_states).zip(&world.pools)
-                {
-                    instants.push(pool.instant());
-                    states.push(pool.state());
-                }
             }
         }
-        let times: Vec<f64> = snapshots.iter().map(|(time, _)| *time).collect();
-        for (((&source, instants), states), pool) in pools
+        for &at in &keys[key..] {
+            flow.record(&sloshed, at);
+            for (index, states) in liquid_states.iter_mut().enumerate() {
+                states.push(flow.state(&sloshed, index, at));
+            }
+        }
+        let occupied = moving
             .iter()
-            .zip(poured)
+            .enumerate()
+            .map(|(position, vessel)| (vessel.index, flow.occupied(&sloshed, position)))
+            .collect();
+        let sloshings = flow.finish(&sloshed);
+        let liquids = moving
+            .iter()
+            .zip(sloshings)
             .zip(liquid_states)
-            .zip(&world.pools)
-        {
-            self.model.liquids.insert(
-                source,
-                Modelled {
-                    times: times.clone(),
-                    sloshing: pool.sloshing(
-                        instants,
-                        states
-                            .iter()
-                            .map(|moment| {
-                                moment.extract.as_ref().map_or(0.0, |extract| extract.share)
-                            })
-                            .collect(),
-                    ),
+            .map(|((vessel, sloshing), states)| {
+                let modelled = Modelled {
+                    times: keys.clone(),
+                    sloshing,
                     states,
-                },
+                    held: pooled_in(vessel.index),
+                };
+                (vessel.index, modelled)
+            })
+            .collect();
+        Ok(Some(Run {
+            sources,
+            world,
+            rigs,
+            containers,
+            seeded,
+            snapshots,
+            grain_snapshots,
+            shards,
+            crossings,
+            showing,
+            overloaded,
+            liquids,
+            occupied,
+        }))
+    }
+
+    /// Writes how `run` moves the bodies of the first `entry` instances, grains and liquids into the channels of their
+    /// instances, the copies inside containers bodies fall into, the outlines of what bends and
+    /// the elements of each grain, and warns of the joints that cannot hold what is drawn on
+    /// them and of the bodies still moving at the end.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass from the stepped world to the written keys"
+    )]
+    fn write_run(&mut self, run: Run<'a>, entry: usize) {
+        let duration = self.duration;
+        let Run {
+            sources,
+            world,
+            rigs,
+            containers,
+            seeded,
+            snapshots,
+            grain_snapshots,
+            shards,
+            crossings,
+            mut showing,
+            overloaded,
+            liquids,
+            ..
+        } = run;
+        for &source in &sources {
+            if self.starts_free(source) {
+                self.model.drops.push((source, 0.0));
+            }
+        }
+        for (source, joint) in overloaded {
+            let location = self.location(Some(&self.instances[source].spec.id), Some((0.0, 0.0)));
+            self.diagnose(
+                DiagnosticCode::Overloaded,
+                Severity::Warning,
+                format!("joint `{joint}` cannot hold what is drawn on it and starts yielding"),
+                location,
             );
         }
+        self.model.liquids.extend(liquids);
+        let tracks = self.slot_tracks();
         self.write_grains(&world, &rigs, seeded, &snapshots, &grain_snapshots);
 
         let mut shown: BTreeMap<usize, Shown> = BTreeMap::new();
@@ -1476,6 +1930,23 @@ impl Compositor<'_> {
                     ..item_shown
                 },
             );
+        }
+        for copy in 0..self.instances.len() {
+            let Some((source, _)) = self.instances[copy].from else {
+                continue;
+            };
+            if self.model.liquids.contains_key(&copy) {
+                continue;
+            }
+            let Some(modelled) = self.model.liquids.get_mut(&source) else {
+                continue;
+            };
+            let mut copied = modelled.clone();
+            copied.sloshing.spilled = None;
+            copied.sloshing.short = None;
+            modelled.sloshing.end = None;
+            modelled.sloshing.falling = false;
+            self.model.liquids.insert(copy, copied);
         }
         for (group, time) in broken_at {
             self.swap(showing[&group], time, false);
@@ -1787,7 +2258,6 @@ impl Compositor<'_> {
                 );
             }
         }
-        Ok(())
     }
 }
 

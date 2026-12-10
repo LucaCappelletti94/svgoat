@@ -1,0 +1,88 @@
+//! What a liquid held in a container of the world does to the bodies lying in it over a frame: it
+//! lifts and holds them back by what of them lies under its surface, and takes the impulses they
+//! put on it.
+
+use crate::geom::{Point, clip_convex, moments};
+
+use super::{Body, length, scaled, sub, turned};
+
+/// A liquid in a container of the world as it lies over one frame.
+#[derive(Debug, Clone)]
+pub(crate) struct Press {
+    /// Container whose inside holds the bodies lying in the liquid, among the world's.
+    pub(crate) container: usize,
+    /// Body the liquid's vessel is drawn on.
+    pub(crate) carrier: usize,
+    /// Corners of a polygon whose overlap with the inside is the liquid, as offsets from the
+    /// centre of mass of the carrier turned back by its turn.
+    pub(crate) region: Vec<Point>,
+    /// Push per square scene unit lying under the surface, turned back likewise.
+    pub(crate) lift: Point,
+    pub(crate) drag: f64,
+    /// Unit vector in the scene along the surface.
+    pub(crate) along: Point,
+    /// Impulses the bodies put on the liquid over the frame, each with the point it acts at and
+    /// the width across the surface of what it acts on.
+    pub(crate) impulses: Vec<(Point, Point, f64)>,
+}
+
+impl Press {
+    /// Lifts and holds back each body lying in the liquid over a substep of `step` seconds, by
+    /// what of it lies under the surface, and pushes the carrier back.
+    pub(crate) fn press(&mut self, bodies: &mut [Body], step: f64) {
+        let carrier = self.carrier;
+        let placing = bodies[carrier].placing;
+        let region: Vec<Point> = self
+            .region
+            .iter()
+            .map(|corner| placing.apply(*corner))
+            .collect();
+        let lift = turned(self.lift, placing.angle);
+        let drag = self.drag;
+        for index in 0..bodies.len() {
+            if index == carrier
+                || bodies[index].keyed.is_some()
+                || bodies[index].contained != Some(self.container)
+            {
+                continue;
+            }
+            for hull in bodies[index].placed_hulls() {
+                let under = clip_convex(&region, &hull);
+                let Some((area, centre, spread)) = moments(&under) else {
+                    continue;
+                };
+                let offset = sub(centre, bodies[index].placing.position);
+                let held = sub(centre, bodies[carrier].placing.position);
+                let lifted = scaled(lift, area * step);
+                bodies[index].kick(offset, lifted);
+                bodies[carrier].kick(held, scaled(lifted, -1.0));
+                let relative = sub(
+                    bodies[index].velocity_at(offset),
+                    bodies[carrier].velocity_at(held),
+                );
+                let speed = length(relative);
+                let direction = scaled(relative, 1.0 / speed.max(f64::MIN_POSITIVE));
+                let weight = bodies[index].weight(offset, direction)
+                    + bodies[carrier].weight(held, direction);
+                debug_assert!(weight > 0.0, "a body lying in a liquid moves free");
+                let impulse = speed * -(-drag * area * weight * step).exp_m1() / weight;
+                let slowed = scaled(direction, impulse);
+                bodies[index].kick(offset, scaled(slowed, -1.0));
+                bodies[carrier].kick(held, slowed);
+                let (low, high) = under
+                    .iter()
+                    .map(|corner| corner.x * self.along.x + corner.y * self.along.y)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+                        (low.min(at), high.max(at))
+                    });
+                self.impulses.push((centre, slowed, (high - low).max(0.0)));
+                let turning = bodies[index].spin - bodies[carrier].spin;
+                let inverse = bodies[index].inverse_inertia() + bodies[carrier].inverse_inertia();
+                debug_assert!(inverse > 0.0, "a body lying in a liquid turns free");
+                let held_back = turning * -(-drag * spread * inverse * step).exp_m1() / inverse;
+                bodies[index].spin -= held_back * bodies[index].inverse_inertia();
+                bodies[carrier].spin += held_back * bodies[carrier].inverse_inertia();
+            }
+        }
+    }
+}

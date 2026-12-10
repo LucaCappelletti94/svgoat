@@ -9,7 +9,7 @@ use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Track;
 use svgoat::{
-    BuildError, Built, Hold, InstanceSpec, Mechanics, Params, Point, Rect, Registry, Scene,
+    BuildError, Built, Hinge, Hold, InstanceSpec, Mechanics, Params, Point, Rect, Registry, Scene,
     SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
@@ -469,4 +469,62 @@ fn a_settled_vial_dropped_into_a_beaker_keeps_its_pellet() {
     );
     let sediment = sediment(&scene, "vial");
     assert!(sediment.close(&settled()), "{sediment:?}");
+}
+
+#[test]
+fn a_liquid_in_a_hinged_part_of_a_modelled_instance_sloshes_as_the_part_swings() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="role:paper" stroke="role:ink">
+<defs><clipPath id="inner"><rect x="178" y="112" width="24" height="38"/></clipPath></defs>
+<circle id="anchor-origin" cx="120" cy="220" r="1"/>
+<circle id="anchor-pivot-cup" cx="190" cy="110" r="1"/>
+<g id="part-stand"><path d="M117 220L117 104L190 104L190 110L123 110L123 220Z"/>
+<g id="part-cup"><rect x="176" y="110" width="28" height="42"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><rect x="178" y="130" width="24" height="20" fill="slot:liquid" stroke="none"/></g></g></g></g>
+</svg>"#;
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("lamp", SvgAsset::parse(drawing).expect("The lamp parses."));
+    let built = SceneBuilder::new(
+        "swing",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("lamp", "lamp", [120.0, 220.0])
+            .slot("liquid", "liquid")
+            .mechanics(Mechanics::default().hinge("cup", Hinge::new(1.5))),
+    )
+    .step(
+        "wind",
+        &["lamp"],
+        0.5,
+        0.8,
+        Params::new().with("strength", 2000.0).with("heading", 0.0),
+    )
+    .build()
+    .expect("The scene builds.");
+    let timeline = built.output.timeline();
+    let swung = (0..300)
+        .map(|step| {
+            timeline.tracks["lamp--part-cup"]
+                .pose_at(f64::from(step) / 100.0)
+                .rotate
+                .abs()
+        })
+        .fold(0.0, f64::max);
+    assert!(swung > 5.0, "the cup swings by {swung} degrees");
+    assert!(timeline.tracks["lamp--surface-liquid"].reshapes());
+}
+
+#[test]
+fn a_scene_of_no_length_keeps_a_modelled_beaker_as_full_as_it_starts() {
+    let built = scene(beaker(0.6, Liquid::default()), None, 0.0).expect("The scene builds.");
+    let exit = &built.output.exit_state().instances["beaker"];
+    assert!(
+        (exit.parts["liquid"].scale_y - 0.6).abs() < 1e-9,
+        "{:?}",
+        exit.parts
+    );
 }

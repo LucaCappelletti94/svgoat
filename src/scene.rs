@@ -26,7 +26,7 @@ use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hul
 use crate::grains::{Grains, Heap};
 use crate::liquid::{
     Carried, Extract, LIQUID_PART, Liquid, LiquidError, Moment, Opening, Sediment, Sloshed,
-    Sloshing, Swing, Tool, Vessel, asked, covered, covering, flow, veil, vessel_of,
+    Sloshing, Swing, Tool, Vessel, asked, covered, covering, veil, vessel_of,
 };
 use crate::mechanics::{Bodies, Mechanics};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
@@ -160,7 +160,7 @@ fn seamed(timeline: &Timeline, seam: Seam) -> Timeline {
 /// Whether one of the instances `closures` sits on its seat at a time, as `pose` poses it.
 fn seated<'s>(
     closures: &'s [usize],
-    pose: &'s impl Fn(&Slot, f64) -> Pose,
+    pose: &'s dyn Fn(&Slot, f64) -> Pose,
 ) -> impl Fn(f64) -> bool + 's {
     move |time: f64| {
         closures.iter().any(|&closure| {
@@ -1787,12 +1787,24 @@ struct Container<'a> {
     vessel: Vessel,
     opening: Option<Opening>,
     part: &'a Part,
-    /// Whether its liquid moves at the start or what holds it is turned at the start or moves.
-    sloshes: bool,
     /// Closures attached over its mouth.
     closures: Vec<usize>,
     /// Where it draws liquid up and lets it out, absent unless its asset marks a tip.
     tool: Option<Tool>,
+}
+
+/// What moves the liquid of each of some containers, as a pose function gives the poses that
+/// place them. Each holds where its inside lies in the scene, the area its keys ask its liquid to
+/// hold, the pull the turning of what carries it adds and whether a closure shuts its mouth, at
+/// every time.
+struct Vessels<'s> {
+    frames: Vec<Box<dyn Fn(f64) -> Affine + 's>>,
+    amounts: Vec<Box<dyn Fn(f64) -> f64 + 's>>,
+    whirled: Vec<Box<dyn Fn(f64) -> Point + 's>>,
+    closed: Vec<Box<dyn Fn(f64) -> bool + 's>>,
+    started: Vec<(Moment, Option<Liquid>)>,
+    /// The liquid of a container stating none.
+    still: Liquid,
 }
 
 const MOUTH: &str = "mouth";
@@ -2509,6 +2521,7 @@ impl<'a> Compositor<'a> {
         inherited: Option<CameraState>,
     ) -> Result<Built<StandardScene>, BuildError> {
         let entry_instances = self.instances.len();
+        self.model.entered = entry_instances;
         let steps = self.expanded_steps(&spec)?;
         let mut order: Vec<usize> = (0..steps.len()).collect();
         order.sort_by(|&first, &second| Self::step_order(&steps[first].1, &steps[second].1));
@@ -4679,51 +4692,15 @@ impl<'a> Compositor<'a> {
         Some((vessel_of(asset)?, asset.info().part(LIQUID_PART)?))
     }
 
-    /// Inside, mouth and `liquid` part of instance `index` when that part sits in a clip, and
-    /// whether its liquid carries a solid, is tinted or moves at the start, the model of bodies
-    /// moves it, what holds that part is turned at the start, moves at one of `samples` or whirls,
-    /// or it copies an instance whose liquid sloshes, poses read through `pose`.
-    fn container(
-        &self,
-        index: usize,
-        pose: &dyn Fn(&Slot, f64) -> Pose,
-        samples: &[f64],
-    ) -> Option<Container<'a>> {
-        let placed = &self.instances[index];
-        let info = placed.asset.info();
+    /// Inside, mouth and `liquid` part of instance `index` when that part sits in a clip, with
+    /// the closures over its mouth and where it draws liquid up and lets it out.
+    fn container(&self, index: usize) -> Option<Container<'a>> {
+        let info = self.instances[index].asset.info();
         let (vessel, part) = self.vessel(index)?;
         let opening = info
             .anchors
             .get(MOUTH)
             .and_then(|&mouth| Opening::new(&vessel, mouth));
-        let first = self.holder_frame(index, 0.0, pose);
-        let [_, sideways, _, down, ..] = first.matrix();
-        let sloshes = placed.spec.swing.is_some()
-            || placed
-                .spec
-                .liquid
-                .as_ref()
-                .is_some_and(|liquid| liquid.carries.is_some() || liquid.extract.is_some())
-            || sideways.abs() > 1e-9
-            || down <= 0.0
-            || self.model.liquids.get(&index).is_some_and(|modelled| {
-                modelled
-                    .sloshing
-                    .surfaces
-                    .windows(2)
-                    .any(|pair| pair[0] != pair[1])
-            })
-            || samples
-                .iter()
-                .any(|&time| self.holder_frame(index, time, pose) != first)
-            || self
-                .whirls
-                .iter()
-                .any(|(slot, _)| self.carries(slot, index))
-            || placed.from.is_some_and(|(source, _)| {
-                self.container(source, pose, samples)
-                    .is_some_and(|container| container.sloshes)
-            });
         let tool = info.anchors.get(TIP).map(|&tip| Tool {
             tip,
             intake: info.anchors.get(INTAKE).copied().unwrap_or(tip),
@@ -4733,10 +4710,168 @@ impl<'a> Compositor<'a> {
             vessel,
             opening,
             part,
-            sloshes,
             closures: self.closures(index),
             tool,
         })
+    }
+
+    /// Whether the liquid of container `index` carries a solid or moves at the start, the model
+    /// of bodies moved it, what holds its `liquid` part is turned at the start, moves at one of
+    /// `samples` or whirls, or it copies a container whose liquid sloshes, poses read through
+    /// `pose`.
+    fn sloshes(&self, index: usize, pose: &dyn Fn(&Slot, f64) -> Pose, samples: &[f64]) -> bool {
+        let placed = &self.instances[index];
+        let first = self.holder_frame(index, 0.0, pose);
+        let [_, sideways, _, down, ..] = first.matrix();
+        placed.spec.swing.is_some()
+            || placed
+                .spec
+                .liquid
+                .as_ref()
+                .is_some_and(|liquid| liquid.carries.is_some() || liquid.extract.is_some())
+            || sideways.abs() > 1e-9
+            || down <= 0.0
+            || self.model.liquids.get(&index).is_some_and(|moved| {
+                moved.held
+                    && moved
+                        .sloshing
+                        .surfaces
+                        .windows(2)
+                        .any(|pair| pair[0] != pair[1])
+            })
+            || samples
+                .iter()
+                .any(|&time| self.holder_frame(index, time, pose) != first)
+            || self
+                .whirls
+                .iter()
+                .any(|(slot, _)| self.carries(slot, index))
+            || placed.from.is_some_and(|(source, _)| {
+                self.vessel(source).is_some() && self.sloshes(source, pose, samples)
+            })
+    }
+
+    /// Containers among the drawn instances whose liquid the liquids moved at once take in, each
+    /// with whether its liquid sloshes as [`Self::sloshes`] tells. Those are the containers that
+    /// slosh, flow or stand beside a tool, and those `kept` keeps.
+    fn moving_containers(
+        &self,
+        pose: &dyn Fn(&Slot, f64) -> Pose,
+        kept: &dyn Fn(usize) -> bool,
+    ) -> Vec<(Container<'a>, bool)> {
+        let samples = self.sample_times();
+        let containers: Vec<(Container<'a>, bool)> = (0..self.instances.len())
+            .filter(|&index| !self.undrawn(index))
+            .filter_map(|index| self.container(index))
+            .map(|container| {
+                let sloshes = self.sloshes(container.index, pose, &samples);
+                (container, sloshes)
+            })
+            .collect();
+        let tools = containers
+            .iter()
+            .any(|(container, _)| container.tool.is_some());
+        containers
+            .into_iter()
+            .filter(|(container, sloshes)| {
+                tools || *sloshes || container.opening.is_some() || kept(container.index)
+            })
+            .collect()
+    }
+
+    /// What moves the liquid of each of `containers`, poses read through `pose`.
+    fn vessels<'s>(
+        &'s self,
+        containers: &'s [Container<'a>],
+        pose: &'s dyn Fn(&Slot, f64) -> Pose,
+    ) -> Vessels<'s> {
+        Vessels {
+            frames: containers
+                .iter()
+                .map(|container| {
+                    let index = container.index;
+                    Box::new(move |time: f64| self.holder_frame(index, time, pose))
+                        as Box<dyn Fn(f64) -> Affine + 's>
+                })
+                .collect(),
+            amounts: containers
+                .iter()
+                .map(|container| {
+                    let slot = Slot::Part(container.index, LIQUID_PART.to_owned());
+                    let (part, vessel, tool) =
+                        (container.part, &container.vessel, container.tool.is_some());
+                    Box::new(move |time: f64| {
+                        let pose = pose(&slot, time);
+                        if tool {
+                            asked(vessel, part, &pose)
+                        } else {
+                            covered(vessel, part, &pose)
+                        }
+                    }) as Box<dyn Fn(f64) -> f64 + 's>
+                })
+                .collect(),
+            whirled: containers
+                .iter()
+                .map(|container| {
+                    let index = container.index;
+                    let pivot = self.instances[index].asset.info().pivot;
+                    Box::new(move |time: f64| {
+                        let at = self.holder_frame(index, time, pose).apply(pivot);
+                        self.whirled(index, time, at, pose)
+                    }) as Box<dyn Fn(f64) -> Point + 's>
+                })
+                .collect(),
+            closed: containers
+                .iter()
+                .map(|container| {
+                    Box::new(seated(&container.closures, pose)) as Box<dyn Fn(f64) -> bool + 's>
+                })
+                .collect(),
+            started: containers
+                .iter()
+                .map(|container| self.liquid_copied(container.index))
+                .collect(),
+            still: Liquid::default(),
+        }
+    }
+
+    /// The liquid of each of `containers` as `vessels` moves it.
+    fn sloshed<'v>(
+        &'v self,
+        containers: &'v [Container<'a>],
+        vessels: &'v Vessels<'_>,
+    ) -> Vec<Sloshed<'v>> {
+        containers
+            .iter()
+            .enumerate()
+            .map(|(position, container)| {
+                let placed = &self.instances[container.index];
+                let (start, copied) = &vessels.started[position];
+                Sloshed {
+                    liquid: copied
+                        .as_ref()
+                        .or(placed.spec.liquid.as_ref())
+                        .unwrap_or(&vessels.still),
+                    vessel: &container.vessel,
+                    frame: &vessels.frames[position],
+                    amount: &vessels.amounts[position],
+                    whirled: &vessels.whirled[position],
+                    full: container
+                        .vessel
+                        .area_within(&container.part.bounds.corners()),
+                    pivot: placed.asset.info().pivot,
+                    start: start.swing.as_ref(),
+                    sediment: start.sediment.as_ref(),
+                    opening: container.opening.as_ref(),
+                    closed: &vessels.closed[position],
+                    tool: container.tool.as_ref(),
+                    present: self.present(container.index),
+                    succeeds: placed.from.and_then(|(source, _)| {
+                        containers.iter().position(|other| other.index == source)
+                    }),
+                }
+            })
+            .collect()
     }
 
     /// Whether what `slot` names carries instance `index`, being it or what it rides.
@@ -4859,109 +4994,10 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Containers that slosh, flow or stand beside a tool, those whose liquid the model of bodies
-    /// moves apart, with what the liquid of each of the others does at each of `times`.
-    fn slosh_all(&self, times: &[f64]) -> (Vec<Container<'a>>, Vec<Sloshing>, Vec<Container<'a>>) {
-        let tracks = self.slot_tracks();
-        let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
-        let samples = self.sample_times();
-        let containers: Vec<Container<'a>> = (0..self.instances.len())
-            .filter(|&index| !self.undrawn(index))
-            .filter_map(|index| self.container(index, &pose, &samples))
-            .collect();
-        let tools = containers.iter().any(|container| container.tool.is_some());
-        let (modelled, containers): (Vec<Container<'a>>, Vec<Container<'a>>) = containers
-            .into_iter()
-            .filter(|container| tools || container.sloshes || container.opening.is_some())
-            .partition(|container| self.model.liquids.contains_key(&container.index));
-        let sloshings = {
-            let frames: Vec<_> = containers
-                .iter()
-                .map(|container| {
-                    let index = container.index;
-                    move |time: f64| self.holder_frame(index, time, &pose)
-                })
-                .collect();
-            let amounts: Vec<_> = containers
-                .iter()
-                .map(|container| {
-                    let slot = Slot::Part(container.index, LIQUID_PART.to_owned());
-                    let (part, vessel, tool) =
-                        (container.part, &container.vessel, container.tool.is_some());
-                    move |time: f64| {
-                        let pose = pose(&slot, time);
-                        if tool {
-                            asked(vessel, part, &pose)
-                        } else {
-                            covered(vessel, part, &pose)
-                        }
-                    }
-                })
-                .collect();
-            let closed: Vec<_> = containers
-                .iter()
-                .map(|container| seated(&container.closures, &pose))
-                .collect();
-            let whirled: Vec<_> = containers
-                .iter()
-                .zip(&frames)
-                .map(|(container, frame)| {
-                    let (index, pivot) = (
-                        container.index,
-                        self.instances[container.index].asset.info().pivot,
-                    );
-                    move |time: f64| self.whirled(index, time, frame(time).apply(pivot), &pose)
-                })
-                .collect();
-            let started: Vec<(Moment, Option<Liquid>)> = containers
-                .iter()
-                .map(|container| self.liquid_copied(container.index))
-                .collect();
-            let still = Liquid::default();
-            let sloshed: Vec<Sloshed<'_>> = containers
-                .iter()
-                .zip(&frames)
-                .zip(&amounts)
-                .zip(&closed)
-                .zip(&whirled)
-                .zip(&started)
-                .map(
-                    |(((((container, frame), amount), closed), whirled), (start, copied))| {
-                        let placed = &self.instances[container.index];
-                        Sloshed {
-                            liquid: copied
-                                .as_ref()
-                                .or(placed.spec.liquid.as_ref())
-                                .unwrap_or(&still),
-                            vessel: &container.vessel,
-                            frame,
-                            amount,
-                            whirled,
-                            full: container
-                                .vessel
-                                .area_within(&container.part.bounds.corners()),
-                            pivot: placed.asset.info().pivot,
-                            start: start.swing.as_ref(),
-                            sediment: start.sediment.as_ref(),
-                            opening: container.opening.as_ref(),
-                            closed,
-                            tool: container.tool.as_ref(),
-                            present: self.present(container.index),
-                            succeeds: placed.from.and_then(|(source, _)| {
-                                containers.iter().position(|other| other.index == source)
-                            }),
-                        }
-                    },
-                )
-                .collect();
-            flow(&sloshed, times, self.view_box)
-        };
-        (containers, sloshings, modelled)
-    }
-
-    /// Area of the liquid the instance `indices[target]` holds at a time in the units of its
-    /// inside, as the steps applied so far leave it once liquid has flowed, absent when it draws
-    /// no liquid inside a clip. The liquids are moved once for each time asked in a row.
+    /// Area the liquid the instance `indices[target]` holds and the bodies lying in it take at a
+    /// time in the units of its inside, as the steps applied so far leave them once liquid has
+    /// flowed and the bodies have moved, absent when it draws no liquid inside a clip. The
+    /// liquids and bodies are moved once for each time asked in a row.
     fn liquid_reader<'s>(
         &'s self,
         indices: &'s [usize],
@@ -4975,7 +5011,7 @@ impl<'a> Compositor<'a> {
                 .as_ref()
                 .is_none_or(|(at, _)| at.to_bits() != time.to_bits())
             {
-                *simulated = Some((time, self.liquids_at(time)));
+                *simulated = Some((time, self.occupied_at(time)));
             }
             let keyed = || {
                 let slot = Slot::Part(index, LIQUID_PART.to_owned());
@@ -4988,19 +5024,6 @@ impl<'a> Compositor<'a> {
                     .unwrap_or_else(keyed),
             )
         }
-    }
-
-    /// Area each container holds at `time` in the units of its inside, as the steps applied so far
-    /// move its liquid, for the containers whose liquid flows or sloshes.
-    fn liquids_at(&self, time: f64) -> BTreeMap<usize, f64> {
-        let (containers, sloshings, _) = self.slosh_all(&[0.0, time.max(0.0)]);
-        containers
-            .iter()
-            .zip(sloshings)
-            .filter_map(|(container, sloshing)| {
-                Some((container.index, sloshing.amounts.last().copied()?))
-            })
-            .collect()
     }
 
     /// What the liquid of instance `index` starts as, with the liquid of a copy holding what the
@@ -5060,51 +5083,50 @@ impl<'a> Compositor<'a> {
             .collect()
     }
 
-    /// Moves the liquid of every container that sloshes or has a mouth, and of every container
-    /// once any instance is a tool, through the scene at once, its amount the area of the inside
-    /// its `liquid` part covers in its pose and what came in less what left. Gives the outlines of
-    /// each liquid that moves or flows and of each stream, and warns when a liquid still moves at
-    /// the end, when what its container draws over a moving liquid hides most of its surface
-    /// throughout, when liquid poured out falls out of view and when it still falls at the end.
+    /// Outlines of the liquid of every container that sloshes or has a mouth, of every container
+    /// once any instance is a tool, and of each stream, as the liquids were moved through the scene
+    /// at once. Warns when a liquid still moves at the end, when what its container draws over a
+    /// moving liquid hides most of its surface throughout, when liquid poured out falls out of view
+    /// and when it still falls at the end.
     fn flow(&mut self) -> BTreeMap<usize, Flowed> {
-        let times = self.key_times();
-        let (containers, sloshings, modelled) = self.slosh_all(&times);
-        let mut flowed: BTreeMap<usize, Flowed> = containers
+        let tracks = self.slot_tracks();
+        let pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
+        let containers: Vec<_> = self
+            .moving_containers(&pose, &|_| false)
             .into_iter()
-            .zip(sloshings)
-            .map(|(container, sloshing)| {
-                let index = container.index;
-                (index, self.poured(container, sloshing, &times))
+            .map(|(container, sloshes)| {
+                let start = self.liquid_start(container.index);
+                (container, sloshes, start)
             })
             .collect();
-        for container in modelled {
+        let mut flowed = BTreeMap::new();
+        for (container, sloshes, start) in containers {
             let index = container.index;
-            let modelled = self
+            let moved = self
                 .model
                 .liquids
                 .remove(&index)
-                .expect("a container is modelled when the model of bodies moves its liquid");
-            flowed.insert(
-                index,
-                self.poured(container, modelled.sloshing, &modelled.times),
-            );
+                .expect("the model of bodies moves the liquid of every moving container");
+            let poured = self.poured(container, sloshes, (moved.sloshing, start), &moved.times);
+            flowed.insert(index, poured);
         }
         flowed
     }
 
     /// Outlines of the liquid of `container`, of the solid it carries and of its stream at each of
-    /// `times` as `sloshing` gives them, keeping its amounts, swing and sediment for the exit
-    /// state and reporting what it does.
+    /// `times` as `sloshing` gives them, the surface drawn when it `sloshes` or flows, keeping its
+    /// amounts, swing and sediment for the exit state and reporting what it does.
     fn poured(
         &mut self,
         container: Container<'a>,
-        mut sloshing: Sloshing,
+        sloshes: bool,
+        (mut sloshing, start): (Sloshing, Moment),
         times: &[f64],
     ) -> Flowed {
         const SHOWN: f64 = 0.5;
         let index = container.index;
         let id = self.instances[index].spec.id.clone();
-        let surface = if container.sloshes || sloshing.flowed {
+        let surface = if sloshes || sloshing.flowed {
             let outlines = thinned(
                 times
                     .iter()
@@ -5165,7 +5187,7 @@ impl<'a> Compositor<'a> {
             None
         };
         self.report_pouring(&id, &sloshing);
-        self.keep_carried(index, &mut sloshing);
+        self.keep_carried(index, start, &mut sloshing);
         if sloshing.flowed {
             self.liquids.levels.insert(
                 index,
@@ -5192,13 +5214,12 @@ impl<'a> Compositor<'a> {
 
     /// Keeps for the exit state where the solid the liquid of instance `index` carries lies,
     /// what it carries and its extract, as `sloshing` ends them.
-    fn keep_carried(&mut self, index: usize, sloshing: &mut Sloshing) {
+    fn keep_carried(&mut self, index: usize, start: Moment, sloshing: &mut Sloshing) {
         if let Some(end) = sloshing.sediment.take() {
             self.liquids
                 .sediments
                 .insert(index, (sloshing.initial.take(), Some(end)));
         }
-        let start = self.liquid_start(index);
         if start.carries.is_some() || sloshing.carried.is_some() {
             self.liquids
                 .solids
