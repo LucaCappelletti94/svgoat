@@ -40,8 +40,7 @@ const MISSED: f64 = 1e-4;
 /// `count` points of the curve from its first wall to its last, closer together near both, for a
 /// straight surface `width` long meeting the walls of unit directions `walls` out of the liquid
 /// at a contact angle `contact` under a capillary length `capillary`. A wall lying so near along
-/// the surface that no curve meets both walls within the reach of the width and the capillary
-/// length leaves the surface straight.
+/// the surface that no curve meets both walls leaves the surface straight.
 pub(super) fn curve(
     width: f64,
     walls: (Point, Point),
@@ -94,13 +93,7 @@ pub(super) fn curve(
         };
         curve = next;
     }
-    let reach = width + 4.0 * capillary;
-    let within = |point: &Point| (point.x - width / 2.0).abs() <= reach && point.y.abs() <= reach;
-    if curve.iter().all(within) {
-        spread(&curve, count)
-    } else {
-        straight()
-    }
+    spread(&curve, count)
 }
 
 /// Area the curve holds above the straight surface between the walls less what it leaves below.
@@ -199,18 +192,11 @@ impl Span {
             reach *= 2.0;
             (below, above) = (miss(-reach), miss(reach));
         }
-        if below >= 0.0 || above <= 0.0 {
-            return None;
-        }
         let (mut low, mut high) = (-reach, reach);
         let mut best = (f64::INFINITY, 0.0);
         let mut kept = 0_i8;
         for _ in 0..64 {
-            let turning = if above - below > 0.0 {
-                (low * above - high * below) / (above - below)
-            } else {
-                f64::midpoint(low, high)
-            };
+            let turning = (low * above - high * below) / (above - below);
             let missed = miss(turning);
             if missed.abs() < best.0 {
                 best = (missed.abs(), turning);
@@ -270,7 +256,7 @@ impl Span {
         push(heading);
         let steps = (4.0 * self.width / self.step).ceil().min(1e5);
         let mut taken = 0.0;
-        while taken < steps {
+        loop {
             taken += 1.0;
             let step = self.step;
             let one = slope(heading);
@@ -307,13 +293,12 @@ impl Span {
                     missed
                 };
             }
-            if inside_first(next) < -1e-9 * self.width || next.2.abs() >= PI {
+            if inside_first(next) < -1e-9 * self.width || next.2.abs() >= PI || taken >= steps {
                 return 2.0 * PI * next.2.signum();
             }
             heading = next;
             push(heading);
         }
-        2.0 * PI * heading.2.signum()
     }
 }
 
@@ -344,4 +329,53 @@ fn spread(curve: &[Point], count: u32) -> Vec<Point> {
             between(curve[segment], curve[segment + 1], fraction)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f64::consts::FRAC_PI_2;
+
+    use super::*;
+
+    /// Whether every point of `curve` lies on the straight surface.
+    fn straight(curve: &[Point]) -> bool {
+        curve.iter().all(|point| point.y.abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_surface_of_no_width_stays_at_its_wall() {
+        let upright = (Point::new(0.0, 1.0), Point::new(0.0, 1.0));
+        let point = curve(0.0, upright, 13.0, 0.0, 5);
+        assert_eq!(point.len(), 5);
+        assert!(
+            point
+                .iter()
+                .all(|at| at.x.abs() < 1e-12 && at.y.abs() < 1e-12),
+            "{point:?}"
+        );
+    }
+
+    #[test]
+    fn a_wide_surface_meeting_upright_walls_square_stays_flat() {
+        let upright = (Point::new(0.0, 1.0), Point::new(0.0, 1.0));
+        let flat = curve(400.0, upright, 13.0, FRAC_PI_2, 9);
+        assert!(straight(&flat), "{flat:?}");
+        assert!((flat[8].x - 400.0).abs() < 1e-9, "{flat:?}");
+    }
+
+    #[test]
+    fn a_wall_leaning_nearly_along_the_surface_leaves_it_straight() {
+        for (lean, side, width) in [
+            (0.01_f64, 1.0, 40.0),
+            (0.01, 1.0, 400.0),
+            (0.001, -1.0, 40.0),
+        ] {
+            let leaning = (
+                Point::new(side * lean.cos(), lean.sin()),
+                Point::new(-side * lean.cos(), lean.sin()),
+            );
+            let surface = curve(width, leaning, 13.0, 0.0, 9);
+            assert!(straight(&surface), "{side} {width}: {surface:?}");
+        }
+    }
 }

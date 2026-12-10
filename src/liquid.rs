@@ -330,11 +330,6 @@ impl Vessel {
     fn area_under(&self, normal: Point, curve: &[(f64, f64)]) -> f64 {
         let along = Point::new(normal.y, -normal.x);
         let back = scaled(along, -1.0);
-        let (Some(&(first, first_depth)), Some(&(last, last_depth))) =
-            (curve.first(), curve.last())
-        else {
-            return 0.0;
-        };
         let strips: f64 = curve
             .windows(2)
             .map(|pair| {
@@ -355,8 +350,12 @@ impl Vessel {
             })
             .sum();
         strips
-            + self.area_beyond_both((back, -first), (normal, first_depth))
-            + self.area_beyond_both((along, last), (normal, last_depth))
+            + curve.first().map_or(0.0, |&(first, depth)| {
+                self.area_beyond_both((back, -first), (normal, depth))
+            })
+            + curve.last().map_or(0.0, |&(last, depth)| {
+                self.area_beyond_both((along, last), (normal, depth))
+            })
     }
 
     /// Level of a surface across `normal` holding `amount` beyond it beside the polygons
@@ -2276,6 +2275,14 @@ mod tests {
                 "{contact}: leaves at {leaving}"
             );
         }
+    }
+
+    #[test]
+    fn a_surface_stepping_straight_down_holds_the_area_under_either_side() {
+        let step = [(0.0, 50.0), (10.0, 50.0), (10.0, 70.0), (WIDTH, 70.0)];
+        let held = tank().area_under(Point::new(0.0, 1.0), &step);
+        let expected = 10.0 * (HEIGHT - 50.0) + (WIDTH - 10.0) * (HEIGHT - 70.0);
+        assert!((held - expected).abs() < 1e-9, "{held} {expected}");
     }
 
     #[test]
