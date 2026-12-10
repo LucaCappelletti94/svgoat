@@ -67,8 +67,10 @@ struct Held {
     /// Whether liquid came in or left or a tool's amount asked to move any, the liquid then
     /// being drawn from what it holds.
     moved: bool,
-    /// The last shape solved.
+    /// The last shape solved at the angle of the surface.
     solved: Option<Solved>,
+    /// The last shape solved with the surface turned on to where the swing measures its inertia.
+    ahead: Option<Solved>,
     /// Pushes on the liquid the next step moves it under.
     pushes: Vec<Push>,
     /// Each tool dipped in the liquid at the instant last noted, with where its inside overlaps
@@ -106,6 +108,7 @@ impl Held {
             flowed: 0.0,
             moved: false,
             solved: None,
+            ahead: None,
             pushes: Vec::new(),
             dipped: Vec::new(),
             initial: packing.as_ref().map(|packing| {
@@ -124,12 +127,13 @@ impl Held {
         }
     }
 
-    /// Moves the liquid of `sloshed` under `shape` on by `step` from `time` under `pull` and
-    /// `pushes`, in slices short enough to keep it stable, and sinks what it carries.
+    /// Moves the liquid of `sloshed` under `shape`, the same liquid `ahead` with its surface
+    /// turned on to where the swing measures its inertia, on by `step` from `time` under `pull`
+    /// and `pushes`, in slices short enough to keep it stable, and sinks what it carries.
     fn advance(
         &mut self,
         sloshed: &Sloshed<'_>,
-        shape: Option<&Shape>,
+        (shape, ahead): (Option<&Shape>, Option<&Shape>),
         pull: &Pull,
         pushes: &[Push],
         time: f64,
@@ -140,7 +144,7 @@ impl Held {
             self.motion.advance(
                 sloshed.liquid,
                 pull,
-                shape,
+                (shape, ahead),
                 pushes,
                 step / f64::from(slices),
             );
@@ -164,13 +168,41 @@ impl Held {
     /// The liquid holding `amount` in `sloshed` at `time` over the pellet of what it carries,
     /// beside the tools last noted dipped in it.
     fn shape(&mut self, sloshed: &Sloshed<'_>, time: f64, amount: f64) -> Option<Shape> {
-        let frame = (sloshed.frame)(time);
         let angle = self.motion.angle();
-        let packed = self
-            .packing
-            .as_ref()
-            .map(|packing| (packing.pellet, packing.level));
-        if let Some(solved) = &self.solved
+        Self::solve(
+            &mut self.solved,
+            (self.packing.as_ref(), &self.dipped),
+            sloshed,
+            (time, angle),
+            amount,
+        )
+    }
+
+    /// [`Self::shape`] with the surface turned on to where the swing measures its inertia.
+    fn ahead(&mut self, sloshed: &Sloshed<'_>, time: f64, amount: f64) -> Option<Shape> {
+        let angle = self.motion.ahead();
+        Self::solve(
+            &mut self.ahead,
+            (self.packing.as_ref(), &self.dipped),
+            sloshed,
+            (time, angle),
+            amount,
+        )
+    }
+
+    /// The liquid holding `amount` in `sloshed` at `time` under a surface whose normal points at
+    /// `angle` in the scene, over the pellet `packing` holds and beside the tools `dipped`,
+    /// taken from `solved` when it was solved for the same and kept there.
+    fn solve(
+        solved: &mut Option<Solved>,
+        (packing, dipped): (Option<&Packing>, &[(usize, Vec<Point>)]),
+        sloshed: &Sloshed<'_>,
+        (time, angle): (f64, f64),
+        amount: f64,
+    ) -> Option<Shape> {
+        let frame = (sloshed.frame)(time);
+        let packed = packing.map(|packing| (packing.pellet, packing.level));
+        if let Some(solved) = solved.as_ref()
             && solved.angle.to_bits() == angle.to_bits()
             && solved.amount.to_bits() == amount.to_bits()
             && solved.frame == frame
@@ -178,14 +210,13 @@ impl Held {
             && solved
                 .displaced
                 .iter()
-                .eq(self.dipped.iter().map(|(_, piece)| piece))
+                .eq(dipped.iter().map(|(_, piece)| piece))
         {
             return solved.shape;
         }
-        let displaced: Vec<Vec<Point>> =
-            self.dipped.iter().map(|(_, piece)| piece.clone()).collect();
-        let shape = sloshed.shape(self.packing.as_ref(), &frame, angle, amount, &displaced);
-        self.solved = Some(Solved {
+        let displaced: Vec<Vec<Point>> = dipped.iter().map(|(_, piece)| piece.clone()).collect();
+        let shape = sloshed.shape(packing, &frame, angle, amount, &displaced);
+        *solved = Some(Solved {
             angle,
             amount,
             frame,
@@ -692,7 +723,15 @@ fn slosh(
         if let Some(shape) = &shape {
             pushes.extend(stirring(vessels, source, &held.dipped, shape, time));
         }
-        held.advance(sloshed, shape.as_ref(), &pull, &pushes, time, step);
+        let ahead = held.ahead(sloshed, time, amount);
+        held.advance(
+            sloshed,
+            (shape.as_ref(), ahead.as_ref()),
+            &pull,
+            &pushes,
+            time,
+            step,
+        );
         pushes.clear();
         held.pushes = pushes;
     }

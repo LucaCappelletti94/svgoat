@@ -325,6 +325,54 @@ fn a_swinging_liquid_pushes_the_disc_floating_on_it() {
     );
 }
 
+/// How far a disc of density 1.5 resting on the floor of `beaker` rises from it, relative to the
+/// beaker, while the beaker falls at twice gravity for a tenth of a second.
+fn risen_in_a_falling(beaker: InstanceSpec) -> f64 {
+    let theme = theme();
+    let mut registry = Registry::standard();
+    registry.register_asset("disc", self::disc());
+    let built = SceneBuilder::new(
+        "fall",
+        Rect::new(0.0, 0.0, 400.0, 400.0),
+        Duration::from_secs_f64(1.2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(beaker)
+    .instance_spec(
+        InstanceSpec::new("disc", "disc", [197.0, 255.0])
+            .mechanics(Mechanics::default().density(1.5)),
+    )
+    .step("release", &["disc"], 0.0, 0.0, Params::new())
+    .step(
+        "move",
+        &["beaker"],
+        1.0,
+        1.1,
+        Params::new()
+            .with("by", [0.0, 40.0])
+            .with("easing", "quad-in"),
+    )
+    .build()
+    .expect("The scene builds.");
+    let scene = &built.output;
+    let (disc, beaker) = (held(scene), &scene.timeline().tracks["beaker"]);
+    let above = |time: f64| beaker.pose_at(time).translate_y - disc.pose_at(time).translate_y;
+    above(1.1) - above(1.0)
+}
+
+#[test]
+fn a_disc_rises_slower_through_a_liquid_a_falling_container_holds_down_than_through_air() {
+    let (wet, dry) = (
+        risen_in_a_falling(beaker(0.6, Liquid::default())),
+        risen_in_a_falling(beaker(0.0, Liquid::default())),
+    );
+    assert!(
+        wet > 0.0 && wet < dry,
+        "the disc rises {wet} through the liquid and {dry} through air"
+    );
+}
+
 /// A liquid carrying a fifth of its amount, sinking at `sedimentation`.
 fn suspension(sedimentation: f64) -> Liquid {
     Liquid {
