@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use super::motions::{part_or_root, selected_part, subject_with_part};
+use super::retain_part;
 use crate::animation::{
     AnimError, Animation, AnimationContext, Overlay, ParamKind, ParamSpec, Requirements,
     TargetPath, TargetReq,
@@ -12,7 +14,7 @@ use crate::liquid::{
     LIQUID_PART, Liquid, Opening, Vessel, asked, asking, covered, covering, pouring_turn,
     spilling_rate, vessel_of,
 };
-use crate::params::{ParamValue, Params};
+use crate::params::Params;
 use crate::registry::Registry;
 use crate::time::{Ease, Easing};
 use crate::timeline::{Key, Pose, Prop};
@@ -62,20 +64,13 @@ fn number_parameter(name: &'static str, default: f64, doc: &'static str) -> Para
     ParamSpec::new(name, ParamKind::Number, Some(default.into()), doc)
 }
 
-fn selected_part<'a>(params: &'a Params, default: &'a str) -> &'a str {
-    match params.get("part") {
-        Some(ParamValue::Text(part)) => part,
-        _ => default,
-    }
-}
-
 impl Animation for Motion {
     fn requirements(&self, params: &Params) -> Requirements {
         let requirement = match self {
-            Self::Settle => TargetReq::new("subject").part(selected_part(params, "powder")),
-            Self::Spin => TargetReq::new("subject").part(selected_part(params, "rotor")),
+            Self::Settle => TargetReq::new("subject").part(selected_part(params, "part", "powder")),
+            Self::Spin => TargetReq::new("subject").part(selected_part(params, "part", "rotor")),
             Self::Fill | Self::Drain => {
-                TargetReq::new("container").part(selected_part(params, "liquid"))
+                TargetReq::new("container").part(selected_part(params, "part", "liquid"))
             }
             Self::Wither => TargetReq::new("subject").part("solid"),
             Self::Scan => {
@@ -85,9 +80,7 @@ impl Animation for Motion {
                 ])
                 .optional(1);
             }
-            Self::Shake if !selected_part(params, "").is_empty() => {
-                TargetReq::new("subject").part(selected_part(params, ""))
-            }
+            Self::Shake => return subject_with_part(params),
             Self::Pour => {
                 return Requirements::exactly(vec![
                     TargetReq::new("source").anchor("mouth"),
@@ -170,17 +163,14 @@ impl Animation for Motion {
                     context.change(
                         TargetPath::Part(0, part.into()),
                         property,
-                        keys(
-                            context,
-                            &[
-                                (0.0, 0.0),
-                                (0.15, -amplitude * multiplier),
-                                (0.35, amplitude * multiplier * 0.5),
-                                (0.55, -amplitude * multiplier * 0.25),
-                                (0.75, amplitude * multiplier * 0.1),
-                                (1.0, 0.0),
-                            ],
-                        ),
+                        context.keys_at(&[
+                            (0.0, 0.0),
+                            (0.15, -amplitude * multiplier),
+                            (0.35, amplitude * multiplier * 0.5),
+                            (0.55, -amplitude * multiplier * 0.25),
+                            (0.75, amplitude * multiplier * 0.1),
+                            (1.0, 0.0),
+                        ]),
                     );
                 }
                 Ok(())
@@ -197,7 +187,7 @@ impl Animation for Motion {
                 context.set(
                     TargetPath::Part(0, context.text("part", "liquid").into()),
                     Prop::ScaleY,
-                    keys(context, &[(0.0, from), (1.0, to)]),
+                    context.keys_at(&[(0.0, from), (1.0, to)]),
                 );
                 Ok(())
             }
@@ -218,23 +208,12 @@ fn finite(context: &mut AnimationContext<'_>, name: &str, default: f64) -> Resul
     }
 }
 
-/// Keys at fractions of the step.
-fn keys(context: &AnimationContext<'_>, values: &[(f64, f64)]) -> Vec<Key> {
-    values
-        .iter()
-        .map(|&(fraction, value)| Key::new(context.at(fraction), value))
-        .collect()
-}
-
 fn window(context: &mut AnimationContext<'_>, path: TargetPath, from: f64, to: f64) {
     let edge = (to - from) * 0.15;
     context.set(
         path,
         Prop::Opacity,
-        keys(
-            context,
-            &[(from, 0.0), (from + edge, 1.0), (to - edge, 1.0), (to, 0.0)],
-        ),
+        context.keys_at(&[(from, 0.0), (from + edge, 1.0), (to - edge, 1.0), (to, 0.0)]),
     );
 }
 
@@ -273,12 +252,7 @@ fn shake(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let frequency = finite(context, "frequency", 8.0)?.clamp(0.0, 60.0);
     let amplitude = finite(context, "amplitude", 3.0)?;
     let count = bounded_count(context.length() * frequency * 8.0, 4096);
-    let part = context.text("part", "");
-    let path = if part.is_empty() {
-        TargetPath::Root(0)
-    } else {
-        TargetPath::Part(0, part.into())
-    };
+    let path = part_or_root(context, 0);
     let keys = (0..=count)
         .map(|index| {
             let fraction = f64::from(index) / f64::from(count);
@@ -316,7 +290,7 @@ fn spin(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     context.change(
         TargetPath::Part(0, part.into()),
         Prop::Opacity,
-        keys(context, &[(0.0, 1.0), (0.2, 0.45), (0.8, 0.45), (1.0, 1.0)]),
+        context.keys_at(&[(0.0, 1.0), (0.2, 0.45), (0.8, 0.45), (1.0, 1.0)]),
     );
     Ok(())
 }
@@ -772,7 +746,7 @@ fn wither(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         context.change(
             TargetPath::Part(0, "solid".into()),
             property,
-            keys(context, &[(0.0, 1.0), (1.0, 0.85)]),
+            context.keys_at(&[(0.0, 1.0), (1.0, 0.85)]),
         );
     }
     if context.target(0)?.asset.info().has_state("dried") {
@@ -781,11 +755,11 @@ fn wither(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         context.change(
             TargetPath::Part(0, "solid".into()),
             Prop::Opacity,
-            keys(context, &[(0.0, 1.0), (1.0, 0.45)]),
+            context.keys_at(&[(0.0, 1.0), (1.0, 0.45)]),
         );
         let target = context.target(0)?;
         let mut drawing = target.asset.render();
-        retain_solid(&mut drawing);
+        retain_part(&mut drawing, "part-solid", true);
         drawing.walk_mut(&mut |element| {
             for (name, value) in &mut element.attrs {
                 if crate::asset::paint_attributes().contains(&name.as_str())
@@ -802,34 +776,20 @@ fn wither(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
             .part("solid")
             .map_or_else(Point::default, |part| part.pivot);
         let path = context.overlay(Overlay::drawing(drawing).on(0).pivot(pivot));
-        let TargetPath::Overlay(index) = path else {
-            unreachable!()
-        };
         context.set(
-            TargetPath::Overlay(index),
+            path.clone(),
             Prop::Opacity,
-            keys(context, &[(0.0, 0.0), (1.0, 0.55)]),
+            context.keys_at(&[(0.0, 0.0), (1.0, 0.55)]),
         );
         for property in [Prop::ScaleX, Prop::ScaleY] {
             context.change(
-                TargetPath::Overlay(index),
+                path.clone(),
                 property,
-                keys(context, &[(0.0, 1.0), (1.0, 0.85)]),
+                context.keys_at(&[(0.0, 1.0), (1.0, 0.85)]),
             );
         }
     }
     Ok(())
-}
-
-fn retain_solid(element: &mut Element) {
-    if element.id() == Some("part-solid") || element.name == "defs" {
-        return;
-    }
-    element.children.retain(|child| matches!(child, crate::xml::Node::Element(child) if child.name == "defs" || child.find("part-solid").is_some()));
-    element.remove("id");
-    for child in element.elements_mut() {
-        retain_solid(child);
-    }
 }
 
 fn pulse(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
@@ -837,7 +797,7 @@ fn pulse(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         context.change(
             TargetPath::Root(0),
             property,
-            keys(context, &[(0.0, 1.0), (0.5, 1.08), (1.0, 1.0)]),
+            context.keys_at(&[(0.0, 1.0), (0.5, 1.08), (1.0, 1.0)]),
         );
     }
     let outline = stroke(
@@ -879,18 +839,12 @@ fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         2.0,
     );
     let path = context.overlay(Overlay::drawing(beam).on(index));
-    let TargetPath::Overlay(beam) = path else {
-        unreachable!()
-    };
     context.change(
-        TargetPath::Overlay(beam),
+        path.clone(),
         Prop::TranslateY,
-        keys(
-            context,
-            &[(0.0, 0.0), (0.65, radius * 2.0), (1.0, radius * 2.0)],
-        ),
+        context.keys_at(&[(0.0, 0.0), (0.65, radius * 2.0), (1.0, radius * 2.0)]),
     );
-    window(context, TargetPath::Overlay(beam), 0.0, 0.65);
+    window(context, path, 0.0, 0.65);
     let check = if let Some(asset) = context.registry().asset("check-mark") {
         Overlay::asset("check-mark", center)
             .scaled(radius * 1.5 / asset.info().view_box.width)
@@ -933,16 +887,13 @@ fn snap(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     context.set(
         flash,
         Prop::Opacity,
-        keys(
-            context,
-            &[
-                (0.0, 0.0),
-                (0.38, 0.0),
-                (0.42, 0.95),
-                (0.5, 0.0),
-                (1.0, 0.0),
-            ],
-        ),
+        context.keys_at(&[
+            (0.0, 0.0),
+            (0.38, 0.0),
+            (0.42, 0.95),
+            (0.5, 0.0),
+            (1.0, 0.0),
+        ]),
     );
     let view = context.view_box();
     let corner = context.text("corner", "bottom-right");
@@ -977,34 +928,25 @@ fn snap(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
                 .with("fill", "none"),
         );
     let path = context.overlay(Overlay::drawing(drawing).pivot(source));
-    let TargetPath::Overlay(thumbnail) = path else {
-        unreachable!()
-    };
     context.change(
-        TargetPath::Overlay(thumbnail),
+        path.clone(),
         Prop::TranslateX,
-        keys(
-            context,
-            &[
-                (0.5, 0.0),
-                (0.9, destination.x - source.x),
-                (1.0, destination.x - source.x),
-            ],
-        ),
+        context.keys_at(&[
+            (0.5, 0.0),
+            (0.9, destination.x - source.x),
+            (1.0, destination.x - source.x),
+        ]),
     );
     context.change(
-        TargetPath::Overlay(thumbnail),
+        path.clone(),
         Prop::TranslateY,
-        keys(
-            context,
-            &[
-                (0.5, 0.0),
-                (0.9, destination.y - source.y),
-                (1.0, destination.y - source.y),
-            ],
-        ),
+        context.keys_at(&[
+            (0.5, 0.0),
+            (0.9, destination.y - source.y),
+            (1.0, destination.y - source.y),
+        ]),
     );
-    window(context, TargetPath::Overlay(thumbnail), 0.5, 1.0);
+    window(context, path, 0.5, 1.0);
     Ok(())
 }
 

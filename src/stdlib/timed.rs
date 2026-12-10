@@ -1,7 +1,8 @@
 //! Motions whose beats lie a fixed number of seconds from the two ends of their step, one stretch
 //! between them taking whatever the step leaves. A step shorter than the beats fails the build.
 
-use super::motions::part_or_root;
+use super::motions::{part_or_root, requiring_part, selected_part, subject_with_part};
+use super::{ARRIVE, GLIDE, SWAY};
 use crate::animation::{
     AnimError, Animation, AnimationContext, ParamKind, ParamSpec, Requirements, TargetPath,
     TargetReq,
@@ -36,9 +37,6 @@ pub fn register(registry: &mut Registry) {
         .register_animation("slice", Slice);
 }
 
-const GLIDE: Easing = Easing::CubicBezier(0.65, 0.0, 0.35, 1.0);
-const ARRIVE: Easing = Easing::CubicBezier(0.22, 1.0, 0.36, 1.0);
-const SWAY: Easing = Easing::CubicBezier(0.37, 0.0, 0.63, 1.0);
 const GRAVITY: Easing = Easing::CubicBezier(0.333, 0.0, 0.667, 0.333);
 const TURNING: Easing = Easing::CubicBezier(0.45, 0.0, 0.25, 1.0);
 
@@ -187,20 +185,11 @@ fn required_point(context: &AnimationContext<'_>, name: &str) -> Result<Point, A
 /// A target `role` and a container, holding the part named by the `part` parameter when there is
 /// one.
 fn with_container(role: &'static str, params: &Params) -> Requirements {
-    let container = TargetReq::new("container");
-    let container = match params.get("part") {
-        Some(ParamValue::Text(part)) if !part.is_empty() => container.part(part.as_str()),
-        _ => container,
-    };
+    let container = requiring_part(
+        TargetReq::new("container"),
+        selected_part(params, "part", ""),
+    );
     Requirements::exactly(vec![TargetReq::new(role), container])
-}
-
-/// The container, second target, or the part of it the `part` parameter names.
-fn giving(context: &AnimationContext<'_>) -> TargetPath {
-    match context.text("part", "") {
-        "" => TargetPath::Root(1),
-        part => TargetPath::Part(1, part.to_owned()),
-    }
 }
 
 fn part_param() -> ParamSpec {
@@ -422,7 +411,7 @@ impl Animation for DropIn {
                 Key::new(landed, fall),
             ],
         );
-        let container = giving(context);
+        let container = part_or_root(context, 1);
         context.change(
             container,
             Prop::TranslateY,
@@ -513,7 +502,7 @@ impl Animation for Seat {
                 vec![Key::new(lowers, turn).eased(GLIDE), Key::new(seated, 0.0)],
             );
         }
-        let container = giving(context);
+        let container = part_or_root(context, 1);
         context.change(
             container,
             Prop::TranslateY,
@@ -845,11 +834,9 @@ impl Animation for Nod {
     fn requirements(&self, params: &Params) -> Requirements {
         let subject = ["part", "mark"]
             .into_iter()
-            .filter_map(|name| match params.get(name) {
-                Some(ParamValue::Text(part)) if !part.is_empty() => Some(part.as_str()),
-                _ => None,
-            })
-            .fold(TargetReq::new("subject"), TargetReq::part);
+            .fold(TargetReq::new("subject"), |target, name| {
+                requiring_part(target, selected_part(params, name, ""))
+            });
         Requirements::exactly(vec![subject])
     }
 
@@ -890,7 +877,7 @@ impl Animation for Nod {
         let (start, end) = (context.start(), context.end());
         let landed = start + STRIKE;
         context.change(
-            part_or_root(context),
+            part_or_root(context, 0),
             Prop::Rotate,
             vec![
                 Key::new(start, 0.0).eased(GRAVITY),
@@ -1045,11 +1032,7 @@ pub struct Fold;
 
 impl Animation for Fold {
     fn requirements(&self, params: &Params) -> Requirements {
-        let subject = TargetReq::new("subject");
-        Requirements::exactly(vec![match params.get("part") {
-            Some(ParamValue::Text(part)) if !part.is_empty() => subject.part(part.as_str()),
-            _ => subject,
-        }])
+        subject_with_part(params)
     }
 
     fn params(&self) -> Vec<ParamSpec> {
