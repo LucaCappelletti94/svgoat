@@ -61,8 +61,10 @@ impl Player {
         };
         let differences = match entrance {
             Entrance::Cut | Entrance::Reframe(_) => return Ok(String::new()),
-            Entrance::Camera(_) => outgoing.exit.content_diff(&incoming.entry, 0.5),
-            Entrance::Compared => outgoing.exit.diff(&incoming.entry, 0.5),
+            Entrance::Camera(_) => outgoing
+                .exit
+                .content_diff(&incoming.entry, self.playlist.tolerance),
+            Entrance::Compared => outgoing.exit.diff(&incoming.entry, self.playlist.tolerance),
         };
         Ok(differences
             .iter()

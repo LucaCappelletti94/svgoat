@@ -5466,6 +5466,7 @@ impl<'a> Compositor<'a> {
             );
         }
         SceneState {
+            view_box: self.view_box,
             overlays: self.overlays_at(timeline, time, &instances),
             instances,
             camera: camera::framed(camera, self.view_box),

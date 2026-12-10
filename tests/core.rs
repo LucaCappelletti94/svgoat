@@ -1343,8 +1343,12 @@ fn hidden_parents_hide_their_overlays_and_report_never_visible() {
         .step("hide", &["item"], 0.0, 2.0, Params::new())
         .build()
         .unwrap();
-    assert_eq!(built.output.entry_state(), &svgoat::SceneState::default());
-    assert_eq!(built.output.exit_state(), &svgoat::SceneState::default());
+    let empty = svgoat::SceneState {
+        view_box: built.output.view_box(),
+        ..svgoat::SceneState::default()
+    };
+    assert_eq!(built.output.entry_state(), &empty);
+    assert_eq!(built.output.exit_state(), &empty);
     assert_eq!(built.diagnostics.len(), 1);
     assert_eq!(built.diagnostics[0].code, DiagnosticCode::NeverVisible);
     assert_eq!(built.diagnostics[0].severity, svgoat::Severity::Note);
@@ -1355,4 +1359,18 @@ fn hidden_parents_hide_their_overlays_and_report_never_visible() {
     let frame = compile::frame_element(built.output.timeline(), 1.0, &unprefixed());
     assert_eq!(frame.find("item").unwrap().get("opacity"), Some("0"));
     assert!(frame.find("item").unwrap().find("item--ov0").is_some());
+}
+
+#[test]
+fn invalid_bezier_coordinates_are_rejected() {
+    for easing in [
+        "bezier(1.5, 0, 0.5, 1)",
+        "bezier(0, 0, -0.5, 1)",
+        "bezier(NaN, 0, 0.5, 1)",
+        "bezier(0, inf, 0.5, 1)",
+        "bezier(0, 0, 0.5, -inf)",
+    ] {
+        assert_eq!(svgoat::animation::parse_easing(easing), None, "{easing}");
+    }
+    assert!(svgoat::animation::parse_easing("bezier(0, -2, 1, 3)").is_some());
 }

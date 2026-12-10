@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::camera;
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::scene::{Caption, Scene};
-use crate::sequence::{Join, Sequence};
+use crate::sequence::{Join, STATE_TOLERANCE, Sequence};
 use crate::state::SceneState;
 use crate::timeline::Timeline;
 
@@ -77,15 +77,26 @@ pub struct CameraClip {
 pub struct Playlist {
     /// Playlist id.
     pub id: String,
+    /// Position tolerance in scene units when comparing states.
+    #[serde(default = "default_tolerance")]
+    pub tolerance: f64,
     /// Scenes in play order.
     pub scenes: Vec<PlaylistScene>,
+}
+
+fn default_tolerance() -> f64 {
+    STATE_TOLERANCE
 }
 
 impl Playlist {
     /// Renders each scene once, with captions, for the player.
     #[must_use]
     pub fn from_scenes(id: impl Into<String>, scenes: &[&dyn Scene]) -> Self {
-        Self::rendered(id.into(), scenes.iter().map(|scene| (*scene, None)))
+        Self::rendered(
+            id.into(),
+            scenes.iter().map(|scene| (*scene, None)),
+            STATE_TOLERANCE,
+        )
     }
 
     /// Renders each scene of `sequence` once, with captions and the entrance into it, for the
@@ -104,6 +115,7 @@ impl Playlist {
                     let entered = join.map(|join| (join, scenes[index - 1].as_ref()));
                     (scene.as_ref(), entered)
                 }),
+            sequence.tolerance(),
         )
     }
 
@@ -111,6 +123,7 @@ impl Playlist {
     fn rendered<'a>(
         id: String,
         scenes: impl Iterator<Item = (&'a dyn Scene, Option<(&'a Join, &'a dyn Scene)>)>,
+        tolerance: f64,
     ) -> Self {
         let options = RenderCtx {
             repeat: Repeat::Once,
@@ -118,6 +131,7 @@ impl Playlist {
         };
         Self {
             id,
+            tolerance,
             scenes: scenes
                 .map(|(scene, entered)| PlaylistScene {
                     id: scene.id().to_owned(),
