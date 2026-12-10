@@ -1410,7 +1410,7 @@ impl<'a> Compositor<'a> {
                         .collect();
                     let anchor = world.joints[joint].parent;
                     world.bodies[anchor].placing = keyed[frame];
-                    world.bodies[anchor].keyed = Some(keyed);
+                    world.bodies[anchor].keyed = Some(keyed.into());
                 }
                 world.joints[joint].active = destinations[index].is_some()
                     && time + 1e-9 < pull.end

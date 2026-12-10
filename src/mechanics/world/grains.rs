@@ -1099,7 +1099,7 @@ mod tests {
     ) -> Body {
         let placing = placed_at(position.x, position.y, 0.0);
         let mut body = Body::new(mass, mass, position, placing, hulls);
-        body.keyed = keyed;
+        body.keyed = keyed.map(Into::into);
         body
     }
 
