@@ -2752,6 +2752,37 @@ mod tests {
     }
 
     #[test]
+    fn liquid_rising_out_of_view_with_no_gravity_is_spilled() {
+        let (tool_vessel, tool) = dropper();
+        let weightless = Liquid {
+            gravity: 0.0,
+            ..Liquid::default()
+        };
+        let lifted = |time: f64| Affine::translate(17.0, -200.0 * time.min(0.5));
+        let sloshings = flow(
+            &[Sloshed {
+                liquid: &weightless,
+                vessel: &tool_vessel,
+                whirled: &|_| Point::default(),
+                full: tool_vessel.capacity(),
+                sediment: None,
+                frame: &lifted,
+                amount: &|time| 300.0 * (1.0 - ((time - 0.1) / 0.3).clamp(0.0, 1.0)),
+                pivot: tool.tip,
+                start: None,
+                opening: None,
+                closed: &|_| false,
+                present: f64::NEG_INFINITY..f64::INFINITY,
+                succeeds: None,
+                tool: Some(&tool),
+            }],
+            &instants(2.0),
+            crate::geom::Rect::new(0.0, 0.0, WIDTH, HEIGHT),
+        );
+        assert!(!sloshings[0].falling && sloshings[0].spilled.is_some());
+    }
+
+    #[test]
     fn a_narrow_tube_jolted_keeps_its_short_waves_small() {
         let (vessel, tool) = dropper();
         let sloshing = alone(

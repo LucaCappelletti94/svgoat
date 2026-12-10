@@ -606,6 +606,13 @@ impl Sloshed<'_> {
         Mouth::placed(self.open(time)?, &(self.frame)(time))
     }
 
+    /// The tip of the tool as it lies in the scene at `time`, absent while the vessel is no tool
+    /// or is not present.
+    fn tip(&self, time: f64) -> Option<Point> {
+        let tool = self.tool.filter(|_| self.present.contains(&time))?;
+        Some((self.frame)(time).apply(tool.tip))
+    }
+
     /// Liquid leaving through the opening over `step` from `time`, the vessel holding `amount`
     /// under the straight surface of `shape` while `pull` pulls it. Every point of the opening
     /// under the surface lets liquid out at the speed of a fall from the surface, the samples
@@ -890,7 +897,7 @@ impl Flow {
 
     /// Moves the time on by `step`, hands on the liquid of each vessel first present by then,
     /// notes the tools dipped in each liquid then and moves the falling liquid on to it, what
-    /// leaves `view` below or to a side gone for good.
+    /// can no longer land and leaves `view` gone for good.
     pub(crate) fn fall(&mut self, vessels: &[Sloshed<'_>], step: f64, view: Rect) {
         self.time += step;
         self.tick += 1;
@@ -996,7 +1003,7 @@ impl Flow {
 
 /// What the liquid of each of `vessels` does at every instant of `times`, ascending and at least
 /// one. Liquid leaving one falls under its own gravity until it crosses an open opening inwards,
-/// joining the liquid behind it, or leaves `view` below or to a side for good.
+/// joining the liquid behind it, or can no longer land and leaves `view` for good.
 #[cfg(test)]
 pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sloshing> {
     let mut flow = Flow::new(vessels, times[0], times.len());
@@ -1284,7 +1291,10 @@ struct Falling {
 
 /// Moves every parcel on by `step` to `time`. One crossing inwards an open opening of a vessel
 /// other than the one it left falls on inside it and joins its liquid once under the surface or
-/// past a wall, and one that leaves `view` below or to a side is gone for good.
+/// past a wall. One outside the smallest box holding `view` and every open opening and tool tip,
+/// moving away from it along an axis where nothing turns it back, is gone for good. Nothing
+/// turns it back across, and its gravity turns it back down or up unless it pulls the way the
+/// parcel moves or not at all.
 fn fall(
     vessels: &[Sloshed<'_>],
     held: &mut [Held],
@@ -1303,11 +1313,24 @@ fn fall(
     } = falling;
     mouths.clear();
     mouths.extend(vessels.iter().map(|sloshed| sloshed.mouth(time)));
+    let reach = Rect::from_points(
+        view.corners()
+            .into_iter()
+            .chain(
+                mouths
+                    .iter()
+                    .flatten()
+                    .flat_map(|mouth| [mouth.first, plus(mouth.first, mouth.across)]),
+            )
+            .chain(vessels.iter().filter_map(|sloshed| sloshed.tip(time))),
+    )
+    .unwrap_or(view);
     receiving.clear();
     receiving.resize_with(vessels.len(), || None);
     parcels.retain_mut(|parcel| {
         let from = parcel.position;
-        parcel.velocity.y += vessels[parcel.source].liquid.gravity * step;
+        let gravity = vessels[parcel.source].liquid.gravity;
+        parcel.velocity.y += gravity * step;
         parcel.position = plus(from, scaled(parcel.velocity, step));
         if parcel.inside.is_none() {
             parcel.inside = mouths
@@ -1367,10 +1390,11 @@ fn fall(
             }
             return !reached;
         }
-        let Point { x, y } = parcel.position;
-        let gone = y > view.bottom()
-            || (x < view.x && parcel.velocity.x <= 0.0)
-            || (x > view.right() && parcel.velocity.x >= 0.0);
+        let (Point { x, y }, Point { x: across, y: down }) = (parcel.position, parcel.velocity);
+        let gone = (x < reach.x && across <= 0.0)
+            || (x > reach.right() && across >= 0.0)
+            || (y > reach.bottom() && down >= 0.0 && gravity >= 0.0)
+            || (y < reach.y && down <= 0.0 && gravity <= 0.0);
         if gone {
             let spilled = &mut held[parcel.source].spilled;
             *spilled = Some(spilled.map_or((parcel.released, time), |(first, _)| {
