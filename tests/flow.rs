@@ -749,6 +749,60 @@ fn a_dispenser_on_a_bottle_doses_into_a_vial() {
 }
 
 #[test]
+fn a_dose_outside_the_view_box_lands_in_the_vial_a_camera_shows() {
+    let registry = Registry::standard();
+    let theme = theme();
+    for [across, down] in [[-300.0, 0.0], [300.0, 0.0], [0.0, 300.0], [0.0, -300.0]] {
+        let built = SceneBuilder::new(
+            "dose",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(3),
+            &registry,
+            &theme,
+        )
+        .camera("bottle", 1.0)
+        .instance_spec(
+            InstanceSpec::new("bottle", "bottle", [120.0 + across, 200.0 + down])
+                .slot("liquid", "liquid")
+                .part("liquid", full(0.6)),
+        )
+        .instance_spec(
+            InstanceSpec::new("dispenser", "dispenser", [0.0, -93.0])
+                .inside("bottle")
+                .slot("liquid", "liquid")
+                .part("liquid", full(0.0)),
+        )
+        .instance_spec(
+            InstanceSpec::new("vial", "vial", [160.0 + across, 200.0 + down])
+                .slot("liquid", "liquid")
+                .slot("powder", "ink")
+                .slot("solid", "ink")
+                .part("liquid", full(0.0)),
+        )
+        .step(
+            "draw",
+            &["dispenser"],
+            0.3,
+            0.9,
+            Params::new().with("amount", 0.5),
+        )
+        .step("expel", &["dispenser"], 1.2, 1.8, Params::new())
+        .build()
+        .expect("The scene builds.");
+        assert!(
+            ends(&built, "vial") > 0.2,
+            "{} at {across}, {down}",
+            ends(&built, "vial")
+        );
+        assert_eq!(
+            warned(&built, DiagnosticCode::Spilled),
+            [""; 0],
+            "at {across}, {down}"
+        );
+    }
+}
+
+#[test]
 fn a_pipette_bulb_squeezes_as_it_empties_and_swells_as_it_fills() {
     let registry = Registry::standard();
     let theme = theme();
