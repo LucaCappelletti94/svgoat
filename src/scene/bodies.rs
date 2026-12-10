@@ -785,8 +785,6 @@ impl Compositor<'_> {
             let liquid = placed.spec.liquid.clone().unwrap_or_default();
             let vessel = self.vessel(source);
             if let Some((vessel, part)) = &vessel {
-                rig::validate_liquid(&liquid)
-                    .map_err(|error| self.mechanics_error(source, error))?;
                 let in_liquid = |shape: &DrawnShape| {
                     shape
                         .part

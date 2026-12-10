@@ -611,18 +611,19 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
     let tools = vessels.iter().any(|sloshed| sloshed.tool.is_some());
     let mut tick = 0_u64;
     let mut time = first;
-    let mut last = f64::NEG_INFINITY;
+    succeed(vessels, &mut held, &mut parcels, (f64::NEG_INFINITY, first));
+    let mut last = first;
     if tools {
         dip(vessels, &mut held, time);
     }
     for &until in times {
         while time < until - 1e-9 {
             let step = STEP.min(until - time);
-            succeed(vessels, &mut held, &mut parcels, (last, time));
             exchange(vessels, &mut held, &mut parcels, time, step, tick);
             slosh(vessels, &mut held, &mut parcels, (time, step), tick);
-            last = time;
             time += step;
+            succeed(vessels, &mut held, &mut parcels, (last, time));
+            last = time;
             tick += 1;
             if tools {
                 dip(vessels, &mut held, time);
@@ -639,6 +640,8 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
                 held.flowed = held.flowed.max(-(sloshed.amount)(time));
             }
         }
+        succeed(vessels, &mut held, &mut parcels, (last, until));
+        last = until;
         for (source, (sloshed, held)) in vessels.iter().zip(&mut held).enumerate() {
             let amount = held.amount(sloshed, until);
             if let Some(packing) = held.packing.as_mut() {

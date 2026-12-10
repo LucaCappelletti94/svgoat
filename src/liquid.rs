@@ -65,13 +65,23 @@ impl Default for Liquid {
 }
 
 impl Liquid {
-    /// Checks that what it carries can sink through it.
+    /// Checks the liquid's settings and the solid it carries.
     ///
     /// # Errors
     ///
-    /// Returns [`LiquidError`] when the share of the solid lies outside 0 up to but not including
-    /// 1, or its sedimentation coefficient is negative or not finite.
+    /// Returns [`LiquidError`] for a nonfinite or out-of-range setting.
     pub fn check(&self) -> Result<(), LiquidError> {
+        for (setting, value, in_range) in [
+            ("gravity", self.gravity, true),
+            ("damping", self.damping, self.damping >= 0.0),
+            ("viscosity", self.viscosity, self.viscosity >= 0.0),
+            ("density", self.density, self.density > 0.0),
+            ("drag", self.drag, self.drag >= 0.0),
+        ] {
+            if !value.is_finite() || !in_range {
+                return Err(LiquidError::OutOfRange { setting, value });
+            }
+        }
         let Some(carried) = &self.carries else {
             return Ok(());
         };
@@ -108,9 +118,17 @@ impl Carried {
     }
 }
 
-/// Why a liquid cannot carry its solid.
+/// Why a liquid's settings are invalid.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum LiquidError {
+    /// A setting is nonfinite or outside its supported range.
+    #[error("its liquid has an out-of-range {setting} of {value}")]
+    OutOfRange {
+        /// Name of the setting.
+        setting: &'static str,
+        /// Rejected value.
+        value: f64,
+    },
     /// The solid takes a share outside 0 up to but not including 1.
     #[error("its liquid carries a share {0} outside 0 up to but not including 1")]
     Share(f64),
@@ -2240,7 +2258,7 @@ mod tests {
             .expect("The scene lasts 0.5 s.");
         let (before, after) = (
             tilt(&sloshings[0].surfaces[handed - 1]),
-            tilt(&sloshings[1].surfaces[handed + 1]),
+            tilt(&sloshings[1].surfaces[handed]),
         );
         assert!(before.abs() > 0.02, "{before}");
         assert!(
@@ -2248,6 +2266,100 @@ mod tests {
             "{before} {after}"
         );
         assert!(sloshings[0].end.is_none());
+    }
+
+    #[test]
+    fn successor_holds_swing_at_first_and_final_recordings() {
+        let vessel = tank();
+        let tilted = Swing {
+            tilt: 0.3,
+            ..Swing::default()
+        };
+        for (start, times) in [
+            (0.0, [0.0, STEP]),
+            (STEP / 2.0, [0.0, STEP]),
+            (STEP, [0.0, STEP]),
+            (1e-10, [0.0, 1e-10]),
+        ] {
+            let vessels = [
+                Sloshed {
+                    start: Some(&tilted),
+                    present: f64::NEG_INFINITY..start,
+                    ..resting(&vessel, None)
+                },
+                Sloshed {
+                    present: start..f64::INFINITY,
+                    succeeds: Some(0),
+                    ..resting(&vessel, None)
+                },
+            ];
+            let sloshings = flow(
+                &vessels,
+                &times,
+                crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9),
+            );
+            let handed = usize::from(start > 0.0);
+            assert!(
+                (tilt(&sloshings[1].surfaces[handed]) + tilted.tilt).abs() < 0.01,
+                "{start}"
+            );
+        }
+    }
+
+    #[test]
+    fn liquid_without_density_is_rejected() {
+        let weightless = Liquid {
+            density: 0.0,
+            ..Liquid::default()
+        };
+        assert!(weightless.check().is_err());
+    }
+
+    #[test]
+    fn liquid_rejects_invalid_motion_settings() {
+        for value in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for liquid in [
+                Liquid {
+                    damping: value,
+                    ..Liquid::default()
+                },
+                Liquid {
+                    viscosity: value,
+                    ..Liquid::default()
+                },
+                Liquid {
+                    density: value,
+                    ..Liquid::default()
+                },
+                Liquid {
+                    drag: value,
+                    ..Liquid::default()
+                },
+            ] {
+                assert!(liquid.check().is_err(), "{liquid:?}");
+            }
+            if !value.is_finite() {
+                assert!(
+                    Liquid {
+                        gravity: value,
+                        ..Liquid::default()
+                    }
+                    .check()
+                    .is_err()
+                );
+            }
+        }
+        assert!(
+            Liquid {
+                gravity: -1.0,
+                damping: 0.0,
+                viscosity: 0.0,
+                drag: 0.0,
+                ..Liquid::default()
+            }
+            .check()
+            .is_ok()
+        );
     }
 
     /// The tank half full under `liquid` moving as `start` says, the pull it lies under and the
