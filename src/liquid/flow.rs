@@ -227,10 +227,13 @@ impl Held {
         shape
     }
 
-    /// The surface the liquid under `shape` has, with where what it carries lies under it in
-    /// `vessel` beside the tools last dipped in it.
-    fn instant(&self, vessel: &Vessel, shape: &Shape) -> Instant {
-        let surface = self.motion.surface(shape);
+    /// The surface the liquid of `sloshed` under `shape` has at `time`, with where what it
+    /// carries lies under it beside the tools last dipped in it.
+    fn instant(&self, sloshed: &Sloshed<'_>, shape: &Shape, time: f64) -> Instant {
+        let vessel = sloshed.vessel;
+        let surface = self
+            .motion
+            .surface(shape, sloshed.liquid, &sloshed.pull(time), vessel);
         let displaced = self
             .solved
             .as_ref()
@@ -649,7 +652,7 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
             }
             let shape = held.shape(sloshed, until, amount);
             held.instants
-                .push(shape.map(|shape| held.instant(sloshed.vessel, &shape)));
+                .push(shape.map(|shape| held.instant(sloshed, &shape, until)));
             held.amounts.push(amount.min(sloshed.vessel.capacity()));
             held.streams.push(spine(
                 parcels
@@ -973,9 +976,15 @@ fn fall(
                     inverse: frame.inverse(),
                     scale: determinant(&frame),
                     keyed,
-                    surface: liquid
-                        .shape(sloshed, time, amount)
-                        .map(|shape| (shape, liquid.motion.surface(&shape))),
+                    surface: liquid.shape(sloshed, time, amount).map(|shape| {
+                        let surface = liquid.motion.surface(
+                            &shape,
+                            sloshed.liquid,
+                            &sloshed.pull(time),
+                            sloshed.vessel,
+                        );
+                        (shape, surface)
+                    }),
                 }
             });
             let local = receiver
