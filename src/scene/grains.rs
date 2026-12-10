@@ -698,15 +698,14 @@ impl Seeded {
         orders.map(|order| self.scene_radius(size_of(order)))
     }
 
-    /// Orders of its next grains, at least one, whose discs paint nearest `area` square scene
-    /// units.
+    /// Orders of its next grains whose discs paint nearest `area` square scene units.
     pub(super) fn painting(&self, area: f64) -> Range<usize> {
         let first = self.sizes.len();
         let (mut end, mut painted) = (first, 0.0);
         loop {
             let radius = self.scene_radius(size_of(end));
             let next = painted + PI * radius * radius;
-            if end > first && (next - area).abs() >= (area - painted).abs() {
+            if (next - area).abs() >= (area - painted).abs() {
                 return first..end;
             }
             (end, painted) = (end + 1, next);
@@ -714,8 +713,8 @@ impl Seeded {
     }
 
     /// Adds its next grains, of `orders`, from `time`, in the place of body `body` of `world` and
-    /// moving as it moves there, at the sites [`ground_sites`] gives, those in another body or
-    /// outside the inside holding `body` taken last.
+    /// moving as it moves there, at the sites [`ground_sites`] gives over its fills, those in
+    /// another body or outside the inside holding `body` taken last.
     pub(super) fn grind(
         &mut self,
         world: &mut World,
@@ -723,12 +722,16 @@ impl Seeded {
         orders: Range<usize>,
         time: f64,
     ) {
-        let placed = |one: &Body| -> Vec<Vec<Point>> {
-            one.hulls
+        if orders.is_empty() {
+            return;
+        }
+        let placed = |placing: &Placing, outlines: &[Vec<Point>]| -> Vec<Vec<Point>> {
+            outlines
                 .iter()
-                .map(|hull| {
-                    hull.iter()
-                        .map(|corner| one.placing.apply(*corner))
+                .map(|outline| {
+                    outline
+                        .iter()
+                        .map(|corner| placing.apply(*corner))
                         .collect()
                 })
                 .collect()
@@ -739,7 +742,7 @@ impl Seeded {
             .iter()
             .enumerate()
             .filter(|(index, _)| *index != body)
-            .flat_map(|(_, other)| placed(other))
+            .flat_map(|(_, other)| placed(&other.placing, &other.hulls))
             .collect();
         let holding = ground
             .contained
@@ -750,17 +753,20 @@ impl Seeded {
                     .as_ref()
                     .is_some_and(|corners| !inside([corners.as_slice()], point))
         };
-        let entries: Vec<(Point, Point, f64)> =
-            ground_sites(&placed(ground), orders.len(), blocked)
-                .into_iter()
-                .map(|site| {
-                    let offset = Point::new(
-                        site.x - ground.placing.position.x,
-                        site.y - ground.placing.position.y,
-                    );
-                    (site, ground.velocity_at(offset), time)
-                })
-                .collect();
+        let entries: Vec<(Point, Point, f64)> = ground_sites(
+            &placed(&ground.placing, &ground.fills),
+            orders.len(),
+            blocked,
+        )
+        .into_iter()
+        .map(|site| {
+            let offset = Point::new(
+                site.x - ground.placing.position.x,
+                site.y - ground.placing.position.y,
+            );
+            (site, ground.velocity_at(offset), time)
+        })
+        .collect();
         let first = world.granular.grains.len();
         let start = self.sizes.len();
         self.sizes.extend(orders.map(size_of));

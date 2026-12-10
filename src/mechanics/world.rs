@@ -96,6 +96,9 @@ pub(crate) struct Body {
     gained: f64,
     /// Drawn area in square scene units, what wind pushes on.
     pub(crate) area: f64,
+    /// Convex outlines its fills paint, as offsets from the centre of mass as drawn, what it
+    /// grinds into.
+    pub(crate) fills: Vec<Vec<Point>>,
     /// Convex outlines as offsets from the centre of mass as drawn.
     pub(crate) hulls: Vec<Vec<Point>>,
     /// Container whose inside it lies in.
@@ -137,6 +140,7 @@ impl Body {
             restitution: 0.0,
             gained: 0.0,
             area: 0.0,
+            fills: Vec::new(),
             hulls,
             contained: None,
             breakable: false,
@@ -219,6 +223,7 @@ impl Body {
         self.reach = 0.0;
         self.gravity = 0.0;
         self.area = 0.0;
+        self.fills.clear();
         self.velocity = Point::default();
         self.spin = 0.0;
         self.breakable = false;

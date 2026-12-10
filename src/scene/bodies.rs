@@ -1771,7 +1771,8 @@ impl<'a> Compositor<'a> {
 
     /// What a blow of `energy` struck at `impact`, an offset from the centre of mass of body
     /// `body` as drawn, does to it, the masses of grains `seeded` taking the grains a body too
-    /// small to halve turns into, absent when it neither breaks nor turns.
+    /// small to halve turns into, absent when it neither breaks nor turns. A body that grinds
+    /// breaks into no piece whose fills paint nearer no grain than one.
     fn struck(
         &self,
         world: &World,
@@ -1782,25 +1783,33 @@ impl<'a> Compositor<'a> {
         energy: f64,
     ) -> Option<Struck> {
         let (fracture, name) = self.fracture_of_body(shards, body)?;
-        let hulls = &world.bodies[body].hulls;
+        let (hulls, fills) = (&world.bodies[body].hulls, &world.bodies[body].fills);
         let seed = fracture::seed(&name);
-        if let Some(broken) = fracture::split(hulls, impact, energy, fracture, seed) {
+        let mass = fracture.grains.as_ref().map(|id| {
+            seeded
+                .iter()
+                .position(|mass| self.instances[mass.mass].spec.id == *id)
+                .expect("a fracture grinds into a mass of the scene")
+        });
+        if let Some(mut broken) = fracture::split(hulls, impact, energy, fracture, seed) {
+            if let Some(mass) = mass {
+                broken.cells.retain(|cell| {
+                    !seeded[mass]
+                        .painting(fracture::painted_within(fills, cell))
+                        .is_empty()
+                });
+            }
             return Some(Struck::Broke(broken));
         }
-        let id = fracture.grains.as_ref()?;
-        let mass = seeded
-            .iter()
-            .position(|mass| self.instances[mass.mass].spec.id == *id)
-            .expect("a fracture grinds into a mass of the scene");
-        let area = fracture::painted(hulls);
-        let orders = seeded[mass].painting(area);
+        let mass = mass?;
+        let orders = seeded[mass].painting(fracture::painted(fills));
         let consumed = fracture::ground(
-            hulls,
+            fills,
             seeded[mass].radii(orders.clone()),
             fracture.toughness,
         );
         let halvable = || {
-            area >= 2.0 * fracture.smallest * fracture.smallest
+            fracture::painted(hulls) >= 2.0 * fracture.smallest * fracture.smallest
                 && fracture::split(hulls, impact, f64::INFINITY, fracture, seed).is_some()
         };
         (consumed <= energy && !halvable()).then_some(Struck::Ground {
