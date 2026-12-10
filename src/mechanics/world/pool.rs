@@ -31,6 +31,9 @@ struct Readied {
     frame: Affine,
     /// Absent while the frame of the vessel flattens the plane.
     shape: Option<Shape>,
+    /// The same liquid with its surface turned on to where the swing measures its inertia,
+    /// absent likewise.
+    ahead: Option<Shape>,
     surface: Option<Surface>,
     /// Where the solid the liquid carries lies under `surface`, absent when it carries none.
     bed: Option<Bed>,
@@ -154,6 +157,7 @@ impl Pool {
                 .collect()
         });
         let shape = Shape::new(over, &frame_map, self.motion.angle(), liquid, &displaced);
+        let ahead = Shape::new(over, &frame_map, self.motion.ahead(), liquid, &displaced);
         let surface = shape.as_ref().map(|shape| self.motion.surface(shape));
         let bed = self
             .packing
@@ -182,6 +186,7 @@ impl Pool {
             pull,
             frame: frame_map,
             shape,
+            ahead,
             surface,
             bed,
             region,
@@ -322,7 +327,7 @@ impl Pool {
         self.motion.advance(
             &self.liquid,
             &readied.pull,
-            readied.shape.as_ref(),
+            (readied.shape.as_ref(), readied.ahead.as_ref()),
             &pushes,
             length,
         );

@@ -162,12 +162,14 @@ const STEP: f64 = 1.0 / 600.0;
 /// for a strong pull to keep the stepping stable.
 const STABLE_TURN: f64 = 0.5;
 
+const NUDGE: f64 = 0.01;
+
 const WAVE_COLUMNS: u32 = 24;
 
 const SETTLED: f64 = 0.5;
 
-/// Share of the mean depth the waves and ripples of a surface reach together at most, past which
-/// they break.
+/// Share of the shallowest depth under a surface the waves and ripples reach together at most,
+/// past which they break.
 const BREAKING: f64 = 0.5;
 
 /// Seconds over which the bottom takes up a push that does not last.
@@ -937,6 +939,8 @@ pub(crate) struct Shape {
     width: f64,
     /// Mean depth in scene units.
     depth: f64,
+    /// Least depth in scene units under the surface away from where it meets the inside.
+    shallowest: f64,
     /// Area of the liquid in square scene units.
     area: f64,
     /// Scene units per vessel unit across the surface.
@@ -978,6 +982,14 @@ impl Shape {
         let mapped = Point::new(a * along.x + c * along.y, b * along.x + d * along.y);
         let lengthwise = mapped.x.hypot(mapped.y);
         let width = (high - low) * lengthwise;
+        let shallowest = (1..WAVE_COLUMNS)
+            .filter_map(|column| {
+                let position = low + (high - low) * f64::from(column) / f64::from(WAVE_COLUMNS);
+                vessel
+                    .chord(along, position)
+                    .map(|(beyond, _)| -beyond - level)
+            })
+            .fold(f64::INFINITY, f64::min);
         let scale = (a * d - b * c).abs();
         let area = amount * scale;
         Some(Self {
@@ -986,6 +998,11 @@ impl Shape {
             chord: (low, high - low),
             width,
             depth: if width > 1e-9 { area / width } else { 0.0 },
+            shallowest: if shallowest.is_finite() {
+                shallowest.max(0.0) * stretch
+            } else {
+                0.0
+            },
             area,
             across: stretch,
             lengthwise,
@@ -999,6 +1016,18 @@ impl Shape {
     /// Whether there is liquid enough to swing.
     fn swings(&self) -> bool {
         self.depth > 1e-6
+    }
+
+    /// Rate per radian at which the inertia of a swing grows, relative to itself, as the surface
+    /// turns on to the same liquid `ahead`, [`NUDGE`] further.
+    fn growth(&self, ahead: &Self) -> f64 {
+        let inertia =
+            |shape: &Self| shape.width.powi(3) / (shape.area * shape.frequency(1.0, 1.0).powi(2));
+        if ahead.swings() {
+            (inertia(ahead) / inertia(self)).ln() / NUDGE
+        } else {
+            0.0
+        }
     }
 
     /// Wavenumber in the scene of the mode of `half_waves`.
@@ -1165,8 +1194,19 @@ impl Motion {
         self.angle
     }
 
+    /// [`Self::angle`] turned [`NUDGE`] further, where the swing measures its inertia growing.
+    pub(crate) fn ahead(&self) -> f64 {
+        self.angle + NUDGE
+    }
+
     /// Moves it on by `step` seconds under `pull` and the `pushes` of bodies, in the liquid
-    /// `shape` gives, absent while the frame flattens the plane.
+    /// `shape` gives and the same liquid `ahead` under a surface turned [`NUDGE`] further, both
+    /// absent while the frame flattens the plane.
+    ///
+    /// The swing turns back at the frequency of the liquid under its surface, and slows as its
+    /// inertia grows towards `ahead` by as much as keeping its energy asks, so a surface thrown up
+    /// a wall climbs only as high as the speed of the liquid carries it. The waves together reach
+    /// at most half the shallowest depth under the surface.
     ///
     /// A push along the surface moves the liquid as the container speeding up the other way
     /// would. A push into the liquid leans the swing by its moment over the stiffness of a tilt,
@@ -1180,7 +1220,7 @@ impl Motion {
         &mut self,
         liquid: &Liquid,
         pull: &Pull,
-        shape: Option<&Shape>,
+        (shape, ahead): (Option<&Shape>, Option<&Shape>),
         pushes: &[Push],
         step: f64,
     ) {
@@ -1229,8 +1269,11 @@ impl Motion {
         let spun = if lifted {
             self.spin
         } else {
+            let growth = ahead.map_or(0.0, |ahead| shape.growth(ahead));
+            let slowing = (growth * (0.5 * self.spin - pull.turn)).max(0.0);
+            let kept = self.spin * (-slowing * step).exp();
             pull.turn
-                + (self.spin - pull.turn - swing * swing * (offset - lean).sin() * step)
+                + (kept - pull.turn - swing * swing * (offset - lean).sin() * step)
                     / (1.0 + shape.damping(liquid, strength, 1.0) * step)
         };
         let swinging = (spun - self.spin) / step;
@@ -1257,7 +1300,7 @@ impl Motion {
             .chain(&self.ripples)
             .map(|(height, _)| height.abs())
             .sum();
-        let most = BREAKING * shape.depth;
+        let most = BREAKING * shape.shallowest;
         if reach > most {
             let kept = most / reach;
             for (height, rate) in self.waves.iter_mut().chain(&mut self.ripples) {
@@ -1769,6 +1812,111 @@ mod tests {
         }
     }
 
+    /// A tube 48 wide, its foot a V whose point lies at `(120, 204)`.
+    fn tube() -> Vessel {
+        Vessel::new(vec![
+            Point::new(96.0, 72.0),
+            Point::new(96.0, 137.0),
+            Point::new(115.0, 198.0),
+            Point::new(120.0, 204.0),
+            Point::new(125.0, 198.0),
+            Point::new(144.0, 137.0),
+            Point::new(144.0, 72.0),
+        ])
+        .expect("The tube holds an area.")
+    }
+
+    /// What `amount` of liquid in `vessel`, pivoting at `pivot`, does over 1 s moved by `frame`,
+    /// at each of `times`.
+    fn sloshed_in(
+        vessel: &Vessel,
+        amount: f64,
+        pivot: Point,
+        frame: &dyn Fn(f64) -> Affine,
+        times: &[f64],
+    ) -> Sloshing {
+        alone(
+            &Sloshed {
+                liquid: &STILL,
+                vessel,
+                frame,
+                amount: &|_| amount,
+                whirled: &|_| Point::default(),
+                full: vessel.capacity(),
+                sediment: None,
+                pivot,
+                start: None,
+                opening: None,
+                closed: &|_| false,
+                present: f64::NEG_INFINITY..f64::INFINITY,
+                succeeds: None,
+                tool: None,
+            },
+            times,
+        )
+    }
+
+    /// A jolt of 20 units to the right over the first 50 milliseconds, at most 600 units a
+    /// second.
+    fn hard_jolt(time: f64) -> Affine {
+        jolted(20.0)(time)
+    }
+
+    #[test]
+    fn a_little_liquid_jolted_hard_climbs_no_higher_than_its_speed_carries_it() {
+        let vessel = tube();
+        let amount = vessel.area_beyond(Point::new(0.0, 1.0), 190.8);
+        let times = instants(1.0);
+        let sloshing = sloshed_in(
+            &vessel,
+            amount,
+            Point::new(120.0, 204.0),
+            &hard_jolt,
+            &times,
+        );
+        let gravity = STILL.gravity;
+        let carried = 600.0 * 600.0 / (2.0 * gravity);
+        for (surface, &time) in sloshing.surfaces.iter().zip(&times) {
+            let drawn = clip_convex(&surface.outline(&vessel), &vessel.outline);
+            let highest = drawn.iter().map(|point| point.y).fold(f64::MAX, f64::min);
+            assert!(
+                time < 0.05 || highest > 190.8 - carried,
+                "at {time} s the liquid reaches {highest}"
+            );
+            if time >= 0.2 {
+                assert!(
+                    encloses(&drawn, Point::new(120.0, 203.0)),
+                    "at {time} s the point of the foot is dry"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_jolted_liquid_draws_the_area_it_holds() {
+        let tank = tank();
+        let tube = tube();
+        let times = instants(1.0);
+        for (vessel, amount, pivot) in [
+            (&tank, HALF / 5.0, Point::new(WIDTH / 2.0, HEIGHT)),
+            (
+                &tube,
+                tube.area_beyond(Point::new(0.0, 1.0), 190.8),
+                Point::new(120.0, 204.0),
+            ),
+            (&tube, tube.capacity() / 10.0, Point::new(120.0, 204.0)),
+        ] {
+            let sloshing = sloshed_in(vessel, amount, pivot, &hard_jolt, &times);
+            for (surface, &time) in sloshing.surfaces.iter().zip(&times) {
+                let drawn = area(&clip_convex(&surface.outline(vessel), &vessel.outline));
+                assert!(
+                    (drawn - amount).abs() < amount * 0.01,
+                    "at {time} s {drawn} drawn of {amount}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_turned_container_keeps_its_surface_level() {
         let turned = |time: f64| {
@@ -2124,7 +2272,7 @@ mod tests {
         };
         let (mut motion, pull, shape) = settled(&liquid, &start);
         for _ in 0..300 {
-            motion.advance(&liquid, &pull, Some(&shape), &[], STEP);
+            motion.advance(&liquid, &pull, (Some(&shape), None), &[], STEP);
         }
         let lost = |index: usize| {
             let (height, rate) = motion.waves[index];
@@ -2152,7 +2300,7 @@ mod tests {
                 lasting: true,
             };
             for _ in 0..30 {
-                motion.advance(&liquid, &pull, Some(&shape), &[push], STEP);
+                motion.advance(&liquid, &pull, (Some(&shape), None), &[push], STEP);
             }
             motion
                 .waves
