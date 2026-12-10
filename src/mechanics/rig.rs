@@ -682,22 +682,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let density = mechanics.density_of(shape.part.as_deref());
         let own_region = rig.regions.contains_key(&shape.part);
         let cell = spacing * spacing;
-        let mut y = top + spacing / 2.0;
-        for row in (0..).take_while(|&row| real(row) * spacing <= height) {
-            if y + spacing <= y {
-                y = top + (real(row) + 0.5) * spacing;
-            }
-            if y >= bottom {
-                break;
-            }
-            let mut x = left + spacing / 2.0;
-            for column in (0..).take_while(|&column| real(column) * spacing <= width) {
-                if x + spacing <= x {
-                    x = left + (real(column) + 0.5) * spacing;
-                }
-                if x >= right {
-                    break;
-                }
+        let offsets = |extent: f64| {
+            (0..)
+                .map(move |index| (real(index) + 0.5) * spacing)
+                .take_while(move |offset| *offset < extent)
+        };
+        for y in offsets(height).map(|offset| top + offset) {
+            for x in offsets(width).map(|offset| left + offset) {
                 let point = Point::new(x, y);
                 if ((shape.filled && inside(corners.iter().map(Vec::as_slice), point))
                     || (half > 0.0 && near(&runs, point, half)))
@@ -722,9 +713,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                             .push((spine.arc(point), cell));
                     }
                 }
-                x += spacing;
             }
-            y += spacing;
         }
         let longest = rig.regions[&shape.part.clone().filter(|_| own_region)]
             .spine

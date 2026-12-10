@@ -22,6 +22,9 @@ const MARGIN: f64 = 2.0;
 /// Speed in scene units per second at which bodies overlapping as a substep starts are pushed apart.
 const PUSH_OUT: f64 = 100.0;
 
+/// Depth in scene units below which bodies drawn into each other count as touching.
+const TOUCHING: f64 = 1e-9;
+
 fn add(first: Point, second: Point) -> Point {
     Point::new(first.x + second.x, first.y + second.y)
 }
@@ -483,7 +486,7 @@ fn joined(first: &[usize], second: &[usize]) -> Option<Vec<usize>> {
 
 /// The convex pieces of the convex polygon `piece` lying outside the convex polygon `part`.
 fn without(piece: Vec<Point>, part: &[Point]) -> Vec<Vec<Point>> {
-    if !overlapping(&piece, part) {
+    if !overlapping(&piece, part, 0.0) {
         return vec![piece];
     }
     let mut rest = piece;
@@ -793,9 +796,11 @@ impl World {
             return false;
         }
         let hulls = other.placed_hulls();
-        one.placed_hulls()
-            .iter()
-            .any(|hull| hulls.iter().any(|second| overlapping(hull, second)))
+        one.placed_hulls().iter().any(|hull| {
+            hulls
+                .iter()
+                .any(|second| overlapping(hull, second, TOUCHING))
+        })
     }
 
     /// Steps the world through one frame of `length` seconds from `time`, the keyed bodies
@@ -1885,12 +1890,13 @@ fn separation(polygon: &[Point], normals: &[Point], other: &[Point]) -> (f64, us
         })
 }
 
-/// Whether two convex polygons share some area, no side of either parting them.
-fn overlapping(first: &[Point], second: &[Point]) -> bool {
+/// Whether two convex polygons pass into each other deeper than `depth` across every side of
+/// either.
+fn overlapping(first: &[Point], second: &[Point], depth: f64) -> bool {
     first.len() >= 3
         && second.len() >= 3
-        && separation(first, &normals(first).collect::<Vec<_>>(), second).0 < 0.0
-        && separation(second, &normals(second).collect::<Vec<_>>(), first).0 < 0.0
+        && separation(first, &normals(first).collect::<Vec<_>>(), second).0 < -depth
+        && separation(second, &normals(second).collect::<Vec<_>>(), first).0 < -depth
 }
 
 /// Unit normal pushing `second` away from `first` and the pairs of points, one on `first` and one
@@ -2163,6 +2169,25 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn bodies_drawn_touching_stay_in_contact_when_one_is_released() {
+        for (gap, excluded) in [(1e-14, false), (-1e-14, false), (-0.5, true)] {
+            let mut world = World::default();
+            let mut released = resting(
+                Point::default(),
+                false,
+                vec![square(Point::new(0.0, 2.0 + gap), 1.0)],
+            );
+            released.group = 1;
+            world.bodies.extend([
+                resting(Point::default(), false, vec![square(Point::default(), 1.0)]),
+                released,
+            ]);
+            world.exclude_overlapping(&[1]);
+            assert_eq!(world.excluded.contains(&(0, 1)), excluded, "{gap}");
+        }
     }
 
     #[test]
