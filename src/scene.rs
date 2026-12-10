@@ -1876,22 +1876,16 @@ fn settled(carried: &Carried, vessel: &Vessel, times: &[f64], sloshing: &Sloshin
     }
 }
 
-/// The tint of `extract` at each of `times` that `sloshing` gives a share of it for, else at the
-/// share it states throughout.
+/// The tint of `extract` at each of `times` that `sloshing` gives a share of it for.
 fn tinted(extract: &Extract, times: &[f64], sloshing: &Sloshing) -> Tint {
-    let shade = shade(
-        times
-            .iter()
-            .zip(&sloshing.tints)
-            .map(|(&time, &share)| (time, veil(share))),
-    );
     Tint {
         paint: extract.paint.clone(),
-        shade: if shade.is_empty() {
-            vec![Key::new(0.0, extract.tint())]
-        } else {
-            shade
-        },
+        shade: shade(
+            times
+                .iter()
+                .zip(&sloshing.tints)
+                .map(|(&time, &share)| (time, veil(share))),
+        ),
     }
 }
 

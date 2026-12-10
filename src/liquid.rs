@@ -182,14 +182,6 @@ pub struct Extract {
     pub share: f64,
 }
 
-impl Extract {
-    /// Opacity of its tint over the liquid.
-    #[must_use]
-    pub(crate) fn tint(&self) -> f64 {
-        veil(self.share)
-    }
-}
-
 /// Why a liquid's settings are invalid, or it cannot carry its solid, take up its mass or take
 /// its tint.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -2132,6 +2124,26 @@ mod tests {
     /// Angle in radians of the straight surface from level, its right end raised when positive.
     fn tilt(surface: &Surface) -> f64 {
         surface.normal.x.atan2(surface.normal.y)
+    }
+
+    #[test]
+    fn a_swing_turning_on_to_too_little_liquid_to_swing_gains_no_inertia() {
+        let liquid = straight();
+        let angle = Motion::new(&liquid, None).angle;
+        let shape = |amount| {
+            Shape::new(
+                &tank(),
+                &Affine::default(),
+                angle,
+                amount,
+                &[],
+                liquid.tension(),
+            )
+            .expect("The tank holds its liquid.")
+        };
+        let (half, trace) = (shape(HALF), shape(1e-9));
+        assert!(half.swings() && !trace.swings());
+        assert!(half.growth(&trace).abs() < f64::EPSILON);
     }
 
     #[test]
