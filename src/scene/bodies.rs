@@ -1,10 +1,11 @@
 //! The model of bodies of the instances that state [`Mechanics`], worked out once every step is
 //! applied and written as the channels and outlines that draw it.
 
+use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
-use super::grains::Masses;
+use super::grains::{Masses, Seeded};
 use super::{
     Compositor, Frame, InstanceSpec, Mount, OUTLINE_TOLERANCE, Placed, Slot, StepSpec, free_pose,
     swap_channel, thinned, thinned_by,
@@ -19,7 +20,7 @@ use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to,
 use crate::mechanics::world::{
     Blow, Body, Container, Gust, Holder, Placing, Pool, World, turned, walls,
 };
-use crate::mechanics::{Bodies, JointState, Mechanics};
+use crate::mechanics::{Bodies, Fracture, JointState, Mechanics};
 use crate::params::{ParamValue, Params};
 use crate::time::Easing;
 use crate::timeline::{Basis, Channel, Contour, Key, Outline, Prop, Track};
@@ -152,6 +153,41 @@ struct Broke {
     time: f64,
 }
 
+/// What a blow does to a breakable body.
+enum Struck {
+    /// It breaks into pieces.
+    Broke(Break),
+    /// It turns into the grains of the mass at index `mass` of the seeded masses, of `orders` in
+    /// that mass, the cracks between them taking `consumed`.
+    Ground {
+        mass: usize,
+        orders: Range<usize>,
+        consumed: f64,
+    },
+}
+
+impl Struck {
+    /// Energy the cracks it opens take.
+    fn consumed(&self) -> f64 {
+        match self {
+            Self::Broke(broken) => broken.consumed,
+            Self::Ground { consumed, .. } => *consumed,
+        }
+    }
+}
+
+/// Extends each of `snapshots` of the places and containers of the grains of `world` with the
+/// grains added to it since, each where it comes in.
+fn backfill(snapshots: &mut [Vec<(Point, Option<usize>)>], world: &World) {
+    for places in snapshots {
+        places.extend(
+            world.granular.grains[places.len()..]
+                .iter()
+                .map(|grain| (grain.position, None)),
+        );
+    }
+}
+
 /// What breaking bodies leave while the model is stepped.
 #[derive(Default)]
 struct Shards<'a> {
@@ -197,15 +233,13 @@ pub(super) struct Modelled {
 /// settings taking the place of the instance's and no hold keeping it.
 fn part_mechanics(mechanics: &Mechanics, part: &str, info: &AssetInfo) -> Mechanics {
     let mut mechanics = mechanics.clone();
-    let own = mechanics.parts.remove(part);
+    let own = mechanics.parts.remove(part).unwrap_or_default();
     mechanics.parts.retain(|name, _| info.part(name).is_some());
-    mechanics.fracture = own.and_then(|own| own.fracture);
-    if let Some(own) = own {
-        mechanics.density = own.density.unwrap_or(mechanics.density);
-        mechanics.modulus = own.modulus.unwrap_or(mechanics.modulus);
-        mechanics.yield_strain = own.yield_strain.unwrap_or(mechanics.yield_strain);
-        mechanics.hardening = own.hardening.unwrap_or(mechanics.hardening);
-    }
+    mechanics.fracture = own.fracture;
+    mechanics.density = own.density.unwrap_or(mechanics.density);
+    mechanics.modulus = own.modulus.unwrap_or(mechanics.modulus);
+    mechanics.yield_strain = own.yield_strain.unwrap_or(mechanics.yield_strain);
+    mechanics.hardening = own.hardening.unwrap_or(mechanics.hardening);
     mechanics.hold = None;
     mechanics
 }
@@ -714,6 +748,7 @@ impl Compositor<'_> {
         }
         self.check_model(&sources)?;
         self.check_masses(&masses)?;
+        self.check_grinding(&sources, &masses)?;
         for &source in &sources {
             if self.starts_free(source) {
                 self.model.drops.push((source, 0.0));
@@ -953,7 +988,7 @@ impl Compositor<'_> {
             .collect();
         // Place each pull draws its point to, once it has started.
         let mut destinations: Vec<Option<Point>> = vec![None; pulled.len()];
-        let seeded = self.seed_grains(&mut world, &containers, &rigs, &masses)?;
+        let mut seeded = self.seed_grains(&mut world, &containers, &rigs, &masses)?;
         let grain_places = |world: &World| -> Vec<(Point, Option<usize>)> {
             world
                 .granular
@@ -1122,17 +1157,18 @@ impl Compositor<'_> {
                     let drawn = world.bodies[body].drawn;
                     Point::new(placed.x - drawn.x, placed.y - drawn.y)
                 });
-                let broken = self
-                    .split_body(&world, &shards, body, impact, next.energy)
+                let blown = self
+                    .struck(&world, &shards, &seeded, body, impact, next.energy)
                     .ok_or_else(|| fail("takes more energy to break"))?;
-                let pieces = self.shatter(
+                let pieces = self.strike(
                     &mut world,
                     &mut rigs,
                     &mut shards,
-                    body,
-                    &broken.cells,
+                    &mut seeded,
+                    (body, blown),
                     time,
                 )?;
+                backfill(&mut grain_snapshots, &world);
                 showing.extend(pieces.into_iter().map(|piece| (piece, piece)));
                 shot = Some((placings(&world), grain_places(&world)));
                 struck += 1;
@@ -1142,17 +1178,17 @@ impl Compositor<'_> {
             world.frame(time, end - time, frame);
             while let Some(before) = saved.take() {
                 let mut settled: BTreeMap<(usize, usize), (usize, Blow, f64)> = BTreeMap::new();
-                let mut breaks: Vec<(usize, Break)> = Vec::new();
+                let mut breaks: Vec<(usize, Struck)> = Vec::new();
                 for (&body, blow) in &world.blows {
                     let pair = (body.min(blow.other), body.max(blow.other));
                     let spent = settled.get(&pair).map_or(0.0, |(.., spent)| *spent);
-                    let Some(broken) =
-                        self.split_body(&world, &shards, body, blow.at, blow.energy - spent)
+                    let Some(blown) =
+                        self.struck(&world, &shards, &seeded, body, blow.at, blow.energy - spent)
                     else {
                         continue;
                     };
-                    settled.entry(pair).or_insert((body, *blow, 0.0)).2 += broken.consumed;
-                    breaks.push((body, broken));
+                    settled.entry(pair).or_insert((body, *blow, 0.0)).2 += blown.consumed();
+                    breaks.push((body, blown));
                 }
                 if breaks.is_empty() {
                     break;
@@ -1161,17 +1197,18 @@ impl Compositor<'_> {
                 for (body, blow, consumed) in settled.values() {
                     world.absorb(*body, blow, *consumed);
                 }
-                for (body, broken) in breaks {
-                    let pieces = self.shatter(
+                for broken in breaks {
+                    let pieces = self.strike(
                         &mut world,
                         &mut rigs,
                         &mut shards,
-                        body,
-                        &broken.cells,
+                        &mut seeded,
+                        broken,
                         time,
                     )?;
                     showing.extend(pieces.into_iter().map(|piece| (piece, piece)));
                 }
+                backfill(&mut grain_snapshots, &world);
                 shot = Some((placings(&world), grain_places(&world)));
                 saved = Some(world.clone());
                 world.frame(time, end - time, frame);
@@ -1715,16 +1752,13 @@ impl Compositor<'_> {
 }
 
 impl<'a> Compositor<'a> {
-    /// How body `body` breaks under a blow of `energy` struck at `impact`, an offset from its
-    /// centre of mass as drawn, absent when it cannot break or the blow does not break it.
-    fn split_body(
-        &self,
-        world: &World,
-        shards: &Shards<'a>,
+    /// The fracture of body `body` with the name seeding the draws that break it, absent when it
+    /// cannot break.
+    fn fracture_of_body<'s>(
+        &'s self,
+        shards: &'s Shards<'a>,
         body: usize,
-        impact: Point,
-        energy: f64,
-    ) -> Option<Break> {
+    ) -> Option<(&'s Fracture, String)> {
         let (owner, part) = shards.breakers.get(&body)?;
         let spec = match owner.checked_sub(self.instances.len()) {
             Some(made) => &shards.made[made].spec,
@@ -1734,13 +1768,74 @@ impl<'a> Compositor<'a> {
         let name = part
             .as_ref()
             .map_or_else(|| spec.id.clone(), |part| format!("{}-{part}", spec.id));
-        fracture::split(
-            &world.bodies[body].hulls,
-            impact,
-            energy,
-            fracture,
-            fracture::seed(&name),
-        )
+        Some((fracture, name))
+    }
+
+    /// What a blow of `energy` struck at `impact`, an offset from the centre of mass of body
+    /// `body` as drawn, does to it, the masses of grains `seeded` taking the grains a body too
+    /// small to halve turns into, absent when it neither breaks nor turns.
+    fn struck(
+        &self,
+        world: &World,
+        shards: &Shards<'a>,
+        seeded: &[Seeded],
+        body: usize,
+        impact: Point,
+        energy: f64,
+    ) -> Option<Struck> {
+        let (fracture, name) = self.fracture_of_body(shards, body)?;
+        let hulls = &world.bodies[body].hulls;
+        let seed = fracture::seed(&name);
+        if let Some(broken) = fracture::split(hulls, impact, energy, fracture, seed) {
+            return Some(Struck::Broke(broken));
+        }
+        let id = fracture.grains.as_ref()?;
+        let mass = seeded
+            .iter()
+            .position(|mass| self.instances[mass.mass].spec.id == *id)
+            .expect("a fracture grinds into a mass of the scene");
+        let area = fracture::painted(hulls);
+        let orders = seeded[mass].painting(area);
+        let consumed = fracture::ground(
+            hulls,
+            seeded[mass].radii(orders.clone()),
+            fracture.toughness,
+        );
+        let halvable = || {
+            area >= 2.0 * fracture.smallest * fracture.smallest
+                && fracture::split(hulls, impact, f64::INFINITY, fracture, seed).is_some()
+        };
+        (consumed <= energy && !halvable()).then_some(Struck::Ground {
+            mass,
+            orders,
+            consumed,
+        })
+    }
+
+    /// Breaks or grinds the body `broken` names as it says at `time`, giving the pieces it breaks
+    /// into.
+    fn strike(
+        &self,
+        world: &mut World,
+        rigs: &mut BTreeMap<usize, Rig>,
+        shards: &mut Shards<'a>,
+        seeded: &mut [Seeded],
+        (body, struck): (usize, Struck),
+        time: f64,
+    ) -> Result<Vec<usize>, BuildError> {
+        match struck {
+            Struck::Broke(broken) => self.shatter(world, rigs, shards, body, &broken.cells, time),
+            Struck::Ground { mass, orders, .. } => {
+                let (owner, part) = shards
+                    .breakers
+                    .remove(&body)
+                    .expect("only a breakable body turns into grains");
+                seeded[mass].grind(world, body, orders, time);
+                world.retire(body);
+                shards.broke.push(Broke { owner, part, time });
+                Ok(Vec::new())
+            }
+        }
     }
 
     /// What every piece of the body of instance `owner` drawing `part`, or what it draws outside

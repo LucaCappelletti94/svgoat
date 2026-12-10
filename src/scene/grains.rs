@@ -15,7 +15,8 @@ use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, Severity};
 use crate::geom::{Affine, Point, convex_hull};
 use crate::grains::{GrainState, Heap};
 use crate::mechanics::Mechanics;
-use crate::mechanics::rig::{Rig, carried, inside};
+use crate::mechanics::fracture;
+use crate::mechanics::rig::{Rig, carried, inside, real};
 use crate::mechanics::world::{Body, Grain, Placing, World};
 use crate::params::ParamValue;
 use crate::time::fmt_num;
@@ -90,9 +91,11 @@ struct Powder {
 
 /// A mass whose grains the world steps.
 pub(super) struct Seeded {
-    mass: usize,
-    /// Its grains among the grains of the world.
-    grains: Range<usize>,
+    pub(super) mass: usize,
+    /// Its grains among the grains of the world, in their order in the mass.
+    grains: Vec<usize>,
+    /// How its grains move.
+    mechanics: Mechanics,
     /// Instance and body carrying the inside its grains lie in.
     holder: Option<(usize, usize)>,
     /// That inside among the containers of the world.
@@ -663,9 +666,9 @@ fn grain_channels(
 }
 
 impl Seeded {
-    /// How grain `index` of `world` ends the scene, in the asset units of this mass `back` maps
-    /// the scene to.
-    fn end_of(&self, world: &World, index: usize, back: Affine) -> GrainState {
+    /// How its grain `order`, grain `index` of `world`, ends the scene, in the asset units of
+    /// this mass `back` maps the scene to.
+    fn end_of(&self, world: &World, (order, index): (usize, usize), back: Affine) -> GrainState {
         let grain = &world.granular.grains[index];
         let carrier = self.holder.map(|(_, body)| &world.bodies[body]);
         let relative = carrier.map_or(grain.velocity, |body| {
@@ -681,8 +684,94 @@ impl Seeded {
                 [velocity.x, velocity.y]
             },
             resting: grain.sleeping(),
-            size: self.sizes[index - self.grains.start],
+            size: self.sizes[order],
         }
+    }
+
+    /// Radius in the scene of one of its grains of `size`.
+    fn scene_radius(&self, size: f64) -> f64 {
+        self.radius * self.scale * size
+    }
+
+    /// Radii in the scene of its grains of `orders`.
+    pub(super) fn radii(&self, orders: Range<usize>) -> impl Iterator<Item = f64> + '_ {
+        orders.map(|order| self.scene_radius(size_of(order)))
+    }
+
+    /// Orders of its next grains, at least one, whose discs paint nearest `area` square scene
+    /// units.
+    pub(super) fn painting(&self, area: f64) -> Range<usize> {
+        let first = self.sizes.len();
+        let (mut end, mut painted) = (first, 0.0);
+        loop {
+            let radius = self.scene_radius(size_of(end));
+            let next = painted + PI * radius * radius;
+            if end > first && (next - area).abs() >= (area - painted).abs() {
+                return first..end;
+            }
+            (end, painted) = (end + 1, next);
+        }
+    }
+
+    /// Adds its next grains, of `orders`, from `time`, in the place of body `body` of `world` and
+    /// moving as it moves there, at the sites [`ground_sites`] gives, those in another body or
+    /// outside the inside holding `body` taken last.
+    pub(super) fn grind(
+        &mut self,
+        world: &mut World,
+        body: usize,
+        orders: Range<usize>,
+        time: f64,
+    ) {
+        let placed = |one: &Body| -> Vec<Vec<Point>> {
+            one.hulls
+                .iter()
+                .map(|hull| {
+                    hull.iter()
+                        .map(|corner| one.placing.apply(*corner))
+                        .collect()
+                })
+                .collect()
+        };
+        let ground = &world.bodies[body];
+        let others: Vec<Vec<Point>> = world
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != body)
+            .flat_map(|(_, other)| placed(other))
+            .collect();
+        let holding = ground
+            .contained
+            .map(|container| world.containers[container].placed(&world.bodies).0);
+        let blocked = |point: Point| {
+            others.iter().any(|hull| inside([hull.as_slice()], point))
+                || holding
+                    .as_ref()
+                    .is_some_and(|corners| !inside([corners.as_slice()], point))
+        };
+        let entries: Vec<(Point, Point, f64)> =
+            ground_sites(&placed(ground), orders.len(), blocked)
+                .into_iter()
+                .map(|site| {
+                    let offset = Point::new(
+                        site.x - ground.placing.position.x,
+                        site.y - ground.placing.position.y,
+                    );
+                    (site, ground.velocity_at(offset), time)
+                })
+                .collect();
+        let first = world.granular.grains.len();
+        let start = self.sizes.len();
+        self.sizes.extend(orders.map(size_of));
+        push_grains(
+            world,
+            self.mass,
+            &self.mechanics,
+            self.radius * self.scale,
+            entries.into_iter().zip(&self.sizes[start..]),
+        );
+        self.grains.extend(first..world.granular.grains.len());
     }
 
     /// Whether grain `index` of `world` lies in the powder of this mass at `time`, the grains of
@@ -724,7 +813,8 @@ impl Seeded {
                         .collect();
                     let lying: Vec<(Point, f64)> = self
                         .grains
-                        .clone()
+                        .iter()
+                        .copied()
                         .filter(|&index| self.powdered(world, index, *time, places))
                         .map(|index| (places[index].0, world.granular.grains[index].radius))
                         .collect();
@@ -747,6 +837,82 @@ impl Seeded {
             outlines: thinned(outlines, SURFACE_SHARE * self.radius),
         })
     }
+}
+
+/// How far `point` lies outside the convex polygon `hull`, as the farthest it lies beyond the line
+/// of one of its sides, below 0 inside it.
+fn beyond(hull: &[Point], point: Point) -> f64 {
+    let side = |index: usize| (hull[index], hull[(index + 1) % hull.len()]);
+    let turning: f64 = (0..hull.len())
+        .map(|index| {
+            let (start, end) = side(index);
+            start.x * end.y - end.x * start.y
+        })
+        .sum();
+    (0..hull.len())
+        .filter_map(|index| {
+            let (start, end) = side(index);
+            let (across, down) = (end.x - start.x, end.y - start.y);
+            let length = across.hypot(down);
+            (length > 1e-12).then(|| {
+                turning.signum() * ((point.x - start.x) * down - (point.y - start.y) * across)
+                    / length
+            })
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// Centres in the scene of `count` grains taking the place of a body painting the convex `hulls`,
+/// points of a hexagonal lattice whose cells each hold its area over `count`, centred on the
+/// middle of the corners of the hulls, those lying deepest in the hulls first and those `blocked`
+/// holds for last.
+fn ground_sites(hulls: &[Vec<Point>], count: usize, blocked: impl Fn(Point) -> bool) -> Vec<Point> {
+    let corners = hulls.iter().flatten();
+    let sum = corners.clone().fold(Point::default(), |sum, corner| {
+        Point::new(sum.x + corner.x, sum.y + corner.y)
+    });
+    let total = real(corners.clone().count());
+    let centre = Point::new(sum.x / total, sum.y / total);
+    let (wide, high) = corners.fold((0.0_f64, 0.0_f64), |(wide, high), corner| {
+        (
+            wide.max((corner.x - centre.x).abs()),
+            high.max((corner.y - centre.y).abs()),
+        )
+    });
+    let spacing = (2.0 * fracture::painted(hulls) / (3.0_f64.sqrt() * real(count))).sqrt();
+    let rise = spacing * 3.0_f64.sqrt() / 2.0;
+    let margin = spacing * (1.0 + real(count).sqrt());
+    let mut candidates: Vec<(bool, f64, Point)> = Vec::new();
+    let mut row = 0;
+    while real(row) * rise <= high + margin {
+        let lift = real(row) * rise;
+        let shift = if row % 2 == 1 { spacing / 2.0 } else { 0.0 };
+        for y in [centre.y + lift, centre.y - lift]
+            .into_iter()
+            .take(row.min(1) + 1)
+        {
+            let mut column = 0;
+            while real(column) * spacing <= wide + margin {
+                let across = real(column) * spacing;
+                for x in [shift + across, shift - across - spacing] {
+                    let point = Point::new(centre.x + x, y);
+                    let depth = hulls
+                        .iter()
+                        .map(|hull| beyond(hull, point))
+                        .fold(f64::INFINITY, f64::min);
+                    candidates.push((blocked(point), depth, point));
+                }
+                column += 1;
+            }
+        }
+        row += 1;
+    }
+    candidates.sort_by(|first, second| first.0.cmp(&second.0).then(first.1.total_cmp(&second.1)));
+    candidates
+        .into_iter()
+        .take(count)
+        .map(|(_, _, point)| point)
+        .collect()
 }
 
 /// Whether a disc of `radius` about `point` lies clear of the convex polygon `hull`.
@@ -901,6 +1067,40 @@ impl Compositor<'_> {
         Ok(())
     }
 
+    /// Fails when a fracture of `sources` grinds into an id that no mass of `masses` holds.
+    pub(super) fn check_grinding(
+        &self,
+        sources: &[usize],
+        masses: &[usize],
+    ) -> Result<(), BuildError> {
+        for &source in sources {
+            let Some(mechanics) = &self.instances[source].spec.mechanics else {
+                continue;
+            };
+            let named = mechanics
+                .fracture
+                .iter()
+                .chain(
+                    mechanics
+                        .parts
+                        .values()
+                        .filter_map(|part| part.fracture.as_ref()),
+                )
+                .filter_map(|fracture| fracture.grains.as_ref());
+            for name in named {
+                if !masses
+                    .iter()
+                    .any(|&mass| self.instances[mass].spec.id == *name)
+                {
+                    return Err(
+                        self.mechanics_error(source, MechanicsError::UnknownMass(name.clone()))
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Places, velocities and seconds of coming in of the grains the `add-grains` steps add to
     /// mass `mass`, whose grains are `radius` in the scene.
     fn added(&self, mass: usize, radius: f64) -> impl Iterator<Item = (Point, Point, f64)> + '_ {
@@ -1004,7 +1204,8 @@ impl Compositor<'_> {
                 });
             seeded.push(Seeded {
                 mass,
-                grains: first..world.granular.grains.len(),
+                grains: (first..world.granular.grains.len()).collect(),
+                mechanics,
                 holder: held.map(|(_, owner, body)| (owner, body)),
                 container: held.map(|(container, ..)| container),
                 powder,
@@ -1061,7 +1262,7 @@ impl Compositor<'_> {
             let mut channels = Vec::new();
             let mut ends = Vec::with_capacity(mass.grains.len());
             let mut settling = false;
-            for grain_index in mass.grains.clone() {
+            for (order, &grain_index) in mass.grains.iter().enumerate() {
                 let grain = &world.granular.grains[grain_index];
                 let course: Vec<(f64, Point)> = snapshots
                     .iter()
@@ -1081,8 +1282,7 @@ impl Compositor<'_> {
                     .iter()
                     .position(|(time, _)| *time >= grain.from - 1e-9)
                     .unwrap_or(course.len())..];
-                let size = mass.sizes[grain_index - mass.grains.start];
-                let order = grain_index - mass.grains.start;
+                let size = mass.sizes[order];
                 if alone.contains(&true) {
                     let own = grain_channels(
                         &course,
@@ -1103,7 +1303,7 @@ impl Compositor<'_> {
                 }
                 ends.push(mass.end_of(
                     world,
-                    grain_index,
+                    (order, grain_index),
                     backs.last().copied().unwrap_or_default(),
                 ));
             }

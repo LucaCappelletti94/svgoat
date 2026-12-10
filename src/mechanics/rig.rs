@@ -383,13 +383,13 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
         checked(hold.ring, "hold.ring", positive)?;
         checked(hold.damping, "hold.damping", unsigned)?;
     }
-    let fracture = |fracture: Option<super::Fracture>| {
+    let fracture = |fracture: Option<&super::Fracture>| {
         fracture.map_or(Ok(()), |fracture| {
             checked(fracture.toughness, "fracture.toughness", positive)?;
             checked(fracture.smallest, "fracture.smallest", positive)
         })
     };
-    fracture(mechanics.fracture)?;
+    fracture(mechanics.fracture.as_ref())?;
     for (name, part) in &mechanics.parts {
         if info.part(name).is_none() {
             return Err(MechanicsError::UnknownPart(name.clone()));
@@ -412,7 +412,7 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
                 checked(angle, "hinge.yield_angle", positive)?;
             }
         }
-        fracture(part.fracture)?;
+        fracture(part.fracture.as_ref())?;
     }
     Ok(())
 }

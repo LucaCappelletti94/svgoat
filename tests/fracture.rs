@@ -1,14 +1,16 @@
 //! Bodies that break under a blow, through a chip struck by a falling disc, broken on cue by a
-//! `fragment` step, and a jar whose lid breaks off.
+//! `fragment` step, a jar whose lid breaks off, and grit too small to halve ground into a mass of
+//! grains.
 
+use core::f64::consts::PI;
 use core::time::Duration;
 use std::collections::BTreeMap;
 
 use svgoat::state::DifferenceKind;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
-    BuildError, Built, Fracture, InstanceSpec, Mechanics, MechanicsError, Params, Rect, Registry,
-    RenderCtx, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    BuildError, Built, Fracture, GrainState, Grains, InstanceSpec, Mechanics, MechanicsError,
+    Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
 /// Energy one scene unit of crack takes in every breaking body here.
@@ -100,6 +102,20 @@ fn registry() -> Registry {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 40">
 <circle id="anchor-origin" cx="20" cy="40" r="1"/><defs><path id="inside" d="M6 -100H34V38H6Z"/></defs>
 <path d="M4 12H6V38H34V12H36V40H4Z" fill="role:ink"/><g id="part-handle"><rect x="36" y="20" width="6" height="12" fill="role:ink"/></g></svg>"#,
+        ),
+    );
+    registry.register_asset(
+        "grit",
+        parsed(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 5">
+<circle id="anchor-origin" cx="3" cy="2.5" r="1"/><rect x="0" y="0" width="6" height="5" fill="role:ink"/></svg>"#,
+        ),
+    );
+    registry.register_asset(
+        "grain",
+        parsed(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">
+<circle id="anchor-origin" cx="2" cy="2" r="1"/><circle cx="2" cy="2" r="1" fill="role:ink"/></svg>"#,
         ),
     );
     registry
@@ -682,18 +698,18 @@ fn a_lid_released_before_its_fragment_step_breaks_as_the_instance_it_went_on_as(
 
 #[test]
 fn bodies_no_crack_can_cut_alone_fail_to_state_a_fracture() {
-    let fracture = Fracture::new(TOUGHNESS, 2.0);
+    let fracture = || Fracture::new(TOUGHNESS, 2.0);
     let hinged = InstanceSpec::new("jar", "jar", [120.0, 574.0]).mechanics(
         Mechanics::default()
             .hinge("lid", svgoat::Hinge::new(2.0))
-            .fracture(fracture),
+            .fracture(fracture()),
     );
     let beaker = InstanceSpec::new("beaker", "beaker", [120.0, 574.0])
-        .mechanics(Mechanics::default().fracture(fracture));
+        .mechanics(Mechanics::default().fracture(fracture()));
     let tube = InstanceSpec::new("tube", "tube", [120.0, 574.0])
-        .mechanics(Mechanics::default().part_fracture("solid", fracture));
+        .mechanics(Mechanics::default().part_fracture("solid", fracture()));
     let dome = InstanceSpec::new("dome", "dome", [120.0, 574.0])
-        .mechanics(Mechanics::default().part_fracture("glass", fracture));
+        .mechanics(Mechanics::default().part_fracture("glass", fracture()));
     for (spec, expected) in [
         (hinged, MechanicsError::FractureJointed),
         (beaker, MechanicsError::FractureContainer),
@@ -861,4 +877,222 @@ fn wind_blowing_once_the_chip_broke_blows_its_pieces() {
     };
     let (calm, blown) = (reach("slab"), reach("chip"));
     assert!(blown > calm + 5.0, "calm {calm}, blown {blown}");
+}
+
+const GRAIN_AREA: f64 = PI * 1.15 * 1.15;
+
+/// The loose mass `dust`, starting with no grains, whose grains are 1 unit in radius.
+fn dust_mass() -> InstanceSpec {
+    InstanceSpec::new("dust", "grain", [40.0, 400.0])
+        .grains(Grains::new(0))
+        .mechanics(Mechanics::default())
+}
+
+/// Grit of 30 square units on the slab, too small to halve into pieces of 16, grinding into
+/// `mass`.
+fn grit(mass: &str) -> InstanceSpec {
+    InstanceSpec::new("grit", "grit", [120.0, 571.5])
+        .mechanics(Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into(mass)))
+}
+
+/// A disc of `density` dropped from `height` units above the grit.
+fn disc_over_grit(density: f64, height: f64) -> InstanceSpec {
+    InstanceSpec::new("disc", "disc", [120.0, 557.0 - height])
+        .mechanics(Mechanics::default().density(density))
+}
+
+/// The grit and the mass `dust` on the slab under a disc of `density` dropped from `height`.
+fn grit_struck(density: f64, height: f64) -> Result<Built<StandardScene>, BuildError> {
+    on_slab(
+        2,
+        vec![dust_mass(), grit("dust"), disc_over_grit(density, height)],
+        &[
+            ("release", &["grit"], 0.0, 0.0, Params::new()),
+            ("release", &["disc"], 0.0, 0.0, Params::new()),
+        ],
+    )
+}
+
+/// The grains the mass `dust` ends the scene with.
+fn dust(built: &Built<StandardScene>) -> &[GrainState] {
+    built.output.exit_state().instances["dust"]
+        .heap
+        .as_ref()
+        .map_or(&[], |heap| &heap.grains)
+}
+
+/// Square scene units the grains of `dust` paint.
+fn painted(grains: &[GrainState]) -> f64 {
+    grains
+        .iter()
+        .map(|grain| PI * grain.size * grain.size)
+        .sum()
+}
+
+#[test]
+fn a_blow_grinds_grit_too_small_to_halve_into_its_mass() {
+    let built = grit_struck(50.0, 300.0).expect("The scene of the blow builds.");
+    let exit = built.output.exit_state();
+    assert!(!exit.instances.contains_key("grit"));
+    assert!(pieces(&built).is_empty(), "{:?}", pieces(&built));
+    let grains = dust(&built);
+    let area = painted(grains);
+    assert!((area - 30.0).abs() <= GRAIN_AREA, "{area} in {grains:?}");
+    for grain in grains {
+        let (x, y) = (40.0 + grain.at[0] - 2.0, 400.0 + grain.at[1] - 2.0);
+        assert!(
+            (0.0..240.0).contains(&x) && (540.0..574.5).contains(&y),
+            "a grain ends at {x}, {y}, off the slab whose top lies at 574"
+        );
+    }
+}
+
+#[test]
+fn a_light_blow_leaves_the_grit_whole() {
+    let built = grit_struck(0.01, 10.0).expect("The scene of the blow builds.");
+    assert!(built.output.exit_state().instances.contains_key("grit"));
+    assert_eq!(dust(&built), []);
+}
+
+#[test]
+fn a_fragment_step_grinds_the_grit_only_when_its_energy_pays_for_the_cracks() {
+    let fragment = |energy: f64| {
+        on_slab(
+            1,
+            vec![dust_mass(), grit("dust")],
+            &[(
+                "fragment",
+                &["grit"],
+                0.5,
+                0.5,
+                Params::new().with("energy", energy),
+            )],
+        )
+    };
+    let ground = fragment(1.0e7).expect("The scene of the blow builds.");
+    assert!(!ground.output.exit_state().instances.contains_key("grit"));
+    let area = painted(dust(&ground));
+    assert!((area - 30.0).abs() <= GRAIN_AREA, "{area}");
+    let refused = fragment(1.0e5);
+    assert!(
+        matches!(
+            &refused,
+            Err(BuildError::Animation { animation, message, .. })
+                if animation == "fragment" && message == "`grit` takes more energy to break"
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_fracture_grinding_into_what_is_no_mass_fails() {
+    for named in ["slab", "sand"] {
+        let built = on_slab(1, vec![dust_mass(), grit(named)], &[]);
+        assert_eq!(
+            mechanics_error(&built),
+            Some(("grit", &MechanicsError::UnknownMass(named.to_owned()))),
+            "{built:?}"
+        );
+    }
+}
+
+#[test]
+fn two_builds_grind_alike() {
+    let first = grit_struck(50.0, 300.0).expect("The first build holds.");
+    let second = grit_struck(50.0, 300.0).expect("The second build holds.");
+    assert_eq!(dust(&first), dust(&second));
+    assert_eq!(
+        first.output.render(&RenderCtx::default()).into_string(),
+        second.output.render(&RenderCtx::default()).into_string()
+    );
+}
+
+#[test]
+fn a_continuing_scene_starts_with_the_ground_grains() {
+    let first = grit_struck(50.0, 300.0).expect("The scene of the blow builds.");
+    let registry = registry();
+    let theme = theme();
+    let next = SceneBuilder::new(
+        "after",
+        Rect::new(0.0, 0.0, 240.0, 600.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .continues(&first.output)
+    .build()
+    .expect("The continuing scene builds.");
+    assert!(!next.output.exit_state().instances.contains_key("grit"));
+    assert_eq!(dust(&next).len(), dust(&first).len());
+    assert_ne!(dust(&first), []);
+}
+
+#[test]
+fn pieces_a_blow_breaks_off_grind_into_the_mass_keeping_the_area() {
+    let built = on_slab(
+        2,
+        vec![
+            dust_mass(),
+            InstanceSpec::new("chip", "chip", [120.0, 571.0]).mechanics(
+                Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into("dust")),
+            ),
+            InstanceSpec::new("disc", "disc", [120.0, 256.0])
+                .mechanics(Mechanics::default().density(50.0)),
+        ],
+        &[
+            ("release", &["chip"], 0.0, 0.0, Params::new()),
+            ("release", &["disc"], 0.0, 0.0, Params::new()),
+        ],
+    )
+    .expect("The scene of the blow builds.");
+    let grains = dust(&built);
+    assert_ne!(grains, []);
+    let pieces = pieces(&built);
+    let area = pieces.values().map(|outline| area(outline)).sum::<f64>() + painted(grains);
+    let bound = 2.4 + GRAIN_AREA / 2.0 * f64::from(u32::try_from(grains.len()).unwrap_or(0));
+    assert!(
+        (area - 240.0).abs() <= bound,
+        "{area} of {pieces:?} and {grains:?}"
+    );
+}
+
+#[test]
+fn grit_falling_into_a_beaker_grinds_into_the_powder_of_its_mass_there() {
+    let registry = registry();
+    let theme = theme();
+    let built = SceneBuilder::new(
+        "beaker",
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("beaker", "beaker", [200.0, 280.0]).mechanics(Mechanics::default()),
+    )
+    .instance_spec(dust_mass().inside("beaker"))
+    .instance_spec(InstanceSpec::new("grit", "grit", [200.0, 100.0]).mechanics(
+        Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into("dust")),
+    ))
+    .step("release", &["grit"], 0.0, 0.0, Params::new())
+    .build()
+    .expect("The scene of the beaker builds.");
+    assert!(!built.output.exit_state().instances.contains_key("grit"));
+    let ground = painted(dust(&built));
+    assert!((ground - 30.0).abs() <= GRAIN_AREA, "{ground}");
+    let powder = &built.output.timeline().tracks["dust--powder"].outlines;
+    let surface = |at: usize| {
+        let corners: Vec<[f64; 2]> = powder[at]
+            .corners
+            .iter()
+            .map(|corner| [corner.x, corner.y])
+            .collect();
+        area(&corners)
+    };
+    assert!(
+        surface(0) < 1.0 && surface(powder.len() - 1) > 20.0,
+        "the powder covers {} at first and {} at the end",
+        surface(0),
+        surface(powder.len() - 1)
+    );
 }
