@@ -78,17 +78,22 @@ fn cell(seeds: &[Point], own: usize, outline: &[Point]) -> Vec<Point> {
     let centre = seeds[own];
     let mut kept = outline.to_vec();
     for (other, seed) in seeds.iter().enumerate() {
-        let normal = Point::new(centre.x - seed.x, centre.y - seed.y);
-        if other == own || normal.x.hypot(normal.y) < 1e-12 || kept.len() < 3 {
-            continue;
-        }
-        let middle = Point::new(
-            f64::midpoint(centre.x, seed.x),
-            f64::midpoint(centre.y, seed.y),
-        );
-        kept = clipped(&kept, middle, normal);
+        clip_cell(&mut kept, centre, *seed, other == own);
     }
     kept
+}
+
+/// Clips a cell against the next seed in seed order.
+fn clip_cell(kept: &mut Vec<Point>, centre: Point, seed: Point, own: bool) {
+    let normal = Point::new(centre.x - seed.x, centre.y - seed.y);
+    if own || normal.x.hypot(normal.y) < 1e-12 || kept.len() < 3 {
+        return;
+    }
+    let middle = Point::new(
+        f64::midpoint(centre.x, seed.x),
+        f64::midpoint(centre.y, seed.y),
+    );
+    *kept = clipped(kept, middle, normal);
 }
 
 /// How a body painting the convex `hulls` breaks under a blow of `energy` struck at `impact`,
@@ -148,22 +153,23 @@ pub(crate) fn split(
         )
     };
     let mut seeds = vec![impact];
+    let mut cached = vec![outline.clone()];
     let mut best = None;
     while total >= least * real(seeds.len() + 1) {
         let next = scattered();
+        for (kept, &centre) in cached.iter_mut().zip(&seeds) {
+            clip_cell(kept, centre, next, false);
+        }
         seeds.push(next);
-        let cells: Vec<Vec<Point>> = (0..seeds.len())
-            .map(|own| cell(&seeds, own, &outline))
-            .filter(|cell| cell.len() >= 3)
-            .collect();
+        cached.push(cell(&seeds, seeds.len() - 1, &outline));
+        let cells = cached.iter().filter(|cell| cell.len() >= 3);
         let crack =
-            (cells.iter().map(|cell| perimeter(cell)).sum::<f64>() - perimeter(&outline)) / 2.0;
+            (cells.clone().map(|cell| perimeter(cell)).sum::<f64>() - perimeter(&outline)) / 2.0;
         let consumed = fracture.toughness * crack;
-        let shown: Vec<(Vec<Point>, f64)> = cells
-            .into_iter()
+        let shown: Vec<(&[Point], f64)> = cells
             .map(|cell| {
-                let paint = painted(&cell);
-                (cell, paint)
+                let paint = painted(cell);
+                (cell.as_slice(), paint)
             })
             .filter(|(_, paint)| *paint > total * 1e-9)
             .collect();
@@ -174,7 +180,7 @@ pub(crate) fn split(
             continue;
         }
         best = Some(Break {
-            cells: shown.into_iter().map(|(cell, _)| cell).collect(),
+            cells: shown.into_iter().map(|(cell, _)| cell.to_vec()).collect(),
             consumed,
         });
     }
@@ -184,6 +190,40 @@ pub(crate) fn split(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_cells_keep_rebuilt_corner_bits() {
+        let outline = [
+            Point::new(-7.3, -2.1),
+            Point::new(31.7, -2.1),
+            Point::new(31.7, 23.9),
+            Point::new(-7.3, 23.9),
+        ];
+        let seeds = [
+            Point::new(0.1, 0.3),
+            Point::new(17.3, 4.7),
+            Point::new(17.3, 4.7),
+            Point::new(-2.9, 21.3),
+            Point::new(50.7, 21.3),
+        ];
+        let mut cells = vec![outline.to_vec()];
+        for added in 1..seeds.len() {
+            for (own, kept) in cells.iter_mut().enumerate() {
+                clip_cell(kept, seeds[own], seeds[added], false);
+            }
+            cells.push(cell(&seeds[..=added], added, &outline));
+            for (own, kept) in cells.iter().enumerate() {
+                let rebuilt = cell(&seeds[..=added], own, &outline);
+                let bits = |points: &[Point]| {
+                    points
+                        .iter()
+                        .map(|point| (point.x.to_bits(), point.y.to_bits()))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(bits(kept), bits(&rebuilt));
+            }
+        }
+    }
 
     fn chip() -> Vec<Vec<Point>> {
         vec![

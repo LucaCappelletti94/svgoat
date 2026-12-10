@@ -346,6 +346,38 @@ fn clip(polygon: &[Point], normal: Point, level: f64) -> Vec<Point> {
     kept
 }
 
+/// Area beyond `level`, summing the closing side first.
+fn clipped_area(polygon: &[Point], normal: Point, level: f64) -> f64 {
+    let points = || {
+        polygon.iter().enumerate().flat_map(|(index, &point)| {
+            let previous = polygon[(index + polygon.len() - 1) % polygon.len()];
+            let (previous_side, side) = (dot(previous, normal) - level, dot(point, normal) - level);
+            let crossing = ((previous_side >= 0.0) != (side >= 0.0)).then(|| {
+                let fraction = previous_side / (previous_side - side);
+                Point::new(
+                    previous.x + (point.x - previous.x) * fraction,
+                    previous.y + (point.y - previous.y) * fraction,
+                )
+            });
+            [crossing, (side >= 0.0).then_some(point)]
+                .into_iter()
+                .flatten()
+        })
+    };
+    let Some(mut previous) = points().next_back() else {
+        return 0.0;
+    };
+    points()
+        .map(|point| {
+            let cross = previous.x * point.y - point.x * previous.y;
+            previous = point;
+            cross
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0
+}
+
 /// Least and greatest `point · axis` over `points`.
 fn extent(points: impl IntoIterator<Item = Point>, axis: Point) -> (f64, f64) {
     points
@@ -377,7 +409,7 @@ impl Vessel {
 
     /// Area of the inside lying where `point · normal` is at least `level`.
     fn area_beyond(&self, normal: Point, level: f64) -> f64 {
-        area(&clip(&self.outline, normal, level))
+        clipped_area(&self.outline, normal, level)
     }
 
     /// Area of the inside lying where `point · normal` is at least `level` for both pairs.
@@ -432,7 +464,7 @@ impl Vessel {
             let middle = f64::midpoint(low, high);
             let taken: f64 = displaced
                 .iter()
-                .map(|piece| area(&clip(piece, normal, middle)))
+                .map(|piece| clipped_area(piece, normal, middle))
                 .sum();
             if self.area_beyond(normal, middle) - taken > amount {
                 low = middle;
@@ -1997,6 +2029,31 @@ impl Sloshed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_clipped_area_keeps_shoelace_bits() {
+        let mut polygon = [
+            Point::new(-7.3, -2.1),
+            Point::new(31.7, -2.1),
+            Point::new(31.7, 23.9),
+            Point::new(-7.3, 23.9),
+        ];
+        for _ in 0..2 {
+            for count in 0..=polygon.len() {
+                for normal in [Point::new(0.0, 1.0), Point::new(-0.31, 0.73)] {
+                    for step in -100..100 {
+                        let level = f64::from(step) / 3.7;
+                        let points = &polygon[..count];
+                        assert_eq!(
+                            clipped_area(points, normal, level).to_bits(),
+                            area(&clip(points, normal, level)).to_bits(),
+                        );
+                    }
+                }
+            }
+            polygon.reverse();
+        }
+    }
 
     /// A liquid of the default kind, for vessels the tests keep past one call.
     static STILL: std::sync::LazyLock<Liquid> = std::sync::LazyLock::new(Liquid::default);
