@@ -1358,8 +1358,8 @@ impl World {
             .filter(|body| body.contained == Some(container))
             .filter(|body| {
                 let borne =
-                    carrier.velocity_at(sub(body.placing.position, carrier.placing.position));
-                length(sub(body.velocity, borne)) > speed
+                    carrier.velocity_at(minus(body.placing.position, carrier.placing.position));
+                length(minus(body.velocity, borne)) > speed
             })
             .map(|body| body.placing.position)
             .collect()
