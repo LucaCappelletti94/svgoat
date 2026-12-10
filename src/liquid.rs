@@ -4,7 +4,8 @@
 //! acceleration sets, at the pace of the first sloshing mode of the container's width and the
 //! liquid's depth, and higher odd modes bend it. Bodies moving through the liquid push it, which
 //! leans the swing, bends the odd modes and rings the even ones. The amount of liquid is kept, as
-//! the level of the surface is solved for it beside the bodies under it at every instant.
+//! the level of the surface is solved for it beside the bodies under it at every instant. A pull
+//! turned against gravity leaves the liquid where it lies, held there by the air over it.
 //!
 //! A solid the liquid carries sinks along the pull at a speed in proportion to it, clearing the
 //! liquid from the surface down and packing into a pellet against the wall the pull points to.
@@ -1171,6 +1172,9 @@ impl Motion {
     /// and sets each mode towards the height its share of the push holds it at. A push that does
     /// not last holds the liquid only by the share of its strength that strays from what such
     /// pushes made over the last `SETTLING` seconds.
+    ///
+    /// While a pull turned against gravity points more than a quarter turn off the normal, the air
+    /// over the liquid holds it where it lies, and the pull neither turns nor flattens it.
     pub(crate) fn advance(
         &mut self,
         liquid: &Liquid,
@@ -1219,22 +1223,28 @@ impl Motion {
         let lean = 12.0 * held.moment / (stiffness * shape.width * shape.width);
         let swing = shape.frequency(strength, 1.0);
         let offset = wrapped(self.angle - aim);
-        let spun = pull.turn
-            + (self.spin - pull.turn - swing * swing * (offset - lean).sin() * step)
-                / (1.0 + shape.damping(liquid, strength, 1.0) * step);
+        let lifted = offset.abs() > FRAC_PI_2 && pull.angle.sin() < 0.0;
+        let bearing = if lifted { 0.0 } else { strength };
+        let spun = if lifted {
+            self.spin
+        } else {
+            pull.turn
+                + (self.spin - pull.turn - swing * swing * (offset - lean).sin() * step)
+                    / (1.0 + shape.damping(liquid, strength, 1.0) * step)
+        };
         let swinging = (spun - self.spin) / step;
         let settle =
             |modes: &mut [(f64, f64)], heights: &[f64], half_waves: fn(u32) -> f64, swung: bool| {
                 for ((index, (height, rate)), held) in (0..).zip(modes).zip(heights) {
                     let half_waves = half_waves(index);
                     let own = shape.frequency(strength, half_waves);
-                    let mut bending = -own * own * (*height - held);
-                    if swung {
+                    let mut bending = -own * own * (if lifted { 0.0 } else { *height } - held);
+                    if swung && !lifted {
                         let coupling = 4.0 * shape.width / (half_waves * half_waves * PI * PI);
                         bending -= coupling * (own * own * offset.sin() + swinging);
                     }
                     *rate = (*rate + bending * step)
-                        / (1.0 + shape.damping(liquid, strength, half_waves) * step);
+                        / (1.0 + shape.damping(liquid, bearing, half_waves) * step);
                     *height += *rate * step;
                 }
             };
@@ -1257,7 +1267,7 @@ impl Motion {
         self.spin = spun;
         self.angle += self.spin * step;
         let overturned = wrapped(self.angle - aim);
-        if overturned.abs() > FRAC_PI_2 {
+        if !lifted && overturned.abs() > FRAC_PI_2 {
             self.angle = aim + FRAC_PI_2.copysign(overturned);
             self.spin = pull.turn;
         }
@@ -1670,6 +1680,37 @@ mod tests {
             (mean - steady).abs() < steady.abs() * 0.1,
             "{mean} {steady}"
         );
+    }
+
+    /// Asserts the half full tank moved by `frame` keeps its liquid level on its floor throughout.
+    fn lies_level(frame: &dyn Fn(f64) -> Affine) {
+        for surface in run(&Liquid::default(), frame, 2.0).surfaces {
+            assert!(surface.normal.x.abs() < 1e-9, "{:?}", surface.normal);
+            assert!(surface.normal.y > 0.0, "{:?}", surface.normal);
+            assert!(
+                (surface.level - HEIGHT / 2.0).abs() < 1e-6,
+                "{}",
+                surface.level
+            );
+            assert!(surface.waves.iter().all(|height| height.abs() < 1e-9));
+        }
+    }
+
+    #[test]
+    fn a_container_shaken_along_gravity_keeps_its_liquid_level() {
+        lies_level(&|time: f64| Affine::translate(0.0, 5.0 * (TAU * 8.0 * time.min(1.0)).sin()));
+    }
+
+    #[test]
+    fn a_container_falling_faster_than_gravity_keeps_its_liquid_on_its_floor() {
+        let falling = 2.0 * Liquid::default().gravity;
+        lies_level(&|time: f64| {
+            let speeding = time.min(0.5);
+            Affine::translate(
+                0.0,
+                falling * speeding * (speeding / 2.0 + (time - 0.5).max(0.0)),
+            )
+        });
     }
 
     #[test]
