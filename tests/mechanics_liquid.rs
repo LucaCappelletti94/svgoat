@@ -4,13 +4,13 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use core::time::Duration;
 use std::collections::BTreeMap;
 
-use svgoat::liquid::{Carried, Liquid, Sediment, Swing};
+use svgoat::liquid::{Carried, Liquid, LiquidError, Sediment, Swing};
 use svgoat::state::PartState;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Track;
 use svgoat::{
-    BuildError, Built, Hold, InstanceSpec, Mechanics, MechanicsError, Params, Point, Rect,
-    Registry, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
+    BuildError, Built, Hold, InstanceSpec, Mechanics, Params, Point, Rect, Registry, Scene,
+    SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
 const WIDTH: f64 = 41.0;
@@ -249,21 +249,21 @@ fn a_liquid_out_of_range_fails_the_build() {
                 density: 0.0,
                 ..Liquid::default()
             },
-            "liquid.density",
+            "density",
         ),
         (
             Liquid {
                 drag: -1.0,
                 ..Liquid::default()
             },
-            "liquid.drag",
+            "drag",
         ),
     ] {
         assert!(
             matches!(
                 scene(beaker(0.6, liquid), None, 1.0),
-                Err(BuildError::Mechanics {
-                    error: MechanicsError::OutOfRange(failing),
+                Err(BuildError::Liquid {
+                    error: LiquidError::OutOfRange { setting: failing, .. },
                     ..
                 }) if failing == setting
             ),
