@@ -717,7 +717,14 @@ pub fn parse_easing(text: &str) -> Option<Easing> {
     }
     let inner = text.strip_prefix("bezier(")?.strip_suffix(')')?;
     match numbers::<f32>(inner)?.as_slice() {
-        [x1, y1, x2, y2] => Some(Easing::CubicBezier(*x1, *y1, *x2, *y2)),
+        [x1, y1, x2, y2]
+            if (0.0..=1.0).contains(x1)
+                && (0.0..=1.0).contains(x2)
+                && y1.is_finite()
+                && y2.is_finite() =>
+        {
+            Some(Easing::CubicBezier(*x1, *y1, *x2, *y2))
+        }
         _ => None,
     }
 }

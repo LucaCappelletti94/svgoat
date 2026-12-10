@@ -13,6 +13,7 @@ use svgoat::animation::parse_easing;
 use svgoat::manifest::Manifest;
 use svgoat::playlist::Playlist;
 use svgoat::render::{RenderError, Renderer};
+use svgoat::sequence::STATE_TOLERANCE;
 use svgoat::state::CameraState;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::time::Easing;
@@ -22,8 +23,6 @@ use svgoat::{
     Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
 };
 
-/// Position and scale tolerance when deciding whether two states join.
-const STATE_TOLERANCE: f64 = 0.5;
 /// Width of the frames compared at a seam.
 const SEAM_WIDTH: u32 = 480;
 /// Largest normalised pixel difference accepted at a seam.
@@ -513,7 +512,7 @@ struct Compiled {
     warnings: usize,
 }
 
-fn compile(project_path: &Path, deny_warnings: bool) -> Result<Compiled, CliError> {
+fn compile(project_path: &Path) -> Result<Compiled, CliError> {
     let project = load(project_path)?;
     let mut warnings = 0;
     let mut errors = 0;
@@ -559,9 +558,6 @@ fn compile(project_path: &Path, deny_warnings: bool) -> Result<Compiled, CliErro
                 })?;
             builder = item.append(builder, Arc::clone(scene) as Arc<dyn Scene>, &playlist.id)?;
             members.push(Arc::clone(scene) as Arc<dyn Scene>);
-        }
-        if deny_warnings {
-            builder = builder.deny_warnings();
         }
         match builder.build() {
             Ok(sequence) => {
@@ -675,18 +671,15 @@ fn run(command: &Command) -> Result<usize, CliError> {
             out,
             deny_warnings,
         } => {
-            let compiled = compile(project, *deny_warnings)?;
+            let compiled = compile(project)?;
             let warnings = compiled.warnings + check_seams(&compiled, &renderer)?;
             if !(*deny_warnings && warnings > 0) {
                 write_outputs(&compiled, out)?;
             }
             Ok(warnings)
         }
-        Command::Check {
-            project,
-            deny_warnings,
-        } => {
-            let compiled = compile(project, *deny_warnings)?;
+        Command::Check { project, .. } => {
+            let compiled = compile(project)?;
             Ok(compiled.warnings + check_seams(&compiled, &renderer)?)
         }
         Command::Frames {
@@ -696,7 +689,7 @@ fn run(command: &Command) -> Result<usize, CliError> {
             fps,
             width,
         } => {
-            let compiled = compile(project, false)?;
+            let compiled = compile(project)?;
             write_frames(&compiled, &renderer, scene, out, *fps, *width)?;
             Ok(compiled.warnings)
         }

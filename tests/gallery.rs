@@ -291,6 +291,7 @@ fn scene(name: &str) -> ReportScene {
         piece: None,
     };
     let entry = SceneState {
+        view_box: Rect::new(0.0, 0.0, 100.0, 100.0),
         instances: BTreeMap::from([("subject<&\"'>".into(), instance.clone())]),
         overlays: BTreeMap::from([(
             "label<&\"'>".into(),
@@ -327,6 +328,7 @@ fn scene(name: &str) -> ReportScene {
         },
         entry,
         exit: SceneState {
+            view_box: Rect::new(0.0, 0.0, 100.0, 100.0),
             instances: BTreeMap::from([(
                 "subject<&\"'>".into(),
                 InstanceState {

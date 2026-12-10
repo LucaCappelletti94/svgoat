@@ -2147,3 +2147,45 @@ fn parts_under_transformed_groups_pose_and_carry_in_asset_units() {
         );
     }
 }
+
+#[test]
+fn faded_in_scene_stays_opaque_until_matched_join() {
+    let (registry, theme) = (registry(), theme());
+    let at = |id: &str, position: f64| -> Arc<dyn Scene> {
+        Arc::new(
+            SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)
+                .instance_spec(jar([position, 250.0]))
+                .build()
+                .unwrap()
+                .output,
+        )
+    };
+    let sequence = SequenceBuilder::new("fade-then-join")
+        .scene(at("a", 200.0))
+        .scene(at("b", 50.0))
+        .scene(at("c", 50.0))
+        .build()
+        .unwrap()
+        .output;
+    assert!(matches!(sequence.joins(), [Join::Fade(_), Join::Matched]));
+    for time in [2.6, 3.0, 3.5, 4.0, 4.4] {
+        assert_eq!(sequence.timeline().tracks["s1"].pose_at(time).opacity, 1.0);
+    }
+    let faded = SequenceBuilder::new("fade-then-fade")
+        .scene(at("a", 200.0))
+        .scene(at("b", 50.0))
+        .scene(at("c", 200.0))
+        .build()
+        .unwrap()
+        .output;
+    let easing = svgoat::Fade::default().easing;
+    assert_eq!(
+        faded.timeline().tracks["s1"].channels[0].keys,
+        [
+            Key::new(2.0, 0.0).eased(easing.clone()),
+            Key::new(2.5, 1.0),
+            Key::new(4.5, 1.0).eased(easing),
+            Key::new(5.0, 0.0),
+        ]
+    );
+}

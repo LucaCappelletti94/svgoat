@@ -214,6 +214,9 @@ impl fmt::Display for OverlayState {
 /// What is on screen at one moment of a scene.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SceneState {
+    /// View shown when the camera is absent.
+    #[serde(default)]
+    pub view_box: Rect,
     /// Visible instances by id.
     pub instances: BTreeMap<String, InstanceState>,
     /// Visible overlays by name, such as `cold:flask:1` or `placeholder:oven.temperature:1`.
@@ -447,14 +450,15 @@ impl SceneState {
     #[must_use]
     pub fn diff(&self, next: &Self, tolerance: f64) -> Vec<StateDifference> {
         let mut differences = self.content_diff(next, tolerance);
-        let close_camera = match (self.camera, next.camera) {
-            (Some(before), Some(after)) => {
-                close(before.x, after.x, tolerance)
-                    && close(before.y, after.y, tolerance)
-                    && close(before.zoom, after.zoom, 1e-6)
-            }
-            (before, after) => before == after,
-        };
+        let before = self
+            .camera
+            .unwrap_or_else(|| crate::camera::whole(self.view_box));
+        let after = next
+            .camera
+            .unwrap_or_else(|| crate::camera::whole(next.view_box));
+        let close_camera = close(before.x, after.x, tolerance)
+            && close(before.y, after.y, tolerance)
+            && close(before.zoom, after.zoom, 1e-6);
         if !close_camera {
             let text = |camera: Option<CameraState>| {
                 camera.map_or_else(|| "whole view".to_owned(), |camera| camera.to_string())
@@ -696,6 +700,7 @@ mod tests {
 
     fn state(entries: &[(&str, InstanceState)]) -> SceneState {
         SceneState {
+            view_box: Rect::default(),
             instances: entries
                 .iter()
                 .map(|(id, instance)| ((*id).to_owned(), instance.clone()))

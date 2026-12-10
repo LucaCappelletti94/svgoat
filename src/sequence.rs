@@ -15,6 +15,9 @@ use crate::time::Easing;
 use crate::timeline::{Basis, Channel, Key, Prop, Timeline, Track};
 use crate::xml::{Element, Node};
 
+/// Shared by sequence builders and playlist readers.
+pub const STATE_TOLERANCE: f64 = 0.5;
+
 /// A cross-fade inserted between two scenes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fade {
@@ -535,7 +538,7 @@ impl SequenceBuilder {
             entrances: Vec::new(),
             policy: MismatchPolicy::default(),
             deny_warnings: false,
-            tolerance: 0.5,
+            tolerance: STATE_TOLERANCE,
         }
     }
 
@@ -676,6 +679,7 @@ impl SequenceBuilder {
         Ok(Built {
             output: Sequence {
                 id: self.id,
+                tolerance: self.tolerance,
                 scenes: self.scenes,
                 joins,
                 offsets,
@@ -716,6 +720,7 @@ fn mismatch(from: &dyn Scene, to: &dyn Scene, differences: &[StateDifference]) -
 /// Chained scenes as one timeline.
 pub struct Sequence {
     id: String,
+    tolerance: f64,
     scenes: Vec<Arc<dyn Scene>>,
     joins: Vec<Join>,
     offsets: Vec<f64>,
@@ -723,6 +728,12 @@ pub struct Sequence {
 }
 
 impl Sequence {
+    /// Position tolerance in scene units when comparing states.
+    #[must_use]
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
     /// The scenes in play order.
     #[must_use]
     pub fn scenes(&self) -> &[Arc<dyn Scene>] {
@@ -843,7 +854,7 @@ fn compose(scenes: &[Arc<dyn Scene>], joins: &[Join], view_box: ViewBox) -> (Tim
                 keys.push(
                     Key::new(start - fade.duration.as_secs_f64(), 0.0).eased(fade.easing.clone()),
                 );
-                keys.push(Key::new(start, 1.0));
+                keys.push(step_key(start, 1.0));
             }
             Some(join) => {
                 if let Some(dissolving) = join

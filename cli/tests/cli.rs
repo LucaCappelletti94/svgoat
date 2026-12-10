@@ -194,7 +194,7 @@ fn one_scene_display_warns_about_mismatched_playlist_states() {
     assert!(manifest["playlists"][0]["fades"][0].as_f64().unwrap() > 0.0);
     assert_failure(
         &project.run("check", &["--deny-warnings"]),
-        "build error(s)",
+        "1 warning(s) denied",
     );
 }
 
@@ -848,4 +848,21 @@ fn dissolve_entries_fade_while_the_camera_moves_and_warn_of_what_they_leave_on_s
         );
         project.replace("playlists.toml", &early, &entry);
     }
+}
+
+#[test]
+fn strict_check_reports_every_playlist_warning() {
+    let project = ProjectDirectory::new();
+    project.replace(
+        "playlists.toml",
+        r#"scenes = ["s1-pour", "s2-mix"]"#,
+        r#"scenes = ["s2-mix", "s1-pour", "s2-mix", "s1-pour"]"#,
+    );
+    let output = project.run("check", &["--deny-warnings"]);
+    let loose = project.run("check", &[]);
+    assert!(!output.status.success());
+    assert_eq!(
+        diagnostics(&output).matches("StateMismatch").count(),
+        diagnostics(&loose).matches("StateMismatch").count()
+    );
 }
