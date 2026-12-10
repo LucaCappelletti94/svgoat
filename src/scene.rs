@@ -3253,18 +3253,18 @@ impl<'a> Compositor<'a> {
         let overlay = self.overlays[index].overlay.clone();
         let id = self.overlay_element_id(index);
         let owner = id.clone();
-        let mut content = match &overlay.source {
+        let mut content = match overlay.source {
             OverlaySource::Asset { name, state } => {
                 let asset = self
                     .registry
-                    .asset(name)
+                    .asset(&name)
                     .ok_or_else(|| BuildError::UnknownAsset {
                         scene: self.scene.clone(),
                         name: name.clone(),
                     })?;
-                self.assets_used.insert(name.clone());
+                self.assets_used.insert(name);
                 let mut drawing = match state {
-                    Some(state) => asset.render_state(state),
+                    Some(state) => asset.render_state(&state),
                     None => match &asset.info().default_state {
                         Some(state) => asset.render_state(state),
                         None => asset.render(),
@@ -3287,8 +3287,7 @@ impl<'a> Compositor<'a> {
                     )
                     .child(drawing)
             }
-            OverlaySource::Drawing(element) => {
-                let mut drawing = element.clone();
+            OverlaySource::Drawing(mut drawing) => {
                 drawing.prefix_ids(&format!("{id}-"));
                 drawing
             }
@@ -5379,8 +5378,9 @@ impl<'a> Compositor<'a> {
             let mut points = vec![Point::new(from.x, from.y)];
             points.extend(via);
             points.push(self.focus(target, step.end));
+            let along = camera::along(&points);
             shots.record(step.start, step.end, &easing, &mut |_, progress| {
-                let centre = camera::along(&points, progress);
+                let centre = along(progress);
                 CameraState {
                     x: centre.x,
                     y: centre.y,

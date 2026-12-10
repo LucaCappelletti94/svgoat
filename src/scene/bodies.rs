@@ -1593,7 +1593,15 @@ impl Compositor<'_> {
             self.channels.extend(written);
 
             let mut bends = Vec::new();
-            for shape in drawn_shapes(&placed.asset.render()) {
+            let shapes = if view.regions.values().any(|key| {
+                let region = &rig.regions[key];
+                region.spine.is_some() && region.bodies.len() >= 2
+            }) {
+                drawn_shapes(&placed.asset.render())
+            } else {
+                Vec::new()
+            };
+            for shape in shapes {
                 let Some(region) = view.regions.get(&shape.part).map(|key| &rig.regions[key])
                 else {
                     continue;

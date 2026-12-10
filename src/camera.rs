@@ -316,11 +316,10 @@ fn framing(track: &Track, view: ViewBox, time: f64) -> CameraState {
     }
 }
 
-/// Point at `progress` along the Catmull-Rom curve through at least two `points`, measured by
-/// length.
-pub(crate) fn along(points: &[Point], progress: f64) -> Point {
+/// Samples the Catmull-Rom curve through at least two `points` by length.
+pub(crate) fn along(points: &[Point]) -> impl Fn(f64) -> Point + '_ {
     let segments = points.len() - 1;
-    let point = |segment: usize, local: f64| {
+    let point = move |segment: usize, local: f64| {
         catmull_rom(
             [
                 points[segment.saturating_sub(1)],
@@ -346,23 +345,25 @@ pub(crate) fn along(points: &[Point], progress: f64) -> Point {
             previous = current;
         }
     }
-    let wanted = progress.clamp(0.0, 1.0) * total;
-    let index = lengths.partition_point(|&(_, _, length)| length < wanted);
-    let (segment, local, length) = lengths[index];
-    let (from_segment, from_local, from_length) = index
-        .checked_sub(1)
-        .map_or((0, 0.0, 0.0), |previous| lengths[previous]);
-    let from_local = if from_segment == segment {
-        from_local
-    } else {
-        0.0
-    };
-    let share = if length > from_length {
-        (wanted - from_length) / (length - from_length)
-    } else {
-        1.0
-    };
-    point(segment, from_local + (local - from_local) * share)
+    move |progress: f64| {
+        let wanted = progress.clamp(0.0, 1.0) * total;
+        let index = lengths.partition_point(|&(_, _, length)| length < wanted);
+        let (segment, local, length) = lengths[index];
+        let (from_segment, from_local, from_length) = index
+            .checked_sub(1)
+            .map_or((0, 0.0, 0.0), |previous| lengths[previous]);
+        let from_local = if from_segment == segment {
+            from_local
+        } else {
+            0.0
+        };
+        let share = if length > from_length {
+            (wanted - from_length) / (length - from_length)
+        } else {
+            1.0
+        };
+        point(segment, from_local + (local - from_local) * share)
+    }
 }
 
 /// Uniform Catmull-Rom point between `points[1]` and `points[2]`.

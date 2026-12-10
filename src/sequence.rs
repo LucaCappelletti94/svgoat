@@ -903,11 +903,7 @@ impl Stack {
 
     /// Embeds `timeline`, its ids prefixed with `s{index}-`, in group `s{index}` shown by `keys`.
     fn push(&mut self, index: usize, timeline: Timeline, keys: Vec<Key>) {
-        for def in timeline.defs {
-            if !self.defs.iter().any(|existing| existing.id() == def.id()) {
-                self.defs.push(def);
-            }
-        }
+        self.defs.extend(timeline.defs);
         self.tracks.extend(timeline.tracks);
         let id = format!("s{index}");
         let mut track = Track::new(Point::default());
@@ -986,5 +982,33 @@ impl Scene for Sequence {
         used.sort_unstable();
         used.dedup();
         used
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_keeps_definitions_inside_idless_groups() {
+        let mut stack = Stack::new();
+        let mut expected = Vec::new();
+        for index in 0..2 {
+            let definition = Element::new("g")
+                .child(Element::new("linearGradient").with("id", format!("s{index}-paint")));
+            expected.push(definition.clone());
+            stack.push(
+                index,
+                Timeline {
+                    view_box: ViewBox::new(0.0, 0.0, 100.0, 100.0),
+                    duration: 1.0,
+                    defs: vec![definition],
+                    root: Element::new("rect").with("fill", format!("url(#s{index}-paint)")),
+                    tracks: BTreeMap::new(),
+                },
+                Vec::new(),
+            );
+        }
+        assert_eq!(stack.defs, expected);
     }
 }
