@@ -1217,6 +1217,20 @@ mod tests {
     }
 
     #[test]
+    fn a_disc_past_a_wall_is_pushed_back_across_it() {
+        let corners = [
+            Point::new(-10.0, -10.0),
+            Point::new(10.0, -10.0),
+            Point::new(10.0, 10.0),
+            Point::new(-10.0, 10.0),
+        ];
+        assert_eq!(
+            disc_past_walls(&corners, 0, Point::new(0.0, 12.0), 1.0),
+            Some((Point::new(0.0, -1.0), 3.0))
+        );
+    }
+
+    #[test]
     fn a_mouth_rising_past_a_still_grain_takes_it_in() {
         let keyed = vec![placed_at(0.0, 0.0, 0.0), placed_at(0.0, -15.0, 0.0)];
         let mut world = holding_world(body_at(Point::default(), 1.0, Vec::new(), Some(keyed)));
