@@ -189,12 +189,33 @@ impl Affine {
         ])
     }
 
+    /// Signed factor by which this transform scales areas.
+    pub(crate) fn determinant(&self) -> f64 {
+        let [horizontal, vertical, cross_horizontal, cross_vertical, ..] = self.m;
+        horizontal * cross_vertical - vertical * cross_horizontal
+    }
+
+    /// Largest factor by which this transform stretches a length.
+    pub(crate) fn stretch(&self) -> f64 {
+        let [horizontal, vertical, cross_horizontal, cross_vertical, ..] = self.m;
+        let sum = horizontal * horizontal
+            + vertical * vertical
+            + cross_horizontal * cross_horizontal
+            + cross_vertical * cross_vertical;
+        let determinant = self.determinant();
+        sum.midpoint(
+            (sum * sum - 4.0 * determinant * determinant)
+                .max(0.0)
+                .sqrt(),
+        )
+        .sqrt()
+    }
+
     /// Factor by which this transform scales lengths, the square root of the factor by which it
     /// scales areas.
     #[must_use]
     pub fn length_scale(&self) -> f64 {
-        let [a, b, c, d, ..] = self.matrix();
-        (a * d - b * c).abs().sqrt()
+        self.determinant().abs().sqrt()
     }
 
     /// The transform undoing this one, absent when it flattens the plane.
@@ -202,7 +223,7 @@ impl Affine {
     #[expect(clippy::many_single_char_names, reason = "SVG matrix component names")]
     pub fn inverse(&self) -> Option<Self> {
         let [a, b, c, d, e, f] = self.m;
-        let determinant = a * d - b * c;
+        let determinant = self.determinant();
         (determinant.abs() > 1e-12).then(|| {
             Self::from_matrix([
                 d / determinant,
@@ -406,13 +427,6 @@ pub(crate) fn misses(polygon: &(impl Iterator<Item = Point> + Clone), window: &[
     fn edges(points: impl Iterator<Item = Point> + Clone) -> impl Iterator<Item = (Point, Point)> {
         points.clone().zip(points.cycle().skip(1))
     }
-    fn extent(points: impl Iterator<Item = Point>, normal: Point) -> (f64, f64) {
-        points
-            .map(|point| normal.x * point.x + normal.y * point.y)
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
-                (low.min(value), high.max(value))
-            })
-    }
     let window_points = window.iter().copied();
     polygon.clone().next().is_none()
         || edges(polygon.clone())
@@ -458,6 +472,43 @@ pub(crate) fn moments(polygon: &[Point]) -> Option<(f64, Point, f64)> {
             about.abs(),
         )
     })
+}
+
+/// Sum of two vectors.
+pub(crate) fn plus(first: Point, second: Point) -> Point {
+    Point::new(first.x + second.x, first.y + second.y)
+}
+
+/// Difference of two vectors.
+pub(crate) fn minus(first: Point, second: Point) -> Point {
+    Point::new(first.x - second.x, first.y - second.y)
+}
+
+/// Vector multiplied by `factor`.
+pub(crate) fn scaled(vector: Point, factor: f64) -> Point {
+    Point::new(vector.x * factor, vector.y * factor)
+}
+
+/// Scalar product of two vectors.
+pub(crate) fn dot(first: Point, second: Point) -> f64 {
+    first.x * second.x + first.y * second.y
+}
+
+/// Least and greatest projection onto `axis`.
+pub(crate) fn extent(points: impl IntoIterator<Item = Point>, axis: Point) -> (f64, f64) {
+    points
+        .into_iter()
+        .map(|point| dot(point, axis))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+            (low.min(value), high.max(value))
+        })
+}
+
+/// The point of the side from `start` to `end` nearest `point`.
+pub(crate) fn nearest_on(point: Point, start: Point, end: Point) -> Point {
+    let along = minus(end, start);
+    let fraction = (dot(minus(point, start), along) / dot(along, along).max(1e-24)).clamp(0.0, 1.0);
+    plus(start, scaled(along, fraction))
 }
 
 #[cfg(test)]

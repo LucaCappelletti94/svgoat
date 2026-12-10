@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::Mechanics;
 use super::world::{Body, Joint, Placing, World, intersection};
-use crate::asset::{AssetInfo, DrawnShape, shape_outline, transform_scale};
+use crate::asset::{AssetInfo, DrawnShape, shape_outline};
 use crate::diagnostic::MechanicsError;
 use crate::geom::{Affine, Point, convex_hull};
 
@@ -574,7 +574,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         piece,
     } = *drawing;
     validate(mechanics, info)?;
-    let scale = transform_scale(placement);
+    let scale = placement.stretch();
     let base = world.bodies.len();
     let mut regions: BTreeMap<Option<String>, Region> = BTreeMap::new();
     let mut next = base;
@@ -652,7 +652,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                 )
             })
             .collect();
-        let half = shape.stroke * transform_scale(shape.transform) / 2.0;
+        let half = shape.stroke * shape.transform.stretch() / 2.0;
         let corners: Vec<Vec<Point>> = runs.iter().map(|(run, _)| run.clone()).collect();
         let Some(bounds) = crate::geom::Rect::from_points(corners.iter().flatten().copied()) else {
             continue;
@@ -843,22 +843,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         width * scale
     };
 
-    let pinned = |parent: usize, child: usize, at: Point, bodies: &[Body]| Joint {
-        parent,
-        child,
-        parent_anchor: Point::new(at.x - bodies[parent].drawn.x, at.y - bodies[parent].drawn.y),
-        child_anchor: Point::new(at.x - bodies[child].drawn.x, at.y - bodies[child].drawn.y),
-        offset: Point::default(),
-        linear_compliance: 0.0,
-        linear_damping: 0.0,
-        compliance: 0.0,
-        damping: 0.0,
-        set: 0.0,
-        rest: 0.0,
-        yield_angle: f64::INFINITY,
-        flow: 0.0,
-        hardening: 0.0,
-        active: true,
+    let pinned = |parent: usize, child: usize, at: Point, bodies: &[Body]| {
+        Joint::pin(
+            parent,
+            child,
+            Point::new(at.x - bodies[parent].drawn.x, at.y - bodies[parent].drawn.y),
+            Point::new(at.x - bodies[child].drawn.x, at.y - bodies[child].drawn.y),
+        )
     };
     let mut springs: Vec<(usize, Point, Spring)> = Vec::new();
     // Joints along each spine that bends, from its foot.

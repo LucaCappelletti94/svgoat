@@ -15,7 +15,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, Part, confining_outline};
-use crate::geom::{Affine, Point, clip_convex};
+use crate::geom::{Affine, Point, clip_convex, dot, extent, minus, plus, scaled};
 use crate::timeline::Pose;
 
 mod flow;
@@ -288,25 +288,9 @@ const BREAKING: f64 = 0.5;
 /// Seconds over which the bottom takes up a push that does not last.
 const SETTLING: f64 = 0.25;
 
-fn dot(first: Point, second: Point) -> f64 {
-    first.x * second.x + first.y * second.y
-}
-
 fn unit(vector: Point) -> Point {
     let length = vector.x.hypot(vector.y);
     Point::new(vector.x / length, vector.y / length)
-}
-
-fn plus(first: Point, second: Point) -> Point {
-    Point::new(first.x + second.x, first.y + second.y)
-}
-
-fn minus(first: Point, second: Point) -> Point {
-    Point::new(first.x - second.x, first.y - second.y)
-}
-
-fn scaled(vector: Point, factor: f64) -> Point {
-    Point::new(vector.x * factor, vector.y * factor)
 }
 
 /// Point `fraction` of the way from `from` to `to`.
@@ -388,16 +372,6 @@ fn clipped_area(polygon: &[Point], normal: Point, level: f64) -> f64 {
         .sum::<f64>()
         .abs()
         / 2.0
-}
-
-/// Least and greatest `point · axis` over `points`.
-fn extent(points: impl IntoIterator<Item = Point>, axis: Point) -> (f64, f64) {
-    points
-        .into_iter()
-        .map(|point| dot(point, axis))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
-            (low.min(value), high.max(value))
-        })
 }
 
 /// The inside of a container, a polygon in the units of the liquid drawn in it.
@@ -1141,13 +1115,7 @@ pub(crate) struct Push {
 
 /// Whether `frame` flattens the plane onto a line or a point.
 fn flattens(frame: &Affine) -> bool {
-    determinant(frame) <= 1e-9
-}
-
-/// Factor by which `frame` scales areas.
-pub(crate) fn determinant(frame: &Affine) -> f64 {
-    let [a, b, c, d, ..] = frame.matrix();
-    (a * d - b * c).abs()
+    frame.determinant().abs() <= 1e-9
 }
 
 /// Angle in the scene of the first axis of `frame`, `None` while `frame` flattens the plane.
@@ -1290,14 +1258,9 @@ impl Shape {
         displaced: &[Vec<Point>],
         tension: f64,
     ) -> Option<Self> {
-        if flattens(frame) {
-            return None;
-        }
+        let (normal, stretch) = inward(frame, angle)?;
         let [a, b, c, d, ..] = frame.matrix();
         let inward = Point::new(angle.cos(), angle.sin());
-        let pulled = Point::new(a * inward.x + b * inward.y, c * inward.x + d * inward.y);
-        let stretch = pulled.x.hypot(pulled.y);
-        let normal = unit(pulled);
         let level = vessel.level(normal, amount, displaced);
         let along = Point::new(normal.y, -normal.x);
         let away = scaled(normal, -1.0);
@@ -1321,7 +1284,7 @@ impl Shape {
                     .map(|(beyond, _)| -beyond - level)
             })
             .fold(f64::INFINITY, f64::min);
-        let scale = (a * d - b * c).abs();
+        let scale = frame.determinant().abs();
         let area = amount * scale;
         Some(Self {
             normal,
