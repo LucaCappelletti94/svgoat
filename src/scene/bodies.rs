@@ -1381,11 +1381,16 @@ impl<'a> Compositor<'a> {
             .collect();
         let keys = self.sample_times(30.0);
         let mut flow = Flow::new(&sloshed, 0.0, keys.len());
-        flow.record(&sloshed, keys[0]);
         let mut liquid_states: Vec<Vec<Moment>> = (0..sloshed.len())
-            .map(|index| vec![flow.state(&sloshed, index, keys[0])])
+            .map(|_| Vec::with_capacity(keys.len()))
             .collect();
-        let mut key = 1;
+        let record = |flow: &mut Flow, liquid_states: &mut [Vec<Moment>], at: f64| {
+            flow.record(&sloshed, at);
+            for (index, states) in liquid_states.iter_mut().enumerate() {
+                states.push(flow.state(&sloshed, index, at));
+            }
+        };
+        let mut key = 0;
         let mut crossings: Vec<Crossing> = Vec::new();
         let mut inside_before: BTreeMap<usize, usize> = BTreeMap::new();
         let mut passes = Passes::new(&world);
@@ -1579,6 +1584,10 @@ impl<'a> Compositor<'a> {
                     stirred.push(position);
                 }
             }
+            if frame == 0 {
+                record(&mut flow, &mut liquid_states, keys[0]);
+                key = 1;
+            }
             let end = boundary(frame + 1);
             let mut saved = (!shards.breakers.is_empty()).then(|| world.clone());
             world.frame(time, end - time, frame, &mut presses);
@@ -1721,10 +1730,7 @@ impl<'a> Compositor<'a> {
                     }
                 }
                 while let Some(&at) = keys.get(key).filter(|&&at| at <= flow.time() + 1e-9) {
-                    flow.record(&sloshed, at);
-                    for (index, states) in liquid_states.iter_mut().enumerate() {
-                        states.push(flow.state(&sloshed, index, at));
-                    }
+                    record(&mut flow, &mut liquid_states, at);
                     key += 1;
                 }
             }
@@ -1747,10 +1753,7 @@ impl<'a> Compositor<'a> {
             }
         }
         for &at in &keys[key..] {
-            flow.record(&sloshed, at);
-            for (index, states) in liquid_states.iter_mut().enumerate() {
-                states.push(flow.state(&sloshed, index, at));
-            }
+            record(&mut flow, &mut liquid_states, at);
         }
         let occupied = moving
             .iter()
