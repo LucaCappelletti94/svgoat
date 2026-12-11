@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use svgoat_test_support::pacing::UNPACED;
 use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 use svgoat::asset::AssetError;
@@ -223,6 +224,7 @@ fn contents_warn_only_for_paint_the_container_window_shows() {
 fn a_contained_instance_sits_on_the_inside_anchor_between_back_and_front() {
     let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("hold", VIEW, Duration::from_secs(2), &registry, &theme)
+        .allowances(UNPACED)
         .instance_spec(
             InstanceSpec::new("jar", "jar", [100.0, 200.0])
                 .scale(2.0)

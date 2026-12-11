@@ -48,8 +48,8 @@ pub use mechanics::{Bodies, Fracture, Hinge, Hold, JointState, Mechanics, PartMe
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;
 pub use scene::{
-    Caption, InstanceSpec, PlaceholderSpec, Scene, SceneBuilder, SceneSpec, Seam, StandardScene,
-    StepSpec,
+    Allowances, Caption, InstanceSpec, PlaceholderSpec, Scene, SceneBuilder, SceneSpec, Seam,
+    StandardScene, StepSpec,
 };
 pub use sequence::{
     CameraMove, Dissolve, Fade, FadeOut, Join, MismatchPolicy, MoveFade, MoveFadeOut, Reframe,

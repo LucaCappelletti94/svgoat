@@ -9,6 +9,7 @@ use svgoat::{
     Values,
 };
 use svgoat_test_support::css::opacity_keyframes;
+use svgoat_test_support::pacing::UNPACED;
 use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 const NAMES: [&str; 9] = [
@@ -37,6 +38,7 @@ fn build(
         &registry,
         &THEME.build(),
     )
+    .allowances(UNPACED)
     .instance("subject", "box", [110.0, 130.0])
     .values(values)
     .step(name, &["subject"], 1.0, 4.0, params)
@@ -305,6 +307,7 @@ fn timer_colors_face_and_hand_slots_and_preserves_definitions() {
         &registry,
         &THEME.build(),
     )
+    .allowances(UNPACED)
     .instance("subject", "box", [110.0, 130.0])
     .step(
         "timer",
@@ -538,6 +541,7 @@ fn cold_paints_the_slots_of_a_swapped_flake_in_its_role() {
         &registry,
         &THEME.build(),
     )
+    .allowances(UNPACED)
     .instance("subject", "box", [110.0, 130.0])
     .step(
         "cold",

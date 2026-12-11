@@ -1,6 +1,7 @@
 //! Public compositor, asset, theme and timing contracts.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use svgoat_test_support::pacing::UNPACED;
 use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 use svgoat::{
@@ -52,6 +53,7 @@ fn scene<'resource>(
         registry,
         theme,
     )
+    .allowances(UNPACED)
 }
 
 #[test]

@@ -376,7 +376,7 @@ fn project_without_optional_files_builds_standard_assets() {
     fs::create_dir(project.0.join("scenes")).unwrap();
     fs::write(
         project.0.join("scenes/minimal.toml"),
-        "id = \"minimal\"\nview_box = { x = 0.0, y = 0.0, width = 480.0, height = 270.0 }\nduration = 1.0\n[[instances]]\nid = \"vessel\"\nasset = \"bottle\"\nat = [140.0, 230.0]\nslots = { liquid = \"fluid\" }\n",
+        "id = \"minimal\"\nview_box = { x = 0.0, y = 0.0, width = 480.0, height = 270.0 }\nduration = 1.0\n[[instances]]\nid = \"vessel\"\nasset = \"bottle\"\nat = [140.0, 230.0]\nslots = { liquid = \"fluid\" }\n[[steps]]\nanimation = \"hold\"\ntargets = []\nstart = 0.0\nend = 1.0\n",
     )
     .unwrap();
     fs::write(project.0.join("scenes/ignored.txt"), "not a scene").unwrap();
@@ -450,7 +450,7 @@ fn visually_different_frames_warn_even_when_states_join() {
         fs::write(
             project.0.join(format!("scenes/{identifier}.toml")),
             format!(
-                "id = \"{identifier}\"\nview_box = {{ x = 0.0, y = 0.0, width = 480.0, height = 270.0 }}\nduration = 1.0\n[[instances]]\nid = \"panel\"\nasset = \"flask\"\nat = [0.0, 0.0]\nparts = {{ panel = {{ opacity = {opacity} }} }}\n"
+                "id = \"{identifier}\"\nview_box = {{ x = 0.0, y = 0.0, width = 480.0, height = 270.0 }}\nduration = 1.0\n[[instances]]\nid = \"panel\"\nasset = \"flask\"\nat = [0.0, 0.0]\nparts = {{ panel = {{ opacity = {opacity} }} }}\n[[steps]]\nanimation = \"hold\"\ntargets = []\nstart = 0.0\nend = 1.0\n"
             ),
         )
         .unwrap();

@@ -463,25 +463,35 @@ impl Track {
     /// start.
     #[must_use]
     pub fn pose_at(&self, time: f64) -> Pose {
+        self.pose_by(|_| Some(time))
+    }
+
+    /// Composed pose as [`Track::pose_at`] composes it, each channel read at the time `time_of`
+    /// gives it and left out where that is `None`.
+    #[must_use]
+    pub fn pose_by(&self, time_of: impl Fn(&Channel) -> Option<f64>) -> Pose {
         let mut pose = Pose::default();
-        let mut started: [Option<(f64, &Channel)>; Prop::COUNT] = [None; Prop::COUNT];
-        let mut first: [Option<(f64, &Channel)>; Prop::COUNT] = [None; Prop::COUNT];
+        let mut started: [Option<(f64, &Channel, f64)>; Prop::COUNT] = [None; Prop::COUNT];
+        let mut first: [Option<(f64, &Channel, f64)>; Prop::COUNT] = [None; Prop::COUNT];
         for channel in &self.channels {
+            let Some(time) = time_of(channel) else {
+                continue;
+            };
             if channel.basis == Basis::Relative {
                 let field = pose.field(channel.prop);
                 *field = channel.prop.combine(*field, channel.value_at(time));
             } else if let Some(start) = channel.start() {
                 let index = channel.prop.index();
-                if start <= time && started[index].is_none_or(|(latest, _)| start >= latest) {
-                    started[index] = Some((start, channel));
+                if start <= time && started[index].is_none_or(|(latest, ..)| start >= latest) {
+                    started[index] = Some((start, channel, time));
                 }
-                if first[index].is_none_or(|(earliest, _)| start < earliest) {
-                    first[index] = Some((start, channel));
+                if first[index].is_none_or(|(earliest, ..)| start < earliest) {
+                    first[index] = Some((start, channel, time));
                 }
             }
         }
         for (started, first) in started.into_iter().zip(first) {
-            if let Some((_, channel)) = started.or(first) {
+            if let Some((_, channel, time)) = started.or(first) {
                 let field = pose.field(channel.prop);
                 *field = channel.prop.combine(*field, channel.value_at(time));
             }

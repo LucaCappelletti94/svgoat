@@ -55,6 +55,14 @@ pub enum DiagnosticCode {
     ShortTransfer,
     /// Two bodies that follow their keys pass through each other.
     PassingThrough,
+    /// Nothing the camera shows changes for longer than the scene allows.
+    Resting,
+    /// The scene moves but shows only pictures it showed before, for longer than it allows.
+    Recurring,
+    /// A step waits for others to end though it could start with them.
+    Waiting,
+    /// A step starts before the viewer took in what the step before it told.
+    Rushed,
 }
 
 /// Where a diagnostic points.
