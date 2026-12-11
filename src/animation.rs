@@ -644,7 +644,7 @@ impl<'a> AnimationContext<'a> {
             target: index,
             time,
             state: state.to_owned(),
-            fade: fade.max(0.0),
+            fade: libm::fmaximum_num(fade, 0.0),
         });
         Ok(())
     }
@@ -657,7 +657,7 @@ impl<'a> AnimationContext<'a> {
 
     /// Shows `path` only from `from` to `to`, fading over `fade` seconds at each end.
     pub fn visible_during(&mut self, path: TargetPath, from: f64, to: f64, fade: f64) {
-        let fade = fade.min((to - from) / 2.0).max(0.0);
+        let fade = libm::fmaximum_num(libm::fminimum_num(fade, (to - from) / 2.0), 0.0);
         let keys = if fade > 0.0 {
             vec![
                 Key::new(from, 0.0),

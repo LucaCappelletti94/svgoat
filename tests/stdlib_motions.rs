@@ -844,7 +844,7 @@ fn spring_easing_settles_past_its_target_and_back() {
     assert!(spring.css().is_none(), "a spring is sampled into keyframes");
     let peak = (1..100)
         .map(|step| spring.apply(f64::from(step) / 100.0))
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(peak > 1.05, "overshoots its target, peak {peak}");
     assert!((spring.apply(0.9) - 1.0).abs() < 0.01, "settles by the end");
     for rejected in [
@@ -930,7 +930,10 @@ fn back_easings_pull_back_or_overshoot() {
         (1..100)
             .map(|step| curve.apply(f64::from(step) / 100.0))
             .fold((f64::MAX, f64::MIN), |(low, high), value| {
-                (low.min(value), high.max(value))
+                (
+                    libm::fminimum_num(low, value),
+                    libm::fmaximum_num(high, value),
+                )
             })
     };
     let (low, high) = range("back-in");

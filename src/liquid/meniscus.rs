@@ -53,8 +53,8 @@ pub(super) fn curve(
         return straight();
     }
     let (first, last) = walls;
-    let leaving = (-first.y).atan2(-first.x) + contact;
-    let arriving = (-last.y).atan2(-last.x) - contact + PI;
+    let leaving = libm::atan2(-first.y, -first.x) + contact;
+    let arriving = libm::atan2(-last.y, -last.x) - contact + PI;
     let solve: &dyn Fn(f64) -> Option<Vec<Point>> = if width >= APART * capillary {
         &|level| {
             let mut curve = hanging(first, leaving, level, capillary, width / 2.0)?;
@@ -75,9 +75,9 @@ pub(super) fn curve(
                 leaving,
                 arriving,
                 bend: 1.0 / (capillary * capillary),
-                step: width.min(4.0 * capillary) / STEPS,
+                step: libm::fminimum_num(width, 4.0 * capillary) / STEPS,
                 contact: level,
-                grazing: contact.sin().abs() < GRAZING,
+                grazing: libm::sin(contact).abs() < GRAZING,
             }
             .curve()
         }
@@ -114,7 +114,7 @@ fn held(curve: &[Point], width: f64) -> f64 {
 /// the angle `leaving` from level and flattening out at the height `level`, up to `reach` along
 /// the surface, absent when it meets the wall beyond that.
 fn hanging(up: Point, leaving: f64, level: f64, capillary: f64, reach: f64) -> Option<Vec<Point>> {
-    let height = |turn: f64| level - 2.0 * capillary * (turn / 2.0).sin();
+    let height = |turn: f64| level - 2.0 * capillary * libm::sin(turn / 2.0);
     let start = height(leaving);
     let start = Point::new(start * up.x / up.y, start);
     if start.x >= reach {
@@ -122,16 +122,16 @@ fn hanging(up: Point, leaving: f64, level: f64, capillary: f64, reach: f64) -> O
     }
     let mut curve = vec![start];
     if leaving.abs() > 1e-9 {
-        let quarter = (leaving / 4.0).tan();
+        let quarter = libm::tan(leaving / 4.0);
         let mut turn = leaving;
         loop {
             turn -= (turn * (1.0 - EASING)).clamp(-TURN, TURN);
-            if (turn / 2.0).sin().abs() < 1e-9 {
+            if libm::sin(turn / 2.0).abs() < 1e-9 {
                 break;
             }
             let along = start.x
-                - capillary * ((turn / 4.0).tan() / quarter).ln()
-                - 2.0 * capillary * ((turn / 2.0).cos() - (leaving / 2.0).cos());
+                - capillary * libm::log(libm::tan(turn / 4.0) / quarter)
+                - 2.0 * capillary * (libm::cos(turn / 2.0) - libm::cos(leaving / 2.0));
             if along >= reach {
                 break;
             }
@@ -235,8 +235,8 @@ impl Span {
         let inside_last = |(along, height, _): Heading| self.short_of_last(along, height);
         let slope = |(_, height, angle): Heading| -> Heading {
             (
-                angle.cos(),
-                angle.sin(),
+                libm::cos(angle),
+                libm::sin(angle),
                 turning + (height - self.contact) * self.bend,
             )
         };
@@ -254,7 +254,7 @@ impl Span {
             }
         };
         push(heading);
-        let steps = (4.0 * self.width / self.step).ceil().min(1e5);
+        let steps = libm::fminimum_num((4.0 * self.width / self.step).ceil(), 1e5);
         let mut taken = 0.0;
         loop {
             taken += 1.0;
@@ -279,7 +279,7 @@ impl Span {
             } else {
                 f64::INFINITY
             };
-            let share = reached.min(turned);
+            let share = libm::fminimum_num(reached, turned);
             if share.is_finite() {
                 let by = (next.0 - heading.0, next.1 - heading.1, next.2 - heading.2);
                 let at = moved(heading, by, share);
@@ -309,14 +309,14 @@ fn spread(curve: &[Point], count: u32) -> Vec<Point> {
     let mut length = 0.0;
     lengths.push(length);
     for pair in curve.windows(2) {
-        length += (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
+        length += libm::hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
         lengths.push(length);
     }
     let last = f64::from(count.saturating_sub(1).max(1));
     let mut segment = 0;
     (0..count)
         .map(|index| {
-            let at = length * (1.0 - (PI * f64::from(index) / last).cos()) / 2.0;
+            let at = length * (1.0 - libm::cos(PI * f64::from(index) / last)) / 2.0;
             while segment + 2 < curve.len() && lengths[segment + 1] < at {
                 segment += 1;
             }
@@ -371,8 +371,8 @@ mod tests {
             (0.001, -1.0, 40.0),
         ] {
             let leaning = (
-                Point::new(side * lean.cos(), lean.sin()),
-                Point::new(-side * lean.cos(), lean.sin()),
+                Point::new(side * libm::cos(lean), libm::sin(lean)),
+                Point::new(-side * libm::cos(lean), libm::sin(lean)),
             );
             let surface = curve(width, leaning, 13.0, 0.0, 9);
             assert!(straight(&surface), "{side} {width}: {surface:?}");

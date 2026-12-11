@@ -40,7 +40,7 @@ impl Precision {
     /// within `reach` parent units of its pivot lands within `tolerance` parent units of where the
     /// timeline places it. A `tolerance` of zero writes every keyframe with four decimals.
     pub(super) fn new(tolerance: f64, reach: f64, scale: f64) -> Self {
-        let scale = scale.max(f64::MIN_POSITIVE);
+        let scale = libm::fmaximum_num(scale, f64::MIN_POSITIVE);
         let reach = reach / scale;
         if tolerance <= 0.0 {
             return Self {
@@ -65,7 +65,10 @@ impl Precision {
             angle,
             scale,
             fraction,
-            slack: (tolerance - length_error - 2.0 * angle_error - scale_error).max(0.0),
+            slack: libm::fmaximum_num(
+                tolerance - length_error - 2.0 * angle_error - scale_error,
+                0.0,
+            ),
             fraction_slack: FRACTION - fraction_error,
             reach,
         }

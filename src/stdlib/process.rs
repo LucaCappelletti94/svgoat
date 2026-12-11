@@ -256,12 +256,13 @@ fn shake(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let keys = (0..=count)
         .map(|index| {
             let fraction = f64::from(index) / f64::from(count);
-            let envelope = (fraction * 10.0).min(1.0) * ((1.0 - fraction) * 10.0).min(1.0);
+            let envelope = libm::fminimum_num(fraction * 10.0, 1.0)
+                * libm::fminimum_num((1.0 - fraction) * 10.0, 1.0);
             Key::new(
                 context.at(fraction),
                 amplitude
                     * envelope
-                    * (std::f64::consts::TAU * frequency * context.length() * fraction).sin(),
+                    * libm::sin(std::f64::consts::TAU * frequency * context.length() * fraction),
             )
         })
         .collect();
@@ -415,9 +416,9 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let filled = context
             .liquid_before(1, context.start())
             .unwrap_or_default();
-        let room =
-            (receiver_vessel.capacity() - filled).max(0.0) * receiver_frame.determinant().abs();
-        (held - room / scale).max(0.0)
+        let room = libm::fmaximum_num(receiver_vessel.capacity() - filled, 0.0)
+            * receiver_frame.determinant().abs();
+        libm::fmaximum_num(held - room / scale, 0.0)
     };
     let [lower, upper] = opening.ends().map(|end| frame(0.0).apply(end));
     let catching = catching(width, lower.distance(upper));
@@ -430,19 +431,24 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let [readied, tipped, back, _] = stages;
         let pouring =
             (context.end() - context.start()) * ((tipped - readied) * (1.0 - DRY) + back - tipped);
-        asked.max(held - SURGES * spilling_rate(gravity, landing) * pouring / scale)
+        libm::fmaximum_num(
+            asked,
+            held - SURGES * spilling_rate(gravity, landing) * pouring / scale,
+        )
     });
     let (turn, lip) = pouring_turn(&vessel, &opening, frame, kept);
-    let brim = pouring_turn(&vessel, &opening, frame, held).0.min(turn);
+    let brim = libm::fminimum_num(pouring_turn(&vessel, &opening, frame, held).0, turn);
     let clearance = if narrow { CLEARANCE } else { 0.0 };
-    let ready = pouring_turn(
-        &vessel,
-        &opening,
-        frame,
-        held + clearance * vessel.capacity(),
-    )
-    .0
-    .min(brim);
+    let ready = libm::fminimum_num(
+        pouring_turn(
+            &vessel,
+            &opening,
+            frame,
+            held + clearance * vessel.capacity(),
+        )
+        .0,
+        brim,
+    );
     let tipping = Arc::new(move |progress: f64| {
         if !narrow {
             return brim + (turn - brim) * in_out(progress);
@@ -458,7 +464,7 @@ fn pour(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let destination = mouth(context, 1)?;
     let target = turning.from_scene.apply(Point::new(
         destination.x - (0.5 - LIP_INSET) * width * towards,
-        destination.y - catching.map_or((width / 4.0).max(4.0), |(_, fall)| fall),
+        destination.y - catching.map_or(libm::fmaximum_num(width / 4.0, 4.0), |(_, fall)| fall),
     ));
     let offset = move |angle: f64| {
         let at = turning.carried(angle).apply(lip);
@@ -655,14 +661,14 @@ fn about_lip(
 /// tool empties and a `plunger` part goes down by the height of the `liquid` part, both swelling
 /// or springing back as it fills.
 fn tool(context: &mut AnimationContext<'_>, draws: bool) -> Result<(), AnimError> {
-    let amount = finite(context, "amount", 1.0)?.max(0.0);
+    let amount = libm::fmaximum_num(finite(context, "amount", 1.0)?, 0.0);
     let path = TargetPath::Part(0, LIQUID_PART.into());
     let before = context.pose_before(&path, context.start());
     let shifted = |from: f64| {
         if draws {
-            (from + amount).min(1.0)
+            libm::fminimum_num(from + amount, 1.0)
         } else {
-            (from - amount).max(0.0)
+            libm::fmaximum_num(from - amount, 0.0)
         }
     };
     let asset = context.target(0)?.asset;
@@ -812,7 +818,7 @@ fn scan(context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
     let target = context.target(index)?;
     let information = target.asset.info();
     let bounds = information.view_box;
-    let radius = bounds.width.min(bounds.height) * 0.25;
+    let radius = libm::fminimum_num(bounds.width, bounds.height) * 0.25;
     let across = bounds.width / 2.0 - 1.0;
     let (center, reach) = if index == 1 {
         (bounds.center(), across)
@@ -967,7 +973,7 @@ mod tests {
 
     #[test]
     fn a_stretch_whose_ends_match_follows_its_curve_between_them() {
-        for (keyed, wanted) in keyed_against(|progress| (progress * PI).sin(), (0.2, 0.8)) {
+        for (keyed, wanted) in keyed_against(|progress| libm::sin(progress * PI), (0.2, 0.8)) {
             assert!((keyed - wanted).abs() < 1e-9, "{keyed} against {wanted}");
         }
     }

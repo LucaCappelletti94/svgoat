@@ -30,7 +30,7 @@ impl Source {
             Self::From([x, y]) => (x, y),
             Self::At([x, y]) => (x - centre.x, y - centre.y),
         };
-        let length = x.hypot(y);
+        let length = libm::hypot(x, y);
         (length > 1e-9).then(|| Point::new(x / length, y / length))
     }
 }
@@ -106,7 +106,7 @@ impl LightState {
     pub fn matches(&self, other: &Self, tolerance: f64) -> bool {
         let source = match (self.source, other.source) {
             (Source::From([x, y]), Source::From([other_x, other_y])) => {
-                let turn = y.atan2(x) - other_y.atan2(other_x);
+                let turn = libm::atan2(y, x) - libm::atan2(other_y, other_x);
                 ((turn + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0).abs() <= 0.5_f64.to_radians()
             }
             (Source::At(at), Source::At(other_at)) => {
@@ -352,10 +352,10 @@ impl Hull {
         convex_hull(&mut points);
         for index in (1..points.len()).rev() {
             let next = points[(index + 1) % points.len()];
-            if points[index]
-                .distance(points[index - 1])
-                .min(points[index].distance(next))
-                < 1e-9
+            if libm::fminimum_num(
+                points[index].distance(points[index - 1]),
+                points[index].distance(next),
+            ) < 1e-9
             {
                 points.remove(index);
             }
@@ -375,7 +375,7 @@ impl Hull {
         for index in 0..count {
             let (from, to) = (points[index], points[(index + 1) % count]);
             along.push(along[index] + from.distance(to));
-            sides.push((from.x - to.x).atan2(to.y - from.y));
+            sides.push(libm::atan2(from.x - to.x, to.y - from.y));
         }
         let mut knots = Vec::with_capacity(2 * count + 1);
         let first = f64::midpoint(sides[count - 1] - TAU, sides[0]);
@@ -435,14 +435,14 @@ impl Hull {
             from.x + (to.x - from.x) * progress,
             from.y + (to.y - from.y) * progress,
         );
-        let (sin, cos) = self.angle(along).sin_cos();
+        let (sin, cos) = libm::sincos(self.angle(along));
         (point, Point::new(cos, sin))
     }
 
     /// How far along the outline its outward normal points in `direction`.
     pub(crate) fn facing(&self, direction: Point) -> f64 {
         let start = self.knots[0].1;
-        let angle = start + (direction.y.atan2(direction.x) - start).rem_euclid(TAU);
+        let angle = start + (libm::atan2(direction.y, direction.x) - start).rem_euclid(TAU);
         let index = self
             .knots
             .partition_point(|&(_, knot)| knot < angle)
@@ -521,7 +521,7 @@ mod tests {
         (0..corners)
             .map(|corner| {
                 let angle = TAU * f64::from(corner) / f64::from(corners);
-                Point::new(radius * angle.cos(), radius * angle.sin())
+                Point::new(radius * libm::cos(angle), radius * libm::sin(angle))
             })
             .collect()
     }
@@ -550,9 +550,9 @@ mod tests {
     fn a_hull_faces_each_direction_at_the_point_of_its_outline_furthest_that_way() {
         let hull = Hull::new(circle(6.0, 48)).expect("A circle encloses an area.");
         for degrees in [-135.0_f64, -90.0, 0.0, 45.0, 170.0] {
-            let (sin, cos) = degrees.to_radians().sin_cos();
+            let (sin, cos) = libm::sincos(degrees.to_radians());
             let (point, normal) = hull.at(hull.facing(Point::new(cos, sin)));
-            let angle = point.y.atan2(point.x).to_degrees();
+            let angle = libm::atan2(point.y, point.x).to_degrees();
             assert!(
                 ((angle - degrees + 180.0).rem_euclid(360.0) - 180.0).abs() < 4.0,
                 "facing {degrees} lands at {angle}"

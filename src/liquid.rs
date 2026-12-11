@@ -264,7 +264,7 @@ impl Sediment {
         let near = |first: f64, second: f64, within: f64| (first - second).abs() <= within;
         near(self.pellet, other.pellet, 0.01)
             && near(self.afloat, other.afloat, 0.01)
-            && (self.pellet.max(other.pellet) < 0.01
+            && (libm::fmaximum_num(self.pellet, other.pellet) < 0.01
                 || wrapped(self.towards - other.towards).abs() <= 0.5_f64.to_radians())
     }
 }
@@ -289,7 +289,7 @@ const BREAKING: f64 = 0.5;
 const SETTLING: f64 = 0.25;
 
 fn unit(vector: Point) -> Point {
-    let length = vector.x.hypot(vector.y);
+    let length = libm::hypot(vector.x, vector.y);
     Point::new(vector.x / length, vector.y / length)
 }
 
@@ -548,7 +548,7 @@ pub(crate) fn covering(vessel: &Vessel, part: &Part, pose: &Pose, amount: f64) -
     if (covered(pose.scale_y) - amount).abs() <= 1e-9 * vessel.capacity() {
         return pose.scale_y;
     }
-    let (mut low, mut high) = (0.0, pose.scale_y.max(1.0));
+    let (mut low, mut high) = (0.0, libm::fmaximum_num(pose.scale_y, 1.0));
     while covered(high) < amount && high < 1e6 {
         high *= 2.0;
     }
@@ -680,7 +680,7 @@ impl Surface {
         let bend = |heights: &[f64], half_waves: fn(u32) -> f64| -> f64 {
             (0..)
                 .zip(heights)
-                .map(|(index, height)| height * (half_waves(index) * PI * across).cos())
+                .map(|(index, height)| height * libm::cos(half_waves(index) * PI * across))
                 .sum()
         };
         bend(&self.waves, mode) + bend(&self.ripples, ripple)
@@ -888,7 +888,7 @@ impl Bed {
         Self {
             towards: surface.normal,
             level,
-            front: (level - surface.level).max(0.0),
+            front: libm::fmaximum_num(level - surface.level, 0.0),
             floor: level,
             share: 0.0,
         }
@@ -1087,8 +1087,8 @@ impl Pull {
     pub(crate) fn new(gravity: f64, acceleration: Point, turn: f64) -> Self {
         let pull = Point::new(-acceleration.x, gravity - acceleration.y);
         Self {
-            angle: pull.y.atan2(pull.x),
-            strength: pull.x.hypot(pull.y).max(1e-6),
+            angle: libm::atan2(pull.y, pull.x),
+            strength: libm::fmaximum_num(libm::hypot(pull.x, pull.y), 1e-6),
             turn,
         }
     }
@@ -1096,7 +1096,7 @@ impl Pull {
     /// Strength of the pull along the unit vector `direction` in the scene, negative where it
     /// pulls the other way.
     pub(crate) fn along(&self, direction: Point) -> f64 {
-        self.strength * (direction.x * self.angle.cos() + direction.y * self.angle.sin())
+        self.strength * (direction.x * libm::cos(self.angle) + direction.y * libm::sin(self.angle))
     }
 }
 
@@ -1121,7 +1121,7 @@ fn flattens(frame: &Affine) -> bool {
 /// Angle in the scene of the first axis of `frame`, `None` while `frame` flattens the plane.
 fn heading(frame: &Affine) -> Option<f64> {
     let [a, b, ..] = frame.matrix();
-    (!flattens(frame)).then(|| b.atan2(a))
+    (!flattens(frame)).then(|| libm::atan2(b, a))
 }
 
 /// Unit vector in the units `frame` maps to the scene across the lines the scene's direction at
@@ -1133,10 +1133,10 @@ fn inward(frame: &Affine, angle: f64) -> Option<(Point, f64)> {
     }
     let [a, b, c, d, ..] = frame.matrix();
     let pulled = Point::new(
-        a * angle.cos() + b * angle.sin(),
-        c * angle.cos() + d * angle.sin(),
+        a * libm::cos(angle) + b * libm::sin(angle),
+        c * libm::cos(angle) + d * libm::sin(angle),
     );
-    Some((unit(pulled), pulled.x.hypot(pulled.y)))
+    Some((unit(pulled), libm::hypot(pulled.x, pulled.y)))
 }
 
 /// Where liquid leaves a vessel and comes into it, in the units of the vessel.
@@ -1260,7 +1260,7 @@ impl Shape {
     ) -> Option<Self> {
         let (normal, stretch) = inward(frame, angle)?;
         let [a, b, c, d, ..] = frame.matrix();
-        let inward = Point::new(angle.cos(), angle.sin());
+        let inward = Point::new(libm::cos(angle), libm::sin(angle));
         let level = vessel.level(normal, amount, displaced);
         let along = Point::new(normal.y, -normal.x);
         let away = scaled(normal, -1.0);
@@ -1268,7 +1268,7 @@ impl Shape {
             .ends(normal, level)
             .unwrap_or(((0.0, away), (0.0, away)));
         let mapped = Point::new(a * along.x + c * along.y, b * along.x + d * along.y);
-        let lengthwise = mapped.x.hypot(mapped.y);
+        let lengthwise = libm::hypot(mapped.x, mapped.y);
         let wall = |direction: Point| {
             unit(Point::new(
                 dot(direction, along) * lengthwise,
@@ -1283,7 +1283,7 @@ impl Shape {
                     .chord(along, position)
                     .map(|(beyond, _)| -beyond - level)
             })
-            .fold(f64::INFINITY, f64::min);
+            .fold(f64::INFINITY, libm::fminimum_num);
         let scale = frame.determinant().abs();
         let area = amount * scale;
         Some(Self {
@@ -1293,7 +1293,7 @@ impl Shape {
             width,
             depth: if width > 1e-9 { area / width } else { 0.0 },
             shallowest: if shallowest.is_finite() {
-                shallowest.max(0.0) * stretch
+                libm::fmaximum_num(shallowest, 0.0) * stretch
             } else {
                 0.0
             },
@@ -1318,10 +1318,11 @@ impl Shape {
     /// turns on to the same liquid `ahead`, [`NUDGE`] further.
     fn growth(&self, ahead: &Self) -> f64 {
         let inertia = |shape: &Self| {
-            shape.width.powi(3) / (shape.area * shape.frequency_under(1.0, 0.0, 1.0).powi(2))
+            let frequency = shape.frequency_under(1.0, 0.0, 1.0);
+            shape.width * shape.width * shape.width / (shape.area * (frequency * frequency))
         };
         if ahead.swings() {
-            (inertia(ahead) / inertia(self)).ln() / NUDGE
+            libm::log(inertia(ahead) / inertia(self)) / NUDGE
         } else {
             0.0
         }
@@ -1342,7 +1343,7 @@ impl Shape {
     /// the surface over the density of `tension`.
     fn frequency_under(&self, strength: f64, tension: f64, half_waves: f64) -> f64 {
         let number = self.number(half_waves);
-        ((strength + tension * number * number) * number * (number * self.depth).tanh()).sqrt()
+        ((strength + tension * number * number) * number * libm::tanh(number * self.depth)).sqrt()
     }
 
     /// Resistance of `liquid` to the rate of the mode of `half_waves` under a pull of
@@ -1361,7 +1362,7 @@ impl Shape {
     /// Width across the surface of the scene points `corners`.
     pub(crate) fn breadth(&self, corners: impl IntoIterator<Item = Point>) -> f64 {
         let (low, high) = extent(corners, self.along());
-        (high - low).max(0.0)
+        libm::fmaximum_num(high - low, 0.0)
     }
 
     /// Position along the surface and height above it of each point of the curve its tension
@@ -1394,15 +1395,15 @@ impl Shape {
     fn reach(&self, half_waves: f64, from: f64, to: f64) -> f64 {
         let number = self.number(half_waves);
         let (from, to) = (from.clamp(0.0, self.depth), to.clamp(0.0, self.depth));
-        let bottom = (-2.0 * number * self.depth).exp();
+        let bottom = libm::exp(-2.0 * number * self.depth);
         if to - from > 1e-9 && number > 1e-12 {
             let rising = |depth: f64| {
-                ((-number * depth).exp() - (-number * (2.0 * self.depth - depth)).exp())
+                (libm::exp(-number * depth) - libm::exp(-number * (2.0 * self.depth - depth)))
                     / (1.0 + bottom)
             };
             (rising(from) - rising(to)) / (number * (to - from))
         } else {
-            (-number * from).exp() * (1.0 + (-2.0 * number * (self.depth - from)).exp())
+            libm::exp(-number * from) * (1.0 + libm::exp(-2.0 * number * (self.depth - from)))
                 / (1.0 + bottom)
         }
     }
@@ -1465,13 +1466,13 @@ impl Hold {
                 let half_waves = half_waves(index);
                 let half_spread = half_waves * PI * spread / 2.0;
                 let averaged = if half_spread > 1e-9 {
-                    half_spread.sin() / half_spread
+                    libm::sin(half_spread) / half_spread
                 } else {
                     1.0
                 };
                 *height -= 2.0
                     * down
-                    * (half_waves * PI * position).cos()
+                    * libm::cos(half_waves * PI * position)
                     * averaged
                     * shape.reach(half_waves, depth, bottom)
                     / stiffness;
@@ -1577,7 +1578,7 @@ impl Motion {
             }
         }
         let settled = self.pressed.get_or_insert(pressing);
-        *settled += (pressing - *settled) * -(-step / SETTLING).exp_m1();
+        *settled += (pressing - *settled) * -libm::expm1(-step / SETTLING);
         if let Some(passing) = &passing
             && pressing.abs() > 1e-12
         {
@@ -1585,23 +1586,26 @@ impl Motion {
         }
         let shove = held.sideways / (liquid.density * shape.area);
         let felt = Point::new(
-            pull.strength * pull.angle.cos() + shove * along.x,
-            pull.strength * pull.angle.sin() + shove * along.y,
+            pull.strength * libm::cos(pull.angle) + shove * along.x,
+            pull.strength * libm::sin(pull.angle) + shove * along.y,
         );
-        let (aim, strength) = (felt.y.atan2(felt.x), felt.x.hypot(felt.y).max(1e-6));
+        let (aim, strength) = (
+            libm::atan2(felt.y, felt.x),
+            libm::fmaximum_num(libm::hypot(felt.x, felt.y), 1e-6),
+        );
         let lean = 12.0 * held.moment / (stiffness * shape.width * shape.width);
         let swing = shape.frequency(strength, 1.0);
         let offset = wrapped(self.angle - aim);
-        let lifted = offset.abs() > FRAC_PI_2 && pull.angle.sin() < 0.0;
+        let lifted = offset.abs() > FRAC_PI_2 && libm::sin(pull.angle) < 0.0;
         let bearing = if lifted { 0.0 } else { strength };
         let spun = if lifted {
             self.spin
         } else {
             let growth = ahead.map_or(0.0, |ahead| shape.growth(ahead));
-            let slowing = (growth * (0.5 * self.spin - pull.turn)).max(0.0);
-            let kept = self.spin * (-slowing * step).exp();
+            let slowing = libm::fmaximum_num(growth * (0.5 * self.spin - pull.turn), 0.0);
+            let kept = self.spin * libm::exp(-slowing * step);
             pull.turn
-                + (kept - pull.turn - swing * swing * (offset - lean).sin() * step)
+                + (kept - pull.turn - swing * swing * libm::sin(offset - lean) * step)
                     / (1.0 + shape.damping(liquid, strength, 1.0) * step)
         };
         let swinging = (spun - self.spin) / step;
@@ -1613,7 +1617,7 @@ impl Motion {
                     let mut bending = -own * own * (if lifted { 0.0 } else { *height } - held);
                     if swung && !lifted {
                         let coupling = 4.0 * shape.width / (half_waves * half_waves * PI * PI);
-                        bending -= coupling * (own * own * offset.sin() + swinging);
+                        bending -= coupling * (own * own * libm::sin(offset) + swinging);
                     }
                     *rate = (*rate + bending * step)
                         / (1.0 + shape.damping(liquid, bearing, half_waves) * step);
@@ -1687,7 +1691,8 @@ impl Motion {
                     })
                     .sum::<f64>()
             };
-            (wrapped(self.angle - pull.angle).sin().abs() + ((self.spin - pull.turn) / swing).abs())
+            (libm::sin(wrapped(self.angle - pull.angle)).abs()
+                + ((self.spin - pull.turn) / swing).abs())
                 * shape.width
                 / 2.0
                 + reach(&self.waves, mode)
@@ -1750,7 +1755,7 @@ impl Packing {
                 (
                     sediment.pellet * full,
                     sediment.afloat * full,
-                    Point::new(sediment.towards.cos(), sediment.towards.sin()),
+                    Point::new(libm::cos(sediment.towards), libm::sin(sediment.towards)),
                 )
             },
         );
@@ -1771,7 +1776,7 @@ impl Packing {
 
     /// Direction from the liquid into the pellet.
     fn towards(&self) -> Point {
-        if self.packed.x.hypot(self.packed.y) > 1e-12 {
+        if libm::hypot(self.packed.x, self.packed.y) > 1e-12 {
             unit(self.packed)
         } else {
             self.unpacked
@@ -1783,7 +1788,7 @@ impl Packing {
     pub(crate) fn over<'v>(&'v self, vessel: &'v Vessel, amount: f64) -> (&'v Vessel, f64) {
         (
             self.rest.as_ref().unwrap_or(vessel),
-            (amount - self.pellet).max(0.0),
+            libm::fmaximum_num(amount - self.pellet, 0.0),
         )
     }
 
@@ -1794,10 +1799,10 @@ impl Packing {
         if lacking <= 0.0 {
             return;
         }
-        let turbid = lacking.min(self.afloat);
+        let turbid = libm::fminimum_num(lacking, self.afloat);
         self.afloat -= turbid;
         if lacking > turbid {
-            self.pellet = (self.pellet - (lacking - turbid)).max(0.0);
+            self.pellet = libm::fmaximum_num(self.pellet - (lacking - turbid), 0.0);
             self.repack(vessel);
         }
     }
@@ -1823,7 +1828,7 @@ impl Packing {
     /// Takes `taken` of the liquid holding `amount`, the turbid liquid first when `turbid` and
     /// else the clear liquid first, giving the area of turbid liquid taken.
     pub(crate) fn take(&mut self, amount: f64, taken: f64, turbid: bool) -> f64 {
-        let clear = (amount - self.pellet - self.afloat).max(0.0);
+        let clear = libm::fmaximum_num(amount - self.pellet - self.afloat, 0.0);
         let cloudy = if turbid { taken } else { taken - clear }.clamp(0.0, self.afloat);
         self.afloat -= cloudy;
         cloudy
@@ -1831,7 +1836,10 @@ impl Packing {
 
     /// Adds `turbid` of turbid liquid that came into the liquid now holding `amount`.
     pub(crate) fn join(&mut self, turbid: f64, amount: f64) {
-        self.afloat = (self.afloat + turbid).min((amount - self.pellet).max(0.0));
+        self.afloat = libm::fminimum_num(
+            self.afloat + turbid,
+            libm::fmaximum_num(amount - self.pellet, 0.0),
+        );
     }
 
     /// Stirs `solid` of solid into the liquid holding `amount`, turning all of it over the pellet
@@ -1885,7 +1893,7 @@ impl Packing {
             .chord(shape.normal, rest.level(shape.normal, self.afloat, &[]))
             .map_or(shape.width, |(low, high)| (high - low) * shape.lengthwise);
         let clearing = self.sedimentation * pull.strength * front / shape.scale;
-        let cleared = (clearing * step / (1.0 - self.share)).min(self.afloat);
+        let cleared = libm::fminimum_num(clearing * step / (1.0 - self.share), self.afloat);
         if cleared <= 0.0 {
             return;
         }
@@ -1917,7 +1925,10 @@ impl Packing {
         Bed {
             towards: self.towards(),
             level: self.level,
-            front: (rest.level(surface.normal, self.afloat, displaced) - surface.level).max(0.0),
+            front: libm::fmaximum_num(
+                rest.level(surface.normal, self.afloat, displaced) - surface.level,
+                0.0,
+            ),
             floor: extent(rest.outline.iter().copied(), surface.normal).1,
             share: self.share,
         }
@@ -1926,11 +1937,11 @@ impl Packing {
     /// Where the solid lies, in shares of the liquid the vessel holds when full.
     pub(crate) fn sediment(&self) -> Sediment {
         let towards = self.towards();
-        let full = self.full.max(f64::MIN_POSITIVE);
+        let full = libm::fmaximum_num(self.full, f64::MIN_POSITIVE);
         Sediment {
             pellet: self.pellet / full,
             afloat: self.afloat / full,
-            towards: towards.y.atan2(towards.x),
+            towards: libm::atan2(towards.y, towards.x),
         }
     }
 }
@@ -2104,7 +2115,7 @@ mod tests {
 
     /// Angle in radians of the straight surface from level, its right end raised when positive.
     fn tilt(surface: &Surface) -> f64 {
-        surface.normal.x.atan2(surface.normal.y)
+        libm::atan2(surface.normal.x, surface.normal.y)
     }
 
     #[test]
@@ -2143,7 +2154,7 @@ mod tests {
         let sloshing = run(&straight(), &pushed, 2.0);
         let mean = sloshing.surfaces.iter().map(tilt).sum::<f64>()
             / f64::from(u32::try_from(sloshing.surfaces.len()).expect("601 surfaces"));
-        let steady = -(acceleration / Liquid::default().gravity).atan();
+        let steady = -libm::atan(acceleration / Liquid::default().gravity);
         assert!(
             (mean - steady).abs() < steady.abs() * 0.1,
             "{mean} {steady}"
@@ -2166,17 +2177,22 @@ mod tests {
 
     #[test]
     fn a_container_shaken_along_gravity_keeps_its_liquid_level() {
-        lies_level(&|time: f64| Affine::translate(0.0, 5.0 * (TAU * 8.0 * time.min(1.0)).sin()));
+        lies_level(&|time: f64| {
+            Affine::translate(
+                0.0,
+                5.0 * libm::sin(TAU * 8.0 * libm::fminimum_num(time, 1.0)),
+            )
+        });
     }
 
     #[test]
     fn a_container_falling_faster_than_gravity_keeps_its_liquid_on_its_floor() {
         let falling = 2.0 * Liquid::default().gravity;
         lies_level(&|time: f64| {
-            let speeding = time.min(0.5);
+            let speeding = libm::fminimum_num(time, 0.5);
             Affine::translate(
                 0.0,
-                falling * speeding * (speeding / 2.0 + (time - 0.5).max(0.0)),
+                falling * speeding * (speeding / 2.0 + libm::fmaximum_num(time - 0.5, 0.0)),
             )
         });
     }
@@ -2224,7 +2240,7 @@ mod tests {
             let speeding = (time - 0.5).clamp(0.0, 1.0);
             Affine::translate(
                 0.0,
-                falling * speeding * (speeding / 2.0 + (time - 1.5).max(0.0)),
+                falling * speeding * (speeding / 2.0 + libm::fmaximum_num(time - 1.5, 0.0)),
             )
         });
         for bed in rested.beds {
@@ -2300,7 +2316,10 @@ mod tests {
         let carried = 600.0 * 600.0 / (2.0 * gravity);
         for (surface, &time) in sloshing.surfaces.iter().zip(&times) {
             let drawn = clip_convex(&surface.outline(&vessel), &vessel.outline);
-            let highest = drawn.iter().map(|point| point.y).fold(f64::MAX, f64::min);
+            let highest = drawn
+                .iter()
+                .map(|point| point.y)
+                .fold(f64::MAX, libm::fminimum_num);
             assert!(
                 time < 0.05 || highest > 190.8 - carried,
                 "at {time} s the liquid reaches {highest}"
@@ -2393,7 +2412,7 @@ mod tests {
         (
             flat - outline[wall].y,
             flat - middle,
-            (-leaving.y).atan2(leaving.x),
+            libm::atan2(-leaving.y, leaving.x),
         )
     }
 
@@ -2403,9 +2422,11 @@ mod tests {
             for contact in [0.0, 140_f64.to_radians()] {
                 let (wall, middle, leaving) = meniscus_in_tank(capillary, contact);
                 let squared = capillary * capillary;
-                let bottom = -2.0 * squared * contact.cos() / WIDTH;
-                let rise = (wall - bottom).powi(2) - (middle - bottom).powi(2);
-                let expected = 2.0 * squared * (1.0 - contact.sin());
+                let bottom = -2.0 * squared * libm::cos(contact) / WIDTH;
+                let wall_height = wall - bottom;
+                let middle_height = middle - bottom;
+                let rise = wall_height * wall_height - middle_height * middle_height;
+                let expected = 2.0 * squared * (1.0 - libm::sin(contact));
                 assert!(
                     (rise - expected).abs() < 0.01 * squared,
                     "{capillary} {contact}: {wall} {middle} {rise} {expected}"
@@ -2421,7 +2442,7 @@ mod tests {
     #[test]
     fn a_still_surface_in_a_narrow_foot_leaves_its_slanted_wall_at_its_contact_angle() {
         let tube = tube();
-        let up = (61.0_f64).atan2(-19.0);
+        let up = libm::atan2(61.0_f64, -19.0);
         for contact in [0.0, 2.44] {
             let liquid = Liquid {
                 capillary: 13.0,
@@ -2447,7 +2468,7 @@ mod tests {
                 })
                 .expect("The surface meets the left wall.");
             let leaving = minus(outline[wall + 1], outline[wall]);
-            let leaving = (-leaving.y).atan2(leaving.x);
+            let leaving = libm::atan2(-leaving.y, leaving.x);
             assert!(
                 (leaving - (up + contact - PI)).abs() < 0.05,
                 "{contact}: leaves at {leaving}"
@@ -2483,7 +2504,7 @@ mod tests {
     #[test]
     fn a_turned_container_keeps_its_surface_level() {
         let turned = |time: f64| {
-            let progress = (time / 0.5).min(1.0);
+            let progress = libm::fminimum_num(time / 0.5, 1.0);
             Affine::rotate(90.0 * progress * progress * (3.0 - 2.0 * progress))
         };
         let sloshing = run(&Liquid::default(), &turned, 10.0);
@@ -2523,8 +2544,8 @@ mod tests {
             let period = 2.0 * (last - first) / halves;
             let number = PI / WIDTH;
             let depth = HALF / WIDTH;
-            let stiffness = liquid.gravity * number + liquid.tension() * number.powi(3);
-            let expected = TAU / (stiffness * (number * depth).tanh()).sqrt();
+            let stiffness = liquid.gravity * number + liquid.tension() * (number * number * number);
+            let expected = TAU / (stiffness * libm::tanh(number * depth)).sqrt();
             assert!(
                 (period - expected).abs() < expected * 0.01,
                 "{capillary}: {period} {expected}"
@@ -2641,7 +2662,7 @@ mod tests {
         sloshing.surfaces[from..]
             .iter()
             .map(|surface| {
-                tilt(surface).sin().abs() * surface.chord.1 / 2.0
+                libm::sin(tilt(surface)).abs() * surface.chord.1 / 2.0
                     + surface
                         .waves
                         .iter()
@@ -2649,7 +2670,7 @@ mod tests {
                         .map(|height| height.abs())
                         .sum::<f64>()
             })
-            .fold(0.0, f64::max)
+            .fold(0.0, libm::fmaximum_num)
     }
 
     #[test]
@@ -2751,7 +2772,7 @@ mod tests {
             gravity: 0.0,
             ..Liquid::default()
         };
-        let lifted = |time: f64| Affine::translate(17.0, -200.0 * time.min(0.5));
+        let lifted = |time: f64| Affine::translate(17.0, -200.0 * libm::fminimum_num(time, 0.5));
         let sloshings = flow(
             &[Sloshed {
                 liquid: &weightless,
@@ -2803,7 +2824,9 @@ mod tests {
             .surfaces
             .iter()
             .flat_map(|surface| surface.waves.iter().chain(&surface.ripples))
-            .fold(0.0, |tallest: f64, height| tallest.max(height.abs()));
+            .fold(0.0, |tallest: f64, height| {
+                libm::fmaximum_num(tallest, height.abs())
+            });
         assert!(tallest < 0.5, "{tallest}");
     }
 
@@ -2976,7 +2999,7 @@ mod tests {
         let lost = |index: usize| {
             let (height, rate) = motion.waves[index];
             let own = shape.frequency(pull.strength, mode(u32::try_from(index).expect("few")));
-            -height.hypot(rate / own).ln()
+            -libm::log(libm::hypot(height, rate / own))
         };
         let (long, short) = (lost(0), lost(2));
         assert!(long > 0.5, "{long}");

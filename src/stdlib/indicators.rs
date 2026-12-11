@@ -148,7 +148,7 @@ impl Animation for Indicator {
 
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let intensity = context.number("intensity", 1.0).clamp(0.0, 8.0);
-        let fade = context.number("fade", 0.15).max(0.0);
+        let fade = libm::fmaximum_num(context.number("fade", 0.15), 0.0);
         let name = context.text("asset", self.asset());
         let asset = context
             .registry()
@@ -211,8 +211,8 @@ impl Animation for Indicator {
                     center.y,
                 ),
                 Self::Vacuum => Point::new(
-                    center.x + (bounds.width / 2.0 + 12.0) * angle.cos(),
-                    center.y + (bounds.height / 2.0 + 12.0) * angle.sin(),
+                    center.x + (bounds.width / 2.0 + 12.0) * libm::cos(angle),
+                    center.y + (bounds.height / 2.0 + 12.0) * libm::sin(angle),
                 ),
                 Self::Spinning => context.target(0)?.asset.info().pivot,
                 Self::Done => Point::new(bounds.right() + 8.0, bounds.y - 8.0),
@@ -224,7 +224,8 @@ impl Animation for Indicator {
             }
             if matches!(self, Self::Spinning) {
                 overlay = overlay.scaled(
-                    (bounds.width.max(bounds.height) + 18.0) / asset.info().view_box.width.max(1.0),
+                    (libm::fmaximum_num(bounds.width, bounds.height) + 18.0)
+                        / libm::fmaximum_num(asset.info().view_box.width, 1.0),
                 );
             }
             let path = context.overlay(overlay);
@@ -294,8 +295,8 @@ impl Indicator {
                     &[(0.0, angle.to_degrees() + 180.0)],
                 );
                 for (property, direction) in [
-                    (Prop::TranslateX, angle.cos()),
-                    (Prop::TranslateY, angle.sin()),
+                    (Prop::TranslateX, libm::cos(angle)),
+                    (Prop::TranslateY, libm::sin(angle)),
                 ] {
                     channel(
                         context,
@@ -534,7 +535,7 @@ fn cold(
         }
         overlay
     };
-    let count = (intensity * 3.0).ceil().min(6.0);
+    let count = libm::fminimum_num((intensity * 3.0).ceil(), 6.0);
     let (start, end) = (context.start(), context.end());
     for (index, &(edge, x, y, radius)) in STILL_FLAKES.iter().enumerate() {
         if count <= f64::from(u8::try_from(index).expect("three fixed flakes")) {

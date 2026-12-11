@@ -654,7 +654,7 @@ fn decomposed(map: Affine, pivot: Point) -> (Point, f64) {
     let moved = map.apply(pivot);
     (
         Point::new(moved.x - pivot.x, moved.y - pivot.y),
-        vertical.atan2(horizontal).to_degrees(),
+        libm::atan2(vertical, horizontal).to_degrees(),
     )
 }
 
@@ -919,7 +919,7 @@ impl<'a> Compositor<'a> {
             }
             instances.push(target);
         }
-        let (sin, cos) = heading.to_radians().sin_cos();
+        let (sin, cos) = libm::sincos(heading.to_radians());
         self.model.winds.push(Gust {
             instances,
             start: step.start,
@@ -1067,7 +1067,7 @@ impl<'a> Compositor<'a> {
     /// units of its inside, as the steps applied so far move them, by instance. Empty when the
     /// steps so far leave the model of bodies unable to run, which the scene then reports.
     pub(super) fn occupied_at(&self, time: f64) -> BTreeMap<usize, f64> {
-        self.stepped(self.model.entered, time.max(0.0))
+        self.stepped(self.model.entered, libm::fmaximum_num(time, 0.0))
             .ok()
             .flatten()
             .map_or_else(BTreeMap::new, |run| run.occupied)
@@ -1106,7 +1106,7 @@ impl<'a> Compositor<'a> {
         while real(frames) * World::FRAME < duration - 1e-9 {
             frames += 1;
         }
-        let boundary = |frame: usize| (real(frame) * World::FRAME).min(duration);
+        let boundary = |frame: usize| libm::fminimum_num(real(frame) * World::FRAME, duration);
         let mut world = World::default();
         let mut rigs: BTreeMap<usize, Rig> = BTreeMap::new();
         let mut containers: Vec<(usize, Mount)> = Vec::new();
@@ -1298,7 +1298,8 @@ impl<'a> Compositor<'a> {
                         .flat_map(|region| &region.bodies)
                         .map(|&body| world.bodies[body].mass)
                         .sum();
-                    let stiffness = mass * (TAU * ring).powi(2);
+                    let turn = TAU * ring;
+                    let stiffness = mass * (turn * turn);
                     (stiffness, 2.0 * pull.damping * (stiffness * mass).sqrt())
                 });
                 (body, offset, world.add_pull(body, offset, spring, frames))
@@ -1664,7 +1665,7 @@ impl<'a> Compositor<'a> {
                 for (position, pushes) in &stirs {
                     flow.stir(*position, pushes.iter().copied());
                 }
-                let until = keys.get(key).copied().unwrap_or(end).min(end);
+                let until = libm::fminimum_num(keys.get(key).copied().unwrap_or(end), end);
                 let step = until - flow.time();
                 flow.pour(&sloshed, step);
                 flow.fall(&sloshed, step, self.view_box);
@@ -2058,7 +2059,7 @@ impl<'a> Compositor<'a> {
                     .iter()
                     .filter(|(part, _)| nested(info, name, part))
                     .map(|(_, time)| *time)
-                    .reduce(f64::min)
+                    .reduce(libm::fminimum_num)
             };
             let after_cut = |cut: Option<f64>, time: f64| cut.is_some_and(|cut| time > cut + 1e-9);
             let mut written: Vec<(Slot, Channel)> = Vec::new();
@@ -2159,7 +2160,8 @@ impl<'a> Compositor<'a> {
                 if region.bodies.len() < 2 {
                     continue;
                 }
-                let longest = spine.step() / 4.0 / shape.transform.stretch().max(1e-9);
+                let longest =
+                    spine.step() / 4.0 / libm::fmaximum_num(shape.transform.stretch(), 1e-9);
                 let runs: Vec<(Vec<Point>, bool)> = shape
                     .runs
                     .iter()

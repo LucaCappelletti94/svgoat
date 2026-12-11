@@ -89,7 +89,7 @@ pub fn apart(first: &[Point], second: &[Point]) -> f64 {
         .iter()
         .zip(second)
         .map(|(one, other)| one.distance(*other))
-        .fold(0.0, f64::max)
+        .fold(0.0, libm::fmaximum_num)
 }
 
 /// A disc of the given radius about its origin.

@@ -32,7 +32,7 @@ rust-version.workspace = true
 
 [features]
 default = ["render"]
-render = ["dep:resvg"]
+render = ["dep:resvg", "dep:kurbo"]
 
 [dependencies]
 roxmltree = "0.21"
@@ -41,7 +41,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 resvg = { version = "0.50", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
-kurbo = "0.13"
+kurbo = { version = "0.13", optional = true }
+libm = "0.2.16"
 
 [dev-dependencies]
 svgoat-test-support = { path = "test-support" }

@@ -107,7 +107,8 @@ impl Compositor<'_> {
                 continue;
             }
             for (second, (other_index, other)) in steps.iter().enumerate().skip(first + 1) {
-                let overlap = one.end.min(other.end) - one.start.max(other.start);
+                let overlap = libm::fminimum_num(one.end, other.end)
+                    - libm::fmaximum_num(one.start, other.start);
                 if !focus(second)
                     || one_index == other_index
                     || overlap <= handoff + SLACK
@@ -126,7 +127,10 @@ impl Compositor<'_> {
             let (one, other) = (&steps[first].1, &steps[second].1);
             let location = self.location(
                 one.targets.first().map(String::as_str),
-                Some((one.start.max(other.start), one.end.min(other.end))),
+                Some((
+                    libm::fmaximum_num(one.start, other.start),
+                    libm::fminimum_num(one.end, other.end),
+                )),
             );
             self.diagnose(
                 DiagnosticCode::Crowded,
@@ -247,13 +251,17 @@ impl Compositor<'_> {
                 let travel = hull
                     .iter()
                     .map(|&point| before.apply(point).distance(after.apply(point)))
-                    .fold(0.0, f64::max);
+                    .fold(0.0, libm::fmaximum_num);
                 let speed = travel / (to - from) / view.width;
                 if speed <= top + SLACK {
                     continue;
                 }
                 let span = worst.entry(*instance).or_insert((speed, from, to));
-                *span = (span.0.max(speed), span.1.min(from), span.2.max(to));
+                *span = (
+                    libm::fmaximum_num(span.0, speed),
+                    libm::fminimum_num(span.1, from),
+                    libm::fmaximum_num(span.2, to),
+                );
             }
         }
         for (instance, (peak, from, to)) in worst {

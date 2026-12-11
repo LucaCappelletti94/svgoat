@@ -171,7 +171,7 @@ fn seated<'s>(
     move |time: f64| {
         closures.iter().any(|&closure| {
             let seat = pose(&Slot::Root(closure), time);
-            seat.translate_x.hypot(seat.translate_y) < ON_SEAT
+            libm::hypot(seat.translate_x, seat.translate_y) < ON_SEAT
         })
     }
 }
@@ -1306,11 +1306,11 @@ fn past_mouth(info: &AssetInfo) -> Option<[Point; 4]> {
     let mouth = *info.anchors.get(MOUTH)?;
     let inside = *info.anchors.get("inside")?;
     let (out_x, out_y) = (mouth.x - inside.x, mouth.y - inside.y);
-    let length = out_x.hypot(out_y);
+    let length = libm::hypot(out_x, out_y);
     if length <= 1e-9 {
         return None;
     }
-    let reach = PAST_MOUTH * info.view_box.width.max(info.view_box.height) / length;
+    let reach = PAST_MOUTH * libm::fmaximum_num(info.view_box.width, info.view_box.height) / length;
     let outward = Point::new(out_x * reach, out_y * reach);
     let across = Point::new(-outward.y, outward.x);
     Some([
@@ -1331,7 +1331,7 @@ fn past_mouth(info: &AssetInfo) -> Option<[Point; 4]> {
 /// normals at every eighth of a turn so it reaches no further than the ellipse along either axis.
 fn octagon(ellipse: Ellipse) -> [Point; 8] {
     let normal = |side: u8| {
-        let (sin, cos) = (std::f64::consts::FRAC_PI_4 * f64::from(side)).sin_cos();
+        let (sin, cos) = libm::sincos(std::f64::consts::FRAC_PI_4 * f64::from(side));
         let direction = Point::new(cos, sin);
         (direction, ellipse.reach(direction))
     };
@@ -1480,7 +1480,7 @@ fn valid_piece(piece: &[[f64; 2]]) -> bool {
             ax * by - bx * ay
         })
         .sum();
-    let tolerance = 1e-9 * doubled.abs().max(1e-300);
+    let tolerance = 1e-9 * libm::fmaximum_num(doubled.abs(), 1e-300);
     doubled.abs() > 1e-12
         && (turns.iter().all(|turn| *turn >= -tolerance)
             || turns.iter().all(|turn| *turn <= tolerance))
@@ -1517,7 +1517,7 @@ fn toggle_channel(mut shown: bool, switches: &[f64]) -> Channel {
     let value = |shown: bool| if shown { 1.0 } else { 0.0 };
     let mut keys = vec![Key::new(0.0, value(shown)).eased(Easing::Steps(1))];
     for &time in switches {
-        let held = (time - 1e-3).max(0.0);
+        let held = libm::fmaximum_num(time - 1e-3, 0.0);
         if keys.last().is_some_and(|key| held > key.time) {
             keys.push(Key::new(held, value(shown)).eased(Easing::Steps(1)));
         }
@@ -1585,17 +1585,17 @@ fn parent_of<'e>(element: &'e mut Element, id: &str) -> Option<&'e mut Element> 
 /// Placement and pose that draw an asset whose units `world` maps to the scene, free of any parent.
 fn free_pose(world: &Frame, info: &AssetInfo) -> (Placement, PartState) {
     let [a, b, c, d, _, _] = world.affine.matrix();
-    let length = a.hypot(b);
+    let length = libm::hypot(a, b);
     let (rotate, scale, scale_x) = if length > 1e-9 {
-        (b.atan2(a).to_degrees(), length, 1.0)
+        (libm::atan2(b, a).to_degrees(), length, 1.0)
     } else {
         (0.0, 1.0, 0.0)
     };
-    let (sin, cos) = rotate.to_radians().sin_cos();
+    let (sin, cos) = libm::sincos(rotate.to_radians());
     let scale_y = (d * cos - c * sin) / scale;
     let shear = (c * cos + d * sin) / scale;
     let skew_x = if scale_y.abs() > 1e-9 {
-        (shear / scale_y).atan().to_degrees()
+        libm::atan(shear / scale_y).to_degrees()
     } else {
         0.0
     };
@@ -2241,7 +2241,10 @@ fn state_channel(state: &str, initial: &str, changes: &[&StateChange]) -> Channe
             }
             keys.push(Key::new(change.time, current).eased(Easing::Steps(1)));
         }
-        keys.push(Key::new(change.time + change.fade.max(1e-3), target));
+        keys.push(Key::new(
+            change.time + libm::fmaximum_num(change.fade, 1e-3),
+            target,
+        ));
         current = target;
     }
     Channel::new(Prop::Opacity, Basis::Relative, keys)
@@ -3511,10 +3514,10 @@ impl<'a> Compositor<'a> {
         let mut present = f64::NEG_INFINITY..f64::INFINITY;
         loop {
             if let Some(times) = self.swaps.get(&instance) {
-                present.start = present
-                    .start
-                    .max(times.appears.unwrap_or(f64::NEG_INFINITY));
-                present.end = present.end.min(times.disappears.unwrap_or(f64::INFINITY));
+                present.start =
+                    libm::fmaximum_num(present.start, times.appears.unwrap_or(f64::NEG_INFINITY));
+                present.end =
+                    libm::fminimum_num(present.end, times.disappears.unwrap_or(f64::INFINITY));
             }
             let Some(mount) = &self.instances[instance].mount else {
                 return present;
@@ -3996,7 +3999,7 @@ impl<'a> Compositor<'a> {
 
     fn caption_element(&self, caption: &Caption) -> Element {
         let height = self.view_box.height;
-        let size = (height * 0.045).max(8.0);
+        let size = libm::fmaximum_num(height * 0.045, 8.0);
         Element::new("g")
             .with("class", compile::CAPTION_CLASS)
             .child(
@@ -4044,8 +4047,8 @@ impl<'a> Compositor<'a> {
                             id.clone(),
                             first.prop,
                             (
-                                first_span.0.max(second_span.0),
-                                first_span.1.min(second_span.1),
+                                libm::fmaximum_num(first_span.0, second_span.0),
+                                libm::fminimum_num(first_span.1, second_span.1),
                             ),
                             first.step,
                             second.step,
@@ -4348,7 +4351,7 @@ impl<'a> Compositor<'a> {
             Slot::Root(item),
             legs(Prop::TranslateY, [rise, rise, landing]),
         ));
-        let crossing = (clearance / (rest.y - top).max(1e-9)).clamp(0.0, 1.0);
+        let crossing = (clearance / libm::fmaximum_num(rest.y - top, 1e-9)).clamp(0.0, 1.0);
         let swap = over + crossing * (end - over);
         let fallen = inverse.apply(Point::new(rest.x, top));
         let rested = inverse.apply(rest);
@@ -4380,7 +4383,7 @@ impl<'a> Compositor<'a> {
             opacity: if holder_opacity == 0.0 {
                 0.0
             } else {
-                (landed.opacity / holder_opacity).min(1.0)
+                libm::fminimum_num(landed.opacity / holder_opacity, 1.0)
             },
             ..Frame::SCENE
         };
@@ -5047,7 +5050,7 @@ impl<'a> Compositor<'a> {
             let rate = (channel.value_at(time + SPAN) - channel.value_at(time - SPAN)).to_radians()
                 / (2.0 * SPAN);
             let [_, _, c, d, ..] = frame.matrix();
-            let length = c.hypot(d);
+            let length = libm::hypot(c, d);
             if length <= 1e-9 {
                 continue;
             }
@@ -5650,7 +5653,7 @@ impl<'a> Compositor<'a> {
                     let overhang = points
                         .clone()
                         .map(|point| overhang(point, reach))
-                        .fold(0.0, f64::max);
+                        .fold(0.0, libm::fmaximum_num);
                     outside = outside && overhang > 0.0 && misses(&points, &widened(&view, stroke));
                     return overhang;
                 }
@@ -5670,7 +5673,7 @@ impl<'a> Compositor<'a> {
                     region
                         .iter()
                         .map(|&point| overhang(point, (0.0, 0.0)))
-                        .fold(0.0, f64::max)
+                        .fold(0.0, libm::fmaximum_num)
                 };
                 outside = outside
                     && regions.iter().all(|region| {
@@ -5679,9 +5682,9 @@ impl<'a> Compositor<'a> {
                 regions
                     .iter()
                     .map(|region| reach(region))
-                    .fold(0.0, f64::max)
+                    .fold(0.0, libm::fmaximum_num)
             })
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         BoundsSample {
             overhang,
             shown: frame.opacity > 0.01,

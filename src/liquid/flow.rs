@@ -14,7 +14,7 @@ const DISCHARGE: f64 = 0.6;
 /// Area a second, in the units of the scene, that leaves over the lower end of an opening at least
 /// `head` across lying `head` under the surface of a liquid pulled by `gravity`.
 pub(crate) fn spilling_rate(gravity: f64, head: f64) -> f64 {
-    DISCHARGE * 2.0 / 3.0 * (2.0 * gravity).sqrt() * head.max(0.0).powf(1.5)
+    DISCHARGE * 2.0 / 3.0 * (2.0 * gravity).sqrt() * libm::pow(libm::fmaximum_num(head, 0.0), 1.5)
 }
 
 const OPENING_SAMPLES: u32 = 16;
@@ -42,7 +42,9 @@ const CHURN: f64 = 0.5;
 
 /// Smooth wobble between -1 and 1 at `time`, of tones apart enough never to repeat in a scene.
 fn churning(time: f64) -> f64 {
-    ((TAU * 2.3 * time).sin() + (TAU * 3.7 * time + 1.0).sin() + (TAU * 5.9 * time + 2.0).sin())
+    (libm::sin(TAU * 2.3 * time)
+        + libm::sin(TAU * 3.7 * time + 1.0)
+        + libm::sin(TAU * 5.9 * time + 2.0))
         / 3.0
 }
 
@@ -195,7 +197,7 @@ impl Held {
 
     /// Area of the liquid in the vessel's units while its keyed amount is `keyed`.
     fn holds(&self, keyed: f64) -> f64 {
-        (keyed + self.flowed).max(0.0)
+        libm::fmaximum_num(keyed + self.flowed, 0.0)
     }
 
     /// The liquid holding `amount` in `sloshed` at `time` over the pellet of what it carries,
@@ -286,7 +288,7 @@ impl Held {
                     .iter()
                     .find(|&&(_, centre, radius)| {
                         let apart = minus(at, centre);
-                        apart.x.hypot(apart.y) <= radius
+                        libm::hypot(apart.x, apart.y) <= radius
                     })
                     .map(|&(grain, ..)| Landing::Grain(grain))
             })
@@ -497,15 +499,15 @@ impl Parcel {
         depth: f64,
         (time, step): (f64, f64),
     ) -> Push {
-        let speed = relative.x.hypot(relative.y);
+        let speed = libm::hypot(relative.x, relative.y);
         Push {
             at: self.position,
             force: scaled(
                 relative,
                 STIRRING * mass / step * (1.0 + CHURN * churning(time)),
             ),
-            width: self.amount / (speed * step).max(1e-9),
-            plunge: (speed * speed / (2.0 * gravity)).min(depth),
+            width: self.amount / libm::fmaximum_num(speed * step, 1e-9),
+            plunge: libm::fminimum_num(speed * speed / (2.0 * gravity), depth),
             lasting: false,
         }
     }
@@ -634,9 +636,9 @@ impl Sloshed<'_> {
         let frame = (self.frame)(time);
         let mouth = Mouth::placed(opening, &frame)?;
         let [first, last] = opening.ends;
-        let widest = mouth.across.x.hypot(mouth.across.y);
+        let widest = libm::hypot(mouth.across.x, mouth.across.y);
         let capacity = self.vessel.capacity();
-        let excess = (amount - capacity).max(0.0);
+        let excess = libm::fmaximum_num(amount - capacity, 0.0);
         let head = excess * mouth.determinant / widest;
         let [near, far] =
             [first, last].map(|end| shape.across * (dot(end, shape.normal) - shape.level) + head);
@@ -666,11 +668,13 @@ impl Sloshed<'_> {
         } else {
             last
         };
-        let above = (amount.min(capacity)
-            - self
-                .vessel
-                .area_beyond(shape.normal, dot(deepest, shape.normal)))
-        .max(0.0);
+        let above = libm::fmaximum_num(
+            libm::fminimum_num(amount, capacity)
+                - self
+                    .vessel
+                    .area_beyond(shape.normal, dot(deepest, shape.normal)),
+            0.0,
+        );
         let (rate, centre, speed, available) = if rate > 0.0 {
             (
                 rate,
@@ -680,18 +684,21 @@ impl Sloshed<'_> {
             )
         } else {
             let trapped = self.vessel.area_beyond_both(
-                (shape.normal, shape.level.max(dot(deepest, shape.normal))),
+                (
+                    shape.normal,
+                    libm::fmaximum_num(shape.level, dot(deepest, shape.normal)),
+                ),
                 (opening.outward, dot(first, opening.outward)),
             );
             let speed = (2.0 * pull.strength * trapped * mouth.determinant / widest).sqrt();
             (DISCHARGE * speed * widest, deepest, speed, trapped)
         };
-        let taken = (rate * step / mouth.determinant).min(available);
+        let taken = libm::fminimum_num(rate * step / mouth.determinant, available);
         if taken <= capacity * 1e-9 {
             return None;
         }
-        let down = Point::new(pull.angle.cos(), pull.angle.sin());
-        let upward = (-dot(mouth.outward, down)).max(0.0);
+        let down = Point::new(libm::cos(pull.angle), libm::sin(pull.angle));
+        let upward = libm::fmaximum_num(-dot(mouth.outward, down), 0.0);
         let over = unit(minus(
             frame.apply(deepest),
             frame.apply(between(first, last, 0.5)),
@@ -795,7 +802,7 @@ impl Flow {
             .into_iter()
             .map(|corner| frame.apply(corner))
             .collect();
-        let (sin, cos) = held.motion.angle().sin_cos();
+        let (sin, cos) = libm::sincos(held.motion.angle());
         let inward = Point::new(cos, sin);
         let lift = scaled(
             inward,
@@ -825,7 +832,7 @@ impl Flow {
             return None;
         }
         let speeding = sloshed.speeding(time);
-        let shaken = speeding.x.hypot(speeding.y)
+        let shaken = libm::hypot(speeding.x, speeding.y)
             > sloshed.liquid.takes_up.as_ref()?.shaking * sloshed.liquid.gravity;
         if !shaken && moving.is_empty() {
             return None;
@@ -843,7 +850,7 @@ impl Flow {
         if !shaken && !moving.iter().any(|&centre| encloses(&covering, centre)) {
             return None;
         }
-        let (sin, cos) = held.motion.angle().sin_cos();
+        let (sin, cos) = libm::sincos(held.motion.angle());
         Some((covering, Point::new(cos, sin)))
     }
 
@@ -867,8 +874,7 @@ impl Flow {
     /// the vessel's units.
     pub(crate) fn occupied(&self, vessels: &[Sloshed<'_>], index: usize) -> f64 {
         let (sloshed, held) = (&vessels[index], &self.held[index]);
-        held.amount(sloshed, self.time)
-            .min(sloshed.vessel.capacity())
+        libm::fminimum_num(held.amount(sloshed, self.time), sloshed.vessel.capacity())
             + held.sunk.iter().map(|(_, piece)| area(piece)).sum::<f64>()
     }
 
@@ -924,7 +930,7 @@ impl Flow {
             view,
         );
         for (sloshed, held) in vessels.iter().zip(&mut self.held) {
-            held.flowed = held.flowed.max(-(sloshed.amount)(time));
+            held.flowed = libm::fmaximum_num(held.flowed, -(sloshed.amount)(time));
         }
     }
 
@@ -937,7 +943,7 @@ impl Flow {
             &mut self.parcels,
             (self.last, until),
         );
-        self.last = self.last.max(until);
+        self.last = libm::fmaximum_num(self.last, until);
         for (source, (sloshed, held)) in vessels.iter().zip(&mut self.held).enumerate() {
             let amount = held.amount(sloshed, until);
             if let Some(packing) = held.packing.as_mut() {
@@ -946,7 +952,8 @@ impl Flow {
             let shape = held.shape(sloshed, until, amount);
             held.instants
                 .push(shape.map(|shape| held.instant(sloshed, &shape, until)));
-            held.amounts.push(amount.min(sloshed.vessel.capacity()));
+            held.amounts
+                .push(libm::fminimum_num(amount, sloshed.vessel.capacity()));
             held.tints
                 .push(held.extract.as_ref().map_or(0.0, |extract| extract.share));
             held.streams.push(spine(
@@ -1012,7 +1019,7 @@ pub(crate) fn flow(vessels: &[Sloshed<'_>], times: &[f64], view: Rect) -> Vec<Sl
     let mut flow = Flow::new(vessels, times[0], times.len());
     for &until in times {
         while flow.time < until - 1e-9 {
-            let step = STEP.min(until - flow.time);
+            let step = libm::fminimum_num(STEP, until - flow.time);
             flow.pour(vessels, step);
             flow.fall(vessels, step, view);
         }
@@ -1145,7 +1152,7 @@ fn exchange(
             {
                 let (giver, taker) = both(held, source, index);
                 let available = giver.amount(&vessels[source], time);
-                let got = want.min(available * source_scale);
+                let got = libm::fminimum_num(want, available * source_scale);
                 let turbid = giver.take(vessels[source].vessel, available, got / source_scale, at);
                 giver.flowed -= got / source_scale;
                 giver.moved = true;
@@ -1165,7 +1172,7 @@ fn exchange(
             want - got
         } else {
             let actual = held[index].amount(sloshed, time);
-            let out = (-demand).min(actual);
+            let out = libm::fminimum_num(-demand, actual);
             held[index].flowed += -demand - out;
             let tip = frame.apply(tool.tip);
             if out > 0.0 {
@@ -1186,7 +1193,7 @@ fn exchange(
                 } else {
                     let depth = held[index]
                         .shape(sloshed, time, actual)
-                        .map_or(1.0, |shape| shape.depth.max(1.0));
+                        .map_or(1.0, |shape| libm::fmaximum_num(shape.depth, 1.0));
                     let [_, _, c, d, ..] = frame.matrix();
                     parcels.push(Parcel {
                         source: index,
@@ -1408,7 +1415,7 @@ fn fall(
         if gone {
             let spilled = &mut held[parcel.source].spilled;
             *spilled = Some(spilled.map_or((parcel.released, time), |(first, _)| {
-                (first.min(parcel.released), time)
+                (libm::fminimum_num(first, parcel.released), time)
             }));
         }
         !gone
@@ -1418,11 +1425,10 @@ fn fall(
 /// Whether `newer` left right after `older` and lies near enough to it for the stream to run
 /// between them, no further than `JUMP` times the way the faster of them moves in a step.
 fn joined(newer: &Parcel, older: &Parcel) -> bool {
-    let speed = newer
-        .velocity
-        .x
-        .hypot(newer.velocity.y)
-        .max(older.velocity.x.hypot(older.velocity.y));
+    let speed = libm::fmaximum_num(
+        libm::hypot(newer.velocity.x, newer.velocity.y),
+        libm::hypot(older.velocity.x, older.velocity.y),
+    );
     newer.tick == older.tick + 1 && newer.position.distance(older.position) <= JUMP * speed * STEP
 }
 
@@ -1504,7 +1510,8 @@ fn spine<'p>(chain: impl Iterator<Item = &'p Parcel>) -> Option<Vec<(Point, f64)
                 segment += 1;
             }
             let span = lengths[segment + 1] - lengths[segment];
-            let fraction = ((at - lengths[segment]) / span.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+            let fraction = ((at - lengths[segment]) / libm::fmaximum_num(span, f64::MIN_POSITIVE))
+                .clamp(0.0, 1.0);
             (
                 between(
                     chain[segment].position,
@@ -1621,7 +1628,7 @@ fn band(spine: &[(Point, f64)]) -> Vec<Point> {
             spine[(index + 1).min(last)].0,
             spine[index.saturating_sub(1)].0,
         );
-        let length = along.x.hypot(along.y);
+        let length = libm::hypot(along.x, along.y);
         if length > 1e-9 {
             scaled(
                 Point::new(-along.y, along.x),

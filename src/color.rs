@@ -126,7 +126,7 @@ fn to_linear(channel: u8) -> f64 {
     if unit <= 0.040_45 {
         unit / 12.92
     } else {
-        ((unit + 0.055) / 1.055).powf(2.4)
+        libm::pow((unit + 0.055) / 1.055, 2.4)
     }
 }
 
@@ -135,7 +135,7 @@ fn to_gamma(linear: f64) -> u8 {
     let unit = if linear <= 0.003_130_8 {
         linear * 12.92
     } else {
-        1.055 * linear.powf(1.0 / 2.4) - 0.055
+        1.055 * libm::pow(linear, 1.0 / 2.4) - 0.055
     };
     debug_assert!(unit.is_finite(), "clamped input keeps the channel finite");
     // Deliberate quantization of a unit float to a byte.
@@ -190,8 +190,8 @@ impl Color {
         let z = (0.019_333_9 * r + 0.119_192 * g + 0.950_304_1 * b) / 1.088_83;
         let delta: f64 = 6.0 / 29.0;
         let f = |t: f64| {
-            if t > delta.powi(3) {
-                t.cbrt()
+            if t > delta * delta * delta {
+                libm::cbrt(t)
             } else {
                 t / (3.0 * delta * delta) + 4.0 / 29.0
             }
@@ -214,16 +214,19 @@ impl Color {
 /// CIEDE2000 colour difference with unit weights (Sharma, Wu and Dalal, 2005).
 #[must_use]
 pub fn ciede2000(first: Lab, second: Lab) -> f64 {
-    let pow7 = |value: f64| value.powi(7);
-    let c_bar = f64::midpoint(first.a.hypot(first.b), second.a.hypot(second.b));
+    let pow7 = |value: f64| libm::pow(value, 7.0);
+    let c_bar = f64::midpoint(
+        libm::hypot(first.a, first.b),
+        libm::hypot(second.a, second.b),
+    );
     let g = 0.5 * (1.0 - (pow7(c_bar) / (pow7(c_bar) + pow7(25.0))).sqrt());
     let (a1, a2) = ((1.0 + g) * first.a, (1.0 + g) * second.a);
-    let (c1, c2) = (a1.hypot(first.b), a2.hypot(second.b));
+    let (c1, c2) = (libm::hypot(a1, first.b), libm::hypot(a2, second.b));
     let hue = |b: f64, a: f64| {
         if a == 0.0 && b == 0.0 {
             0.0
         } else {
-            b.atan2(a).to_degrees().rem_euclid(360.0)
+            libm::atan2(b, a).to_degrees().rem_euclid(360.0)
         }
     };
     let (h1, h2) = (hue(first.b, a1), hue(second.b, a2));
@@ -238,7 +241,7 @@ pub fn ciede2000(first: Lab, second: Lab) -> f64 {
     } else {
         h2 - h1 + 360.0
     };
-    let delta_h = 2.0 * (c1 * c2).sqrt() * (delta_h_angle.to_radians() / 2.0).sin();
+    let delta_h = 2.0 * (c1 * c2).sqrt() * libm::sin(delta_h_angle.to_radians() / 2.0);
     let l_bar = f64::midpoint(first.l, second.l);
     let c_bar_prime = f64::midpoint(c1, c2);
     let h_bar = if c1 * c2 == 0.0 {
@@ -250,16 +253,20 @@ pub fn ciede2000(first: Lab, second: Lab) -> f64 {
     } else {
         (h1 + h2 - 360.0) / 2.0
     };
-    let t = 1.0 - 0.17 * (h_bar - 30.0).to_radians().cos()
-        + 0.24 * (2.0 * h_bar).to_radians().cos()
-        + 0.32 * (3.0 * h_bar + 6.0).to_radians().cos()
-        - 0.20 * (4.0 * h_bar - 63.0).to_radians().cos();
-    let delta_theta = 30.0 * (-((h_bar - 275.0) / 25.0).powi(2)).exp();
+    let t = 1.0 - 0.17 * libm::cos((h_bar - 30.0).to_radians())
+        + 0.24 * libm::cos((2.0 * h_bar).to_radians())
+        + 0.32 * libm::cos((3.0 * h_bar + 6.0).to_radians())
+        - 0.20 * libm::cos((4.0 * h_bar - 63.0).to_radians());
+    let hue_distance = (h_bar - 275.0) / 25.0;
+    let delta_theta = 30.0 * libm::exp(-(hue_distance * hue_distance));
     let r_c = 2.0 * (pow7(c_bar_prime) / (pow7(c_bar_prime) + pow7(25.0))).sqrt();
-    let s_l = 1.0 + 0.015 * (l_bar - 50.0).powi(2) / (20.0 + (l_bar - 50.0).powi(2)).sqrt();
+    let lightness_distance = l_bar - 50.0;
+    let s_l = 1.0
+        + 0.015 * (lightness_distance * lightness_distance)
+            / (20.0 + lightness_distance * lightness_distance).sqrt();
     let s_c = 1.0 + 0.045 * c_bar_prime;
     let s_h = 1.0 + 0.015 * c_bar_prime * t;
-    let r_t = -(2.0 * delta_theta).to_radians().sin() * r_c;
+    let r_t = -libm::sin((2.0 * delta_theta).to_radians()) * r_c;
     let (l_term, c_term, h_term) = (delta_l / s_l, delta_c / s_c, delta_h / s_h);
     (l_term * l_term + c_term * c_term + h_term * h_term + r_t * c_term * h_term).sqrt()
 }

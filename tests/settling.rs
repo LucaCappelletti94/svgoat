@@ -259,7 +259,7 @@ fn a_spun_jar_packs_a_fifth_of_its_liquid_under_a_clear_layer_of_the_rest() {
     let sediment = sediment(&built);
     near(sediment.pellet, 0.08, 0.0008);
     near(sediment.afloat, 0.0, 1e-9);
-    assert!(sediment.towards.cos() > 0.5, "{sediment:?}");
+    assert!(libm::cos(sediment.towards) > 0.5, "{sediment:?}");
     near(area(&built, "jar--pellet-liquid", 3.0) / FULL, 0.08, 0.0008);
     let surface = &built.output.timeline().tracks["jar--surface-liquid"];
     for tenth in 0..=30 {
@@ -490,7 +490,7 @@ fn a_jar_on_a_rotor_whirled_whole_packs_its_pellet_outward() {
     );
     let sediment = sediment(&built);
     near(sediment.pellet, 0.08, 0.0008);
-    assert!(sediment.towards.cos() > 0.5, "{sediment:?}");
+    assert!(libm::cos(sediment.towards) > 0.5, "{sediment:?}");
 }
 
 #[test]
@@ -675,7 +675,7 @@ fn top(built: &Built<StandardScene>, name: &str, time: f64, x: f64) -> f64 {
         .zip(outline.iter().cycle().skip(1))
         .filter(|(from, to)| (to.x - from.x).abs() > 1e-9 && (from.x - x) * (to.x - x) <= 0.0)
         .map(|(from, to)| from.y + (to.y - from.y) * (x - from.x) / (to.x - from.x))
-        .fold(f64::INFINITY, f64::min)
+        .fold(f64::INFINITY, libm::fminimum_num)
 }
 
 /// The jar `instance` jolted sideways, with the tops of its surface and of its veil at every
@@ -715,9 +715,9 @@ fn a_liquid_turbid_up_to_its_surface_veils_its_crests_and_troughs() {
                     let straight = left + (right - left) * f64::from(step) / 8.0;
                     (surface - straight).abs()
                 })
-                .fold(0.0, f64::max)
+                .fold(0.0, libm::fmaximum_num)
         })
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(waved > 2.0, "{waved}");
     for [surface, veil] in tops {
         near(veil, surface, 0.03);

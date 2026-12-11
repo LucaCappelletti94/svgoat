@@ -363,12 +363,12 @@ impl Granular {
             .taking_part
             .iter()
             .map(|&index| self.grains[index].radius)
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         let fastest = self
             .taking_part
             .iter()
             .map(|&index| super::length(self.grains[index].velocity))
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         let cell = 2.0 * widest * (1.0 + PAIR_MARGIN) + 2.0 * fastest * length;
         self.cells.clear();
         self.cells.extend(
@@ -381,7 +381,7 @@ impl Granular {
             .taking_part
             .iter()
             .map(|&index| reach(&self.grains[index], length))
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         (cell, farthest)
     }
 
@@ -417,7 +417,7 @@ impl Granular {
                 {
                     let other = &grains[second];
                     let apart = super::length(minus(one.position, other.position));
-                    let deep = one.radius.min(other.radius) * WAKING_DEPTH_SHARE;
+                    let deep = libm::fminimum_num(one.radius, other.radius) * WAKING_DEPTH_SHARE;
                     if second > first
                         && (!(one.sleeping() && other.sleeping())
                             || one.radius + other.radius - apart > deep)
@@ -429,7 +429,7 @@ impl Granular {
             }
         }
         let lowest = |&(first, second): &(usize, usize)| {
-            grains[first].position.y.max(grains[second].position.y)
+            libm::fmaximum_num(grains[first].position.y, grains[second].position.y)
         };
         pairs.sort_by(|first, second| lowest(second).total_cmp(&lowest(first)));
     }
@@ -581,8 +581,7 @@ impl World {
                 holder.settled = Some(pull);
                 continue;
             };
-            let turn = (settled.x * pull.y - settled.y * pull.x)
-                .atan2(dot(settled, pull))
+            let turn = libm::atan2(settled.x * pull.y - settled.y * pull.x, dot(settled, pull))
                 .to_degrees();
             if turn.abs() > WAKING_TURN_DEGREES
                 || super::length(minus(pull, settled)) > WAKING_PULL_SHARE * super::length(settled)
@@ -921,21 +920,21 @@ fn meet(
     let local = turned(offset, -body.placing.angle);
     let carried = minus(body.placing.apply(local), mark.apply(local));
     let moved = minus(minus(grain.position, grain.previous), carried);
-    let pressing = depth.min((-dot(moved, normal)).max(0.0));
+    let pressing = libm::fminimum_num(depth, libm::fmaximum_num(-dot(moved, normal), 0.0));
     if grain.sleeping()
         && (length(minus(carried, borne)) / step > WAKING_SPEED
             || depth > WAKING_DEPTH_SHARE * grain.radius)
     {
         grain.wake();
     }
-    let overlap = (depth - pressing).min(GRAIN_PUSH_OUT * step);
+    let overlap = libm::fminimum_num(depth - pressing, GRAIN_PUSH_OUT * step);
     let grain_weight = grain.inverse_mass();
     let body_weight = body.weight(offset, normal);
     // A grain under a body that can move bears it as one at least as heavy as the body.
     let grain_weight = if body_weight > 0.0
         && dot(normal, Point::new(0.0, grain.gravity)) > UNDER_SLOPE * grain.gravity.abs()
     {
-        grain_weight.min(body_weight)
+        libm::fminimum_num(grain_weight, body_weight)
     } else {
         grain_weight
     };
@@ -957,8 +956,8 @@ fn meet(
         minus(minus(grain.position, grain.previous), carried),
         across,
     ) - grain.radius * grain.turn;
-    let friction = grain.friction.max(body.friction);
-    let held = slip.abs().min(friction * pressing).copysign(slip);
+    let friction = libm::fmaximum_num(grain.friction, body.friction);
+    let held = libm::fminimum_num(slip.abs(), friction * pressing).copysign(slip);
     let weight = 3.0 * grain_weight + body.weight(offset, across);
     if held == 0.0 || weight <= 0.0 {
         return;
@@ -975,7 +974,7 @@ fn meet(
 /// `pressing` give.
 fn roll(grain: &mut Grain, friction: f64, pressing: f64) {
     let resisted = ROLLING_SHARE * friction * pressing / grain.radius;
-    grain.turn -= grain.turn.abs().min(resisted).copysign(grain.turn);
+    grain.turn -= libm::fminimum_num(grain.turn.abs(), resisted).copysign(grain.turn);
 }
 
 /// Pushes two grains apart where they overlap, waking a sleeping one the other presses or meets
@@ -1002,8 +1001,8 @@ fn touch(one: &mut Grain, other: &mut Grain, step: f64) {
         minus(other.position, other.previous),
         minus(one.position, one.previous),
     );
-    let pressing = depth.min((-dot(moved, normal)).max(0.0));
-    let deep = one.radius.min(other.radius) * WAKING_DEPTH_SHARE;
+    let pressing = libm::fminimum_num(depth, libm::fmaximum_num(-dot(moved, normal), 0.0));
+    let deep = libm::fminimum_num(one.radius, other.radius) * WAKING_DEPTH_SHARE;
     if one.sleeping() && (other.pace > WAKING_SPEED || pressing > deep || depth > deep) {
         one.wake();
     }
@@ -1023,10 +1022,11 @@ fn touch(one: &mut Grain, other: &mut Grain, step: f64) {
         dot(normal, Point::new(0.0, one.gravity.signum())) * STACKING
     };
     let (first_bearing, second_bearing) = (
-        first_weight * rise.min(0.0).exp(),
-        second_weight * (-rise).min(0.0).exp(),
+        first_weight * libm::exp(libm::fminimum_num(rise, 0.0)),
+        second_weight * libm::exp(libm::fminimum_num(-rise, 0.0)),
     );
-    let shift = (depth - pressing).min(GRAIN_PUSH_OUT * step) / (first_bearing + second_bearing);
+    let shift = libm::fminimum_num(depth - pressing, GRAIN_PUSH_OUT * step)
+        / (first_bearing + second_bearing);
     let correction = pressing / weight;
     one.position = minus(
         one.position,
@@ -1047,8 +1047,8 @@ fn touch(one: &mut Grain, other: &mut Grain, step: f64) {
         across,
     ) - one.radius * one.turn
         - other.radius * other.turn;
-    let friction = one.friction.max(other.friction);
-    let held = slip.abs().min(friction * pressing).copysign(slip);
+    let friction = libm::fmaximum_num(one.friction, other.friction);
+    let held = libm::fminimum_num(slip.abs(), friction * pressing).copysign(slip);
     if held == 0.0 {
         return;
     }

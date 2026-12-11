@@ -22,3 +22,18 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - run: cargo +stable check --lib --target wasm32-unknown-unknown --no-default-features
       - run: cargo +stable check -p svgoat-player --target wasm32-unknown-unknown
+  one-gallery-in-every-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target wasm32-wasip1
+      - run: curl --proto '=https' --tlsv1.2 -sSf https://wasmtime.dev/install.sh | bash -s -- --version v44.0.1
+      - run: cargo +stable run --example gallery -- builds/debug
+      - run: cargo +stable run --release --example gallery -- builds/release
+      - run: cargo +stable build --example gallery --no-default-features --target wasm32-wasip1
+      - run: cargo +stable build --release --example gallery --no-default-features --target wasm32-wasip1
+      - run: ~/.wasmtime/bin/wasmtime run --dir builds target/wasm32-wasip1/debug/examples/gallery.wasm builds/wasm-debug
+      - run: ~/.wasmtime/bin/wasmtime run --dir builds target/wasm32-wasip1/release/examples/gallery.wasm builds/wasm-release
+      - run: diff -r builds/release builds/debug
+      - run: diff -r builds/release builds/wasm-release
+      - run: diff -r builds/release builds/wasm-debug

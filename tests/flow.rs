@@ -1252,15 +1252,15 @@ fn sharpest_bend(built: &Built<StandardScene>, instance: &str) -> f64 {
                 .map(|three| {
                     let [(first, _), (middle, _), (last, _)] = [three[0], three[1], three[2]];
                     let (before, after) = (
-                        (middle.y - first.y).atan2(middle.x - first.x),
-                        (last.y - middle.y).atan2(last.x - middle.x),
+                        libm::atan2(middle.y - first.y, middle.x - first.x),
+                        libm::atan2(last.y - middle.y, last.x - middle.x),
                     );
                     let turn = (after - before).to_degrees().abs() % 360.0;
-                    turn.min(360.0 - turn)
+                    libm::fminimum_num(turn, 360.0 - turn)
                 })
                 .collect::<Vec<_>>()
         })
-        .fold(0.0, f64::max)
+        .fold(0.0, libm::fmaximum_num)
 }
 
 #[test]
@@ -1543,11 +1543,17 @@ fn crest_swing(density: f64) -> f64 {
                 .expect("The tub holds liquid.")
                 .iter()
                 .map(|corner| corner.y)
-                .fold(f64::INFINITY, f64::min)
+                .fold(f64::INFINITY, libm::fminimum_num)
         })
         .collect();
-    let highest = crests.iter().copied().fold(f64::INFINITY, f64::min);
-    let lowest = crests.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let highest = crests
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, libm::fminimum_num);
+    let lowest = crests
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, libm::fmaximum_num);
     lowest - highest
 }
 

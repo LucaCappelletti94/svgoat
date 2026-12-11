@@ -83,7 +83,7 @@ fn indicators_only_show_during_the_step() {
                     let poster = built.output.timeline().tracks[*identifier]
                         .poster_opacity(time)
                         .unwrap_or(0.0);
-                    let opacity = animated.max(poster);
+                    let opacity = libm::fmaximum_num(animated, poster);
                     let inside = (1.0..=4.0).contains(&time);
                     let boundary =
                         (time - 1.0).abs() < f64::EPSILON || (time - 4.0).abs() < f64::EPSILON;

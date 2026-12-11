@@ -314,12 +314,12 @@ fn a_deep_liquid_takes_up_its_powder_grain_by_grain() {
     let veils: Vec<f64> = (0..=240)
         .map(|frame| track.pose_at(f64::from(frame) / 60.0).opacity)
         .collect();
-    let deepest = veils.iter().copied().fold(0.0, f64::max);
+    let deepest = veils.iter().copied().fold(0.0, libm::fmaximum_num);
     assert!(deepest > 0.1, "{deepest}");
     let steepest = veils
         .windows(2)
         .map(|pair| pair[1] - pair[0])
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(steepest < deepest / 4.0, "{steepest} of {deepest}");
     let shows = veils.iter().position(|&veil| veil > 0.0);
     let most = veils.iter().position(|&veil| veil >= 0.9 * deepest);

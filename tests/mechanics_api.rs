@@ -107,7 +107,7 @@ fn swung(mechanics: Mechanics) -> (f64, f64) {
     let timeline = built.output.timeline();
     let pushed = instants(0.5, 1.0, 0.01)
         .map(|instant| tip(timeline, instant).distance(Point::new(190.0, 107.0)))
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     let turned = instants(0.5, 2.0, 0.01)
         .map(|instant| {
             timeline.tracks["plant--part-load"]
@@ -115,7 +115,7 @@ fn swung(mechanics: Mechanics) -> (f64, f64) {
                 .rotate
                 .abs()
         })
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     (pushed, turned)
 }
 
@@ -205,7 +205,7 @@ fn a_softer_branch_bends_further_under_the_same_gust() {
             .map(|instant| {
                 track.outline_at(instant).expect("The branch bends.")[end].distance(drawn[end])
             })
-            .fold(0.0, f64::max)
+            .fold(0.0, libm::fmaximum_num)
     };
     let stiff = furthest(hinged());
     let soft = furthest(hinged().part_modulus("branch", 2.0e9));
@@ -221,7 +221,7 @@ fn a_branch_yielding_sooner_takes_a_new_set_and_the_stem_keeps_its_own() {
             .iter()
             .filter(|(name, _)| joint_of(name, part))
             .map(|(name, set)| (yielding[name] - set).abs())
-            .fold(0.0, f64::max)
+            .fold(0.0, libm::fmaximum_num)
     };
     assert!(
         moved("branch") > 3.0,
@@ -260,7 +260,7 @@ fn a_hardening_stem_spreads_its_new_set_along_itself_where_a_perfectly_plastic_o
     );
     let spread = stem_sets_moved(0.1);
     let total: f64 = spread.values().sum();
-    let largest = spread.values().copied().fold(0.0, f64::max);
+    let largest = spread.values().copied().fold(0.0, libm::fmaximum_num);
     assert!(
         spread.len() >= 5 && total < 60.0 && largest < 0.3 * total,
         "the hardening stem sets by {spread:?}"
@@ -353,18 +353,17 @@ fn a_stem_started_with_a_set_turns_its_outline_evenly_over_whole_segments() {
         .collect();
     let headings: Vec<f64> = side
         .windows(2)
-        .map(|pair| {
-            (pair[1].y - pair[0].y)
-                .atan2(pair[1].x - pair[0].x)
-                .to_degrees()
-        })
+        .map(|pair| libm::atan2(pair[1].y - pair[0].y, pair[1].x - pair[0].x).to_degrees())
         .collect();
     let turns: Vec<f64> = headings
         .windows(2)
         .map(|pair| (pair[1] - pair[0] + 540.0).rem_euclid(360.0) - 180.0)
         .collect();
     let total: f64 = turns.iter().sum();
-    let sharpest = turns.iter().map(|turn| turn.abs()).fold(0.0, f64::max);
+    let sharpest = turns
+        .iter()
+        .map(|turn| turn.abs())
+        .fold(0.0, libm::fmaximum_num);
     assert!(
         (total.abs() - 30.0).abs() < 2.0,
         "the side turns {total} in all {turns:?}"
@@ -411,7 +410,7 @@ fn a_load_started_turned_swings_back_from_there() {
     assert!((start - 30.0).abs() < 1.0, "the load starts at {start}");
     let swung = instants(0.0, 1.0, 0.01)
         .map(|instant| load.pose_at(instant).rotate)
-        .fold(f64::INFINITY, f64::min);
+        .fold(f64::INFINITY, libm::fminimum_num);
     assert!(swung < -10.0, "the load swings back only to {swung}");
 }
 

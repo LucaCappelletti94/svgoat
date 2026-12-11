@@ -354,11 +354,11 @@ fn steepest(built: &Built<StandardScene>) -> f64 {
             );
             let (across, down) = (last.x - first.x, last.y - first.y);
             let turn = pose.rotate.to_radians();
-            let level = (across * turn.cos() - down * turn.sin()).abs();
-            let slope = (across * turn.sin() + down * turn.cos()).abs();
+            let level = (across * libm::cos(turn) - down * libm::sin(turn)).abs();
+            let slope = (across * libm::sin(turn) + down * libm::cos(turn)).abs();
             (level > 1e-9).then(|| slope / level)
         })
-        .fold(0.0, f64::max)
+        .fold(0.0, libm::fmaximum_num)
 }
 
 fn scene_of(instance: InstanceSpec, step: (&str, f64, f64, Params)) -> Built<StandardScene> {

@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::geom::{Affine, Ellipse, Point, Rect, convex_hull};
 use crate::light::{self, Lamp, Mark, Painted, Taken, is_lamp, mark_kind};
+use crate::path::{self, Segment};
 use crate::time::fmt_num;
 use crate::xml::{Element, Node, XmlError};
 
@@ -614,7 +615,7 @@ fn take_marks(
             });
         }
         let to_asset = transform.then(&local_transform(child));
-        let tolerance = FLATTENING / to_asset.stretch().max(1e-9);
+        let tolerance = FLATTENING / libm::fmaximum_num(to_asset.stretch(), 1e-9);
         let mut shapes = Vec::new();
         if child.name == "g" {
             let mut unshaped = None;
@@ -673,7 +674,7 @@ fn mark_shapes(
         }
         let inner = transform.then(&local_transform(child));
         if SHAPES.contains(&child.name.as_str()) {
-            let runs = shape_runs(child, tolerance / inner.stretch().max(1e-9))
+            let runs = shape_runs(child, tolerance / libm::fmaximum_num(inner.stretch(), 1e-9))
                 .into_iter()
                 .map(|(corners, closed)| {
                     (
@@ -957,8 +958,8 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
                 "{} {} {} {}",
                 fmt_num(bounds.x),
                 fmt_num(bounds.y),
-                fmt_num(bounds.width.max(1e-3)),
-                fmt_num(bounds.height.max(1e-3))
+                fmt_num(libm::fmaximum_num(bounds.width, 1e-3)),
+                fmt_num(libm::fmaximum_num(bounds.height, 1e-3))
             ),
         );
     svg.children.extend(defs.into_iter().map(Node::Element));
@@ -989,7 +990,7 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
     for inner in nested {
         svg.push(marker(format!("anchor-pivot-{}", inner.name), inner.pivot));
         if inner.axis.abs() > f64::EPSILON {
-            let (sin, cos) = inner.axis.to_radians().sin_cos();
+            let (sin, cos) = libm::sincos(inner.axis.to_radians());
             let end = Point::new(inner.pivot.x + cos, inner.pivot.y + sin);
             svg.push(marker(format!("anchor-axis-{}", inner.name), end));
         }
@@ -1283,7 +1284,10 @@ const SAMPLE_BUDGET: u32 = 65_536;
 pub(crate) fn geometry_within_budget(root: &Element) -> bool {
     fn visit(element: &Element, transform: Affine, remaining: &mut u32) -> bool {
         let transform = transform.then(&local_transform(element));
-        let cost = sampling_cost(element, 0.025 / transform.stretch().max(1.0));
+        let cost = sampling_cost(
+            element,
+            0.025 / libm::fmaximum_num(transform.stretch(), 1.0),
+        );
         let Some(left) = remaining.checked_sub(cost) else {
             return false;
         };
@@ -1298,11 +1302,20 @@ pub(crate) fn geometry_within_budget(root: &Element) -> bool {
 
 /// Samples needed to bound a cubic's chord error.
 fn cubic_samples(start: Point, first: Point, second: Point, end: Point, tolerance: f64) -> u32 {
-    let curvature = (start.x - 2.0 * first.x + second.x)
-        .hypot(start.y - 2.0 * first.y + second.y)
-        .max((first.x - 2.0 * second.x + end.x).hypot(first.y - 2.0 * second.y + end.y));
+    let curvature = libm::fmaximum_num(
+        libm::hypot(
+            start.x - 2.0 * first.x + second.x,
+            start.y - 2.0 * first.y + second.y,
+        ),
+        libm::hypot(
+            first.x - 2.0 * second.x + end.x,
+            first.y - 2.0 * second.y + end.y,
+        ),
+    );
     let mut count = 1;
-    while 0.75 * curvature / f64::from(count).powi(2) > tolerance && count <= SAMPLE_BUDGET {
+    while 0.75 * curvature / (f64::from(count) * f64::from(count)) > tolerance
+        && count <= SAMPLE_BUDGET
+    {
         count *= 2;
     }
     count
@@ -1311,7 +1324,7 @@ fn cubic_samples(start: Point, first: Point, second: Point, end: Point, toleranc
 /// Samples needed for an ellipse's chord error.
 fn ellipse_samples(radius: f64, tolerance: f64) -> u32 {
     let mut count = 16;
-    while radius * (1.0 - (std::f64::consts::PI / f64::from(count)).cos()) > tolerance
+    while radius * (1.0 - libm::cos(core::f64::consts::PI / f64::from(count))) > tolerance
         && count <= SAMPLE_BUDGET
     {
         count *= 2;
@@ -1321,7 +1334,6 @@ fn ellipse_samples(radius: f64, tolerance: f64) -> u32 {
 
 /// Estimates outline sampling without allocating sampled points.
 fn sampling_cost(element: &Element, tolerance: f64) -> u32 {
-    use svgtypes::SimplePathSegment as Segment;
     let number = |name| {
         element
             .get(name)
@@ -1330,51 +1342,22 @@ fn sampling_cost(element: &Element, tolerance: f64) -> u32 {
     };
     match element.name.as_str() {
         "circle" => ellipse_samples(number("r"), tolerance),
-        "ellipse" | "rect" => ellipse_samples(number("rx").max(number("ry")), tolerance),
+        "ellipse" | "rect" => {
+            ellipse_samples(libm::fmaximum_num(number("rx"), number("ry")), tolerance)
+        }
         "path" => {
             let mut current = Point::default();
             let mut start = current;
             let mut cost: u32 = 0;
-            for segment in
-                svgtypes::SimplifyingPathParser::from(element.get("d").unwrap_or("")).flatten()
-            {
+            for segment in path::segments(element.get("d").unwrap_or("")) {
                 let (end, count) = match segment {
-                    Segment::MoveTo { x, y } => {
-                        start = Point::new(x, y);
+                    Segment::Move(to) => {
+                        start = to;
                         (start, 1)
                     }
-                    Segment::LineTo { x, y } => (Point::new(x, y), 1),
-                    Segment::ClosePath => (start, 1),
-                    Segment::CurveTo {
-                        x1,
-                        y1,
-                        x2,
-                        y2,
-                        x,
-                        y,
-                    } => {
-                        let end = Point::new(x, y);
-                        (
-                            end,
-                            cubic_samples(
-                                current,
-                                Point::new(x1, y1),
-                                Point::new(x2, y2),
-                                end,
-                                tolerance,
-                            ),
-                        )
-                    }
-                    Segment::Quadratic { x1, y1, x, y } => {
-                        let end = Point::new(x, y);
-                        let first = Point::new(
-                            current.x + (x1 - current.x) * 2.0 / 3.0,
-                            current.y + (y1 - current.y) * 2.0 / 3.0,
-                        );
-                        let second = Point::new(
-                            end.x + (x1 - end.x) * 2.0 / 3.0,
-                            end.y + (y1 - end.y) * 2.0 / 3.0,
-                        );
+                    Segment::Line(to) => (to, 1),
+                    Segment::Close => (start, 1),
+                    Segment::Cubic(first, second, end) => {
                         (end, cubic_samples(current, first, second, end, tolerance))
                     }
                 };
@@ -1446,14 +1429,14 @@ pub(crate) fn drawn_shapes(root: &Element) -> Vec<DrawnShape> {
         if SHAPES.contains(&element.name.as_str()) {
             let filled = inner.paint.fill && element.name != "line";
             if inner.paint.visible && (filled || inner.paint.stroke) {
-                let tolerance = FLATTENING / inner.transform.stretch().max(1e-9);
+                let tolerance = FLATTENING / libm::fmaximum_num(inner.transform.stretch(), 1e-9);
                 shapes.push(DrawnShape {
                     order: *count,
                     part: inner.part.map(str::to_owned),
                     transform: inner.transform,
                     filled,
                     stroke: if inner.paint.stroke {
-                        inner.paint.width.max(0.0)
+                        libm::fmaximum_num(inner.paint.width, 0.0)
                     } else {
                         0.0
                     },
@@ -1496,8 +1479,7 @@ pub(crate) fn each_shape_mut(root: &mut Element, visit: &mut impl FnMut(usize, &
 /// Runs of corners of the outline of shape `element` in the units its `transform` maps from,
 /// curves flattened within `tolerance`, each with whether it closes.
 pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, bool)> {
-    use kurbo::{BezPath, PathEl, Shape as _};
-    let tolerance = tolerance.max(1e-6);
+    let tolerance = libm::fmaximum_num(tolerance, 1e-6);
     if sampling_cost(element, tolerance) > SAMPLE_BUDGET {
         let mut points = outline(element, None, tolerance, false).points;
         convex_hull(&mut points);
@@ -1510,71 +1492,119 @@ pub(crate) fn shape_runs(element: &Element, tolerance: f64) -> Vec<(Vec<Point>, 
             .unwrap_or(0.0)
     };
     let corners = |closed: bool| {
-        let mut path = BezPath::new();
-        let points = element.get("points").map(|points| {
-            svgtypes::PointsParser::from(points)
-                .map(|(x, y)| kurbo::Point::new(x, y))
-                .collect::<Vec<_>>()
-        });
-        for (index, point) in points.unwrap_or_default().into_iter().enumerate() {
-            if index == 0 {
-                path.move_to(point);
-            } else {
-                path.line_to(point);
-            }
+        let mut segments: Vec<Segment> = element
+            .get("points")
+            .map(|points| {
+                svgtypes::PointsParser::from(points)
+                    .enumerate()
+                    .map(|(index, (x, y))| {
+                        let point = Point::new(x, y);
+                        if index == 0 {
+                            Segment::Move(point)
+                        } else {
+                            Segment::Line(point)
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if closed && !segments.is_empty() {
+            segments.push(Segment::Close);
         }
-        if closed && !path.elements().is_empty() {
-            path.close_path();
-        }
-        path
+        segments
     };
-    let path = match element.name.as_str() {
+    let segments = match element.name.as_str() {
         "path" => element
             .get("d")
-            .and_then(|data| BezPath::from_svg(data).ok())
+            .map(|data| path::segments(data).collect())
             .unwrap_or_default(),
-        "rect" => rectangle_path(element, tolerance),
-        "circle" => {
-            kurbo::Circle::new((number("cx"), number("cy")), number("r")).to_path(tolerance)
+        "rect" => rectangle_segments(element),
+        "circle" | "ellipse" => {
+            let (radius_x, radius_y) = ellipse_radii(element);
+            let count = ellipse_samples(libm::fmaximum_num(radius_x, radius_y), tolerance);
+            let mut points = ellipse_points(
+                Point::new(number("cx"), number("cy")),
+                (radius_x, radius_y),
+                count,
+            );
+            points.dedup();
+            return if points.len() > 1 {
+                vec![(points, true)]
+            } else {
+                Vec::new()
+            };
         }
-        "ellipse" => kurbo::Ellipse::new(
-            (number("cx"), number("cy")),
-            (number("rx"), number("ry")),
-            0.0,
-        )
-        .to_path(tolerance),
-        "line" => {
-            let mut path = BezPath::new();
-            path.move_to((number("x1"), number("y1")));
-            path.line_to((number("x2"), number("y2")));
-            path
-        }
+        "line" => vec![
+            Segment::Move(Point::new(number("x1"), number("y1"))),
+            Segment::Line(Point::new(number("x2"), number("y2"))),
+        ],
         "polyline" => corners(false),
         "polygon" => corners(true),
-        _ => BezPath::new(),
+        _ => Vec::new(),
     };
     let mut runs: Vec<(Vec<Point>, bool)> = Vec::new();
-    kurbo::flatten(path, tolerance, |element| match element {
-        PathEl::MoveTo(point) => runs.push((vec![Point::new(point.x, point.y)], false)),
-        PathEl::LineTo(point) | PathEl::QuadTo(_, point) | PathEl::CurveTo(_, _, point) => {
-            if let Some((points, _)) = runs.last_mut()
-                && points.last() != Some(&Point::new(point.x, point.y))
-            {
-                points.push(Point::new(point.x, point.y));
+    let mut current = Point::default();
+    let mut sampled = Vec::new();
+    for segment in segments {
+        match segment {
+            Segment::Move(point) => runs.push((vec![point], false)),
+            Segment::Line(point) => sampled.push(point),
+            Segment::Cubic(first, second, end) => {
+                let count = cubic_samples(current, first, second, end, tolerance);
+                sample_cubic(current, first, second, end, count, &mut sampled);
+            }
+            Segment::Close => {
+                let (points, closed) = runs
+                    .last_mut()
+                    .expect("every outline opens with a move before it closes");
+                if points.len() > 1 && points.first() == points.last() {
+                    points.pop();
+                }
+                *closed = true;
             }
         }
-        PathEl::ClosePath => {
-            let (points, closed) = runs
-                .last_mut()
-                .expect("every outline opens with a move before it closes");
-            if points.len() > 1 && points.first() == points.last() {
-                points.pop();
+        if let Some((points, _)) = runs.last_mut() {
+            for point in sampled.drain(..) {
+                if points.last() != Some(&point) {
+                    points.push(point);
+                }
             }
-            *closed = true;
+            current = *points.last().expect("a run holds the point it opens on");
         }
-    });
+        if segment == Segment::Close
+            && let Some((points, _)) = runs.last()
+        {
+            current = points[0];
+        }
+    }
     runs.retain(|(points, _)| points.len() > 1);
     runs
+}
+
+/// Horizontal and vertical radii of a `circle` or an `ellipse`.
+fn ellipse_radii(element: &Element) -> (f64, f64) {
+    let number = |name| {
+        element
+            .get(name)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    if element.name == "circle" {
+        (number("r"), number("r"))
+    } else {
+        (number("rx"), number("ry"))
+    }
+}
+
+/// `count` points evenly spread in angle around the ellipse about `centre` on `radii`.
+fn ellipse_points(centre: Point, radii: (f64, f64), count: u32) -> Vec<Point> {
+    (0..count)
+        .map(|index| {
+            let angle = core::f64::consts::TAU * f64::from(index) / f64::from(count);
+            let (sin, cos) = libm::sincos(angle);
+            Point::new(centre.x + radii.0 * cos, centre.y + radii.1 * sin)
+        })
+        .collect()
 }
 
 /// Resolves omitted rectangle radii from the other axis.
@@ -1593,8 +1623,7 @@ fn rectangle_radii(element: &Element) -> (f64, f64) {
 }
 
 /// Builds the rectangle outline with independently clamped elliptical corner radii.
-fn rectangle_path(element: &Element, tolerance: f64) -> kurbo::BezPath {
-    use kurbo::Shape as _;
+fn rectangle_segments(element: &Element) -> Vec<Segment> {
     let number = |name| {
         element
             .get(name)
@@ -1604,17 +1633,9 @@ fn rectangle_path(element: &Element, tolerance: f64) -> kurbo::BezPath {
     let (horizontal, vertical) = rectangle_radii(element);
     let (width, height) = (number("width"), number("height"));
     let (x, y) = (number("x"), number("y"));
-    let horizontal = horizontal.max(0.0).min(width / 2.0);
-    let vertical = vertical.max(0.0).min(height / 2.0);
-    if horizontal.to_bits() == vertical.to_bits() {
-        return kurbo::RoundedRect::new(x, y, x + width, y + height, horizontal).to_path(tolerance);
-    }
-    if horizontal <= 0.0 || vertical <= 0.0 {
-        return kurbo::Rect::new(x, y, x + width, y + height).to_path(tolerance);
-    }
-    kurbo::Affine::new([horizontal, 0.0, 0.0, vertical, x, y])
-        * kurbo::RoundedRect::new(0.0, 0.0, width / horizontal, height / vertical, 1.0)
-            .to_path(tolerance / horizontal.max(vertical))
+    let horizontal = libm::fminimum_num(libm::fmaximum_num(horizontal, 0.0), width / 2.0);
+    let vertical = libm::fminimum_num(libm::fmaximum_num(vertical, 0.0), height / 2.0);
+    path::rectangle(Point::new(x, y), (width, height), (horizontal, vertical))
 }
 
 fn collect_groups(
@@ -1649,7 +1670,7 @@ fn collect_groups(
                     Some(&end) if end == pivot => {
                         return Err(AssetError::AxisOnPivot(name.to_owned()));
                     }
-                    Some(end) => (end.y - pivot.y).atan2(end.x - pivot.x).to_degrees(),
+                    Some(end) => libm::atan2(end.y - pivot.y, end.x - pivot.x).to_degrees(),
                     None => 0.0,
                 };
                 parts.push(Part {
@@ -1898,7 +1919,7 @@ impl Painter<'_> {
                 paint.stroke && !fallback && (paint.miter || paint.square),
             );
             let stroke = if paint.stroke && !fallback {
-                Ellipse::circle(paint.width.max(0.0) / 2.0).mapped(transform)
+                Ellipse::circle(libm::fmaximum_num(paint.width, 0.0) / 2.0).mapped(transform)
             } else {
                 Ellipse::POINT
             };
@@ -2089,7 +2110,7 @@ struct StrokeSegment {
 fn direction(start: Point, end: Point) -> Point {
     let horizontal = end.x - start.x;
     let vertical = end.y - start.y;
-    let length = horizontal.hypot(vertical);
+    let length = libm::hypot(horizontal, vertical);
     if length == 0.0 {
         Point::default()
     } else {
@@ -2112,7 +2133,7 @@ impl StrokeSegment {
 impl StrokePath {
     fn extents(&self, paint: Paint) -> Vec<(Point, Vec<Point>)> {
         let mut extents = Vec::new();
-        let radius = paint.width.max(0.0) / 2.0;
+        let radius = libm::fmaximum_num(paint.width, 0.0) / 2.0;
         if paint.miter {
             let count = self.segments.len();
             for index in 0..count {
@@ -2125,7 +2146,7 @@ impl StrokePath {
                 let second = outgoing.first;
                 let cross = first.x * second.y - first.y * second.x;
                 let denominator = 1.0 + first.x * second.x + first.y * second.y;
-                let ratio = (2.0 / denominator.max(0.0)).sqrt();
+                let ratio = (2.0 / libm::fmaximum_num(denominator, 0.0)).sqrt();
                 if ratio > paint.miter_limit {
                     continue;
                 }
@@ -2174,11 +2195,7 @@ fn outline(element: &Element, view_box: Option<Rect>, tolerance: f64, stroke: bo
     let points: Vec<Point> = match element.name.as_str() {
         "rect" if matches!(rectangle_radii(element), (horizontal, vertical) if horizontal > 0.0 && vertical > 0.0) =>
         {
-            return sampled_path(
-                &rectangle_path(element, tolerance).to_svg(),
-                tolerance,
-                stroke,
-            );
+            return sampled(rectangle_segments(element), tolerance, stroke);
         }
         "rect" | "image" => Rect::new(number("x"), number("y"), number("width"), number("height"))
             .corners()
@@ -2188,12 +2205,8 @@ fn outline(element: &Element, view_box: Option<Rect>, tolerance: f64, stroke: bo
             .corners()
             .to_vec(),
         "circle" | "ellipse" => {
-            let (radius_x, radius_y) = if element.name == "circle" {
-                (number("r"), number("r"))
-            } else {
-                (number("rx"), number("ry"))
-            };
-            let count = ellipse_samples(radius_x.max(radius_y), tolerance);
+            let (radius_x, radius_y) = ellipse_radii(element);
+            let count = ellipse_samples(libm::fmaximum_num(radius_x, radius_y), tolerance);
             if count > SAMPLE_BUDGET {
                 return Outline {
                     points: Rect::new(
@@ -2207,15 +2220,11 @@ fn outline(element: &Element, view_box: Option<Rect>, tolerance: f64, stroke: bo
                     strokes: Vec::new(),
                 };
             }
-            (0..count)
-                .map(|index| {
-                    let angle = std::f64::consts::TAU * f64::from(index) / f64::from(count);
-                    Point::new(
-                        number("cx") + radius_x * angle.cos(),
-                        number("cy") + radius_y * angle.sin(),
-                    )
-                })
-                .collect()
+            ellipse_points(
+                Point::new(number("cx"), number("cy")),
+                (radius_x, radius_y),
+                count,
+            )
         }
         "line" => vec![
             Point::new(number("x1"), number("y1")),
@@ -2232,7 +2241,7 @@ fn outline(element: &Element, view_box: Option<Rect>, tolerance: f64, stroke: bo
         "path" => {
             return element
                 .get("d")
-                .map(|data| sampled_path(data, tolerance, stroke))
+                .map(|data| sampled(path::segments(data), tolerance, stroke))
                 .unwrap_or_default();
         }
         "text" => text_box(element).corners().to_vec(),
@@ -2288,42 +2297,31 @@ fn text_box(element: &Element) -> Rect {
     )
 }
 
-/// Samples an SVG path within the geometry budget.
-fn sampled_path(data: &str, tolerance: f64, stroke: bool) -> Outline {
-    use svgtypes::SimplePathSegment as Segment;
+/// Samples path segments within the geometry budget.
+fn sampled(segments: impl IntoIterator<Item = Segment>, tolerance: f64, stroke: bool) -> Outline {
     let mut outline = Outline::default();
     let mut path = StrokePath::default();
     let mut current = Point::default();
     let mut start = current;
     let mut remaining = SAMPLE_BUDGET;
-    for segment in svgtypes::SimplifyingPathParser::from(data).flatten() {
+    for segment in segments {
         match segment {
-            Segment::MoveTo { x, y } => {
+            Segment::Move(to) => {
                 if !path.segments.is_empty() {
                     outline.strokes.push(std::mem::take(&mut path));
                 }
-                current = Point::new(x, y);
+                current = to;
                 start = current;
                 outline.points.push(current);
             }
-            Segment::LineTo { x, y } => {
-                if stroke && current != Point::new(x, y) {
-                    path.segments
-                        .push(StrokeSegment::line(current, Point::new(x, y)));
+            Segment::Line(to) => {
+                if stroke && current != to {
+                    path.segments.push(StrokeSegment::line(current, to));
                 }
-                current = Point::new(x, y);
+                current = to;
                 outline.points.push(current);
             }
-            Segment::Quadratic { x1, y1, x, y } => {
-                let end = Point::new(x, y);
-                let first = Point::new(
-                    current.x + (x1 - current.x) * 2.0 / 3.0,
-                    current.y + (y1 - current.y) * 2.0 / 3.0,
-                );
-                let second = Point::new(
-                    end.x + (x1 - end.x) * 2.0 / 3.0,
-                    end.y + (y1 - end.y) * 2.0 / 3.0,
-                );
+            Segment::Cubic(first, second, end) => {
                 if stroke {
                     path.segments
                         .push(curve_segment(current, first, second, end));
@@ -2339,35 +2337,7 @@ fn sampled_path(data: &str, tolerance: f64, stroke: bool) -> Outline {
                 );
                 current = end;
             }
-            Segment::CurveTo {
-                x1,
-                y1,
-                x2,
-                y2,
-                x,
-                y,
-            } => {
-                let end = Point::new(x, y);
-                if stroke {
-                    path.segments.push(curve_segment(
-                        current,
-                        Point::new(x1, y1),
-                        Point::new(x2, y2),
-                        end,
-                    ));
-                }
-                bounded_cubic(
-                    current,
-                    Point::new(x1, y1),
-                    Point::new(x2, y2),
-                    end,
-                    tolerance,
-                    &mut remaining,
-                    &mut outline.points,
-                );
-                current = end;
-            }
-            Segment::ClosePath => {
+            Segment::Close => {
                 if stroke {
                     if current != start {
                         path.segments.push(StrokeSegment::line(current, start));
@@ -2433,15 +2403,16 @@ fn sample_cubic(
     for index in 1..=count {
         let fraction = f64::from(index) / f64::from(count);
         let remaining = 1.0 - fraction;
+        let (before, after) = (remaining * remaining, fraction * fraction);
         points.push(Point::new(
-            remaining.powi(3) * start.x
-                + 3.0 * remaining.powi(2) * fraction * first.x
-                + 3.0 * remaining * fraction.powi(2) * second.x
-                + fraction.powi(3) * end.x,
-            remaining.powi(3) * start.y
-                + 3.0 * remaining.powi(2) * fraction * first.y
-                + 3.0 * remaining * fraction.powi(2) * second.y
-                + fraction.powi(3) * end.y,
+            before * remaining * start.x
+                + 3.0 * before * fraction * first.x
+                + 3.0 * remaining * after * second.x
+                + after * fraction * end.x,
+            before * remaining * start.y
+                + 3.0 * before * fraction * first.y
+                + 3.0 * remaining * after * second.y
+                + after * fraction * end.y,
         ));
     }
 }
@@ -2493,10 +2464,22 @@ mod tests {
                 assert!(
                     points
                         .iter()
-                        .any(|point| (point.x - expected.x).hypot(point.y - expected.y) < 1e-10),
+                        .any(
+                            |point| libm::hypot(point.x - expected.x, point.y - expected.y) < 1e-10
+                        ),
                     "{horizontal} {vertical} {points:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_circle_or_an_ellipse_without_radius_draws_no_run() {
+        for shape in [
+            Element::new("circle").with("cx", "4").with("r", "0"),
+            Element::new("ellipse").with("rx", "0").with("ry", "0"),
+        ] {
+            assert_eq!(shape_runs(&shape, 0.025), Vec::new());
         }
     }
 

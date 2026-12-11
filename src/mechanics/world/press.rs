@@ -61,11 +61,12 @@ impl Press {
                     bodies[carrier].velocity_at(held),
                 );
                 let speed = length(relative);
-                let direction = scaled(relative, 1.0 / speed.max(f64::MIN_POSITIVE));
+                let direction =
+                    scaled(relative, 1.0 / libm::fmaximum_num(speed, f64::MIN_POSITIVE));
                 let weight = bodies[index].weight(offset, direction)
                     + bodies[carrier].weight(held, direction);
                 debug_assert!(weight > 0.0, "a body lying in a liquid moves free");
-                let impulse = speed * -(-drag * area * weight * step).exp_m1() / weight;
+                let impulse = speed * -libm::expm1(-drag * area * weight * step) / weight;
                 let slowed = scaled(direction, impulse);
                 bodies[index].kick(offset, scaled(slowed, -1.0));
                 bodies[carrier].kick(held, slowed);
@@ -73,13 +74,14 @@ impl Press {
                     .iter()
                     .map(|corner| corner.x * self.along.x + corner.y * self.along.y)
                     .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
-                        (low.min(at), high.max(at))
+                        (libm::fminimum_num(low, at), libm::fmaximum_num(high, at))
                     });
-                self.impulses.push((centre, slowed, (high - low).max(0.0)));
+                self.impulses
+                    .push((centre, slowed, libm::fmaximum_num(high - low, 0.0)));
                 let turning = bodies[index].spin - bodies[carrier].spin;
                 let inverse = bodies[index].inverse_inertia() + bodies[carrier].inverse_inertia();
                 debug_assert!(inverse > 0.0, "a body lying in a liquid turns free");
-                let held_back = turning * -(-drag * spread * inverse * step).exp_m1() / inverse;
+                let held_back = turning * -libm::expm1(-drag * spread * inverse * step) / inverse;
                 bodies[index].spin -= held_back * bodies[index].inverse_inertia();
                 bodies[carrier].spin += held_back * bodies[carrier].inverse_inertia();
             }

@@ -133,16 +133,16 @@ impl Spine {
             let start = map.apply(self.at(real(segment) * step));
             let end = map.apply(self.at(real(segment + 1) * step));
             middles.push(map.apply(self.at((real(segment) + 0.5) * step)));
-            let heading = (end.y - start.y).atan2(end.x - start.x);
+            let heading = libm::atan2(end.y - start.y, end.x - start.x);
             headings.push(headings.last().map_or(heading, |&previous| {
                 previous + (heading - previous + std::f64::consts::PI).rem_euclid(TAU)
                     - std::f64::consts::PI
             }));
-            stretches.push(start.distance(end) / step.max(1e-12));
+            stretches.push(start.distance(end) / libm::fmaximum_num(step, 1e-12));
         }
         let foot = holder.map(|map| {
             let (start, end) = (map.apply(self.at(0.0)), map.apply(self.at(step)));
-            let heading = (end.y - start.y).atan2(end.x - start.x);
+            let heading = libm::atan2(end.y - start.y, end.x - start.x);
             (
                 place(0).apply(self.at(0.0)),
                 headings[0] + (heading - headings[0] + std::f64::consts::PI).rem_euclid(TAU)
@@ -187,8 +187,8 @@ impl Bent {
             let middle = self.middles[segment];
             (
                 Point::new(
-                    middle.x + reach * heading.cos(),
-                    middle.y + reach * heading.sin(),
+                    middle.x + reach * libm::cos(heading),
+                    middle.y + reach * libm::sin(heading),
                 ),
                 heading,
             )
@@ -225,12 +225,15 @@ impl Bent {
         // The arc turning evenly from `start` by `turn` over `span`, `within` of the way along.
         let swept = |within: f64| {
             if turn.abs() < 1e-9 {
-                Point::new(span * within * start.cos(), span * within * start.sin())
+                Point::new(
+                    span * within * libm::cos(start),
+                    span * within * libm::sin(start),
+                )
             } else {
                 let heading = start + turn * within;
                 Point::new(
-                    span / turn * (heading.sin() - start.sin()),
-                    span / turn * (start.cos() - heading.cos()),
+                    span / turn * (libm::sin(heading) - libm::sin(start)),
+                    span / turn * (libm::cos(start) - libm::cos(heading)),
                 )
             }
         };
@@ -678,15 +681,24 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let (mut left, mut top) = (bounds.x - half, bounds.y - half);
         let (mut right, mut bottom) = (bounds.right() + half, bounds.bottom() + half);
         if let Some(within) = piece_bounds {
-            (left, top) = (left.max(within.x), top.max(within.y));
-            (right, bottom) = (right.min(within.right()), bottom.min(within.bottom()));
+            (left, top) = (
+                libm::fmaximum_num(left, within.x),
+                libm::fmaximum_num(top, within.y),
+            );
+            (right, bottom) = (
+                libm::fminimum_num(right, within.right()),
+                libm::fminimum_num(bottom, within.bottom()),
+            );
         }
         let (width, height) = (right - left, bottom - top);
-        let mut spacing = (width.min(height) / CELLS_ACROSS).max(width.max(height) / 400.0);
+        let mut spacing = libm::fmaximum_num(
+            libm::fminimum_num(width, height) / CELLS_ACROSS,
+            libm::fmaximum_num(width, height) / 400.0,
+        );
         if spacing <= 0.0 {
             continue;
         }
-        spacing = spacing.max((width * height / MOST_CELLS).sqrt());
+        spacing = libm::fmaximum_num(spacing, (width * height / MOST_CELLS).sqrt());
         let density = mechanics.density_of(shape.part.as_deref());
         let own_region = rig.regions.contains_key(&shape.part);
         let share = keyed.and_then(|root| match &shape.part {
@@ -761,8 +773,8 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                     points.extend((0..8).map(|step| {
                         let angle = real(step) * TAU / 8.0;
                         placement.apply(Point::new(
-                            point.x + half * angle.cos(),
-                            point.y + half * angle.sin(),
+                            point.x + half * libm::cos(angle),
+                            point.y + half * libm::sin(angle),
                         ))
                     }));
                 } else {
@@ -806,7 +818,11 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         let (total, centre, inertia) = if mass.mass > floor {
             let centre = Point::new(mass.moment.x / mass.mass, mass.moment.y / mass.mass);
             let inertia = mass.spread - mass.mass * (centre.x * centre.x + centre.y * centre.y);
-            (mass.mass, centre, inertia.max(mass.mass * 1e-6))
+            (
+                mass.mass,
+                centre,
+                libm::fmaximum_num(inertia, mass.mass * 1e-6),
+            )
         } else {
             (floor, fallback[local], floor)
         };
@@ -862,14 +878,14 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
     // Mean width in scene units of what region `key` paints around `arc` along its spine of
     // length `length`, cut into segments of `step`.
     let width_at = |key: &Option<String>, arc: f64, step: f64, length: f64| {
-        let band = (step / 2.0).max(1e-9);
+        let band = libm::fmaximum_num(step / 2.0, 1e-9);
         let samples = widths.get(key).map_or(&[][..], Vec::as_slice);
         let area: f64 = samples
             .iter()
             .filter(|(at, _)| (at - arc).abs() <= band)
             .map(|(_, area)| area)
             .sum();
-        let span = (arc + band).min(length) - (arc - band).max(0.0);
+        let span = libm::fminimum_num(arc + band, length) - libm::fmaximum_num(arc - band, 0.0);
         let width = if area > 0.0 && span > 0.0 {
             area / span
         } else {
@@ -1024,12 +1040,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                 strain,
                 hardening,
             } => (
-                modulus * width.powi(3) / 12.0 / step.max(1e-9),
-                2.0 * strain * step / width.max(1e-9),
+                modulus * (width * width * width) / 12.0 / libm::fmaximum_num(step, 1e-9),
+                2.0 * strain * step / libm::fmaximum_num(width, 1e-9),
                 hardening / (1.0 - hardening),
             ),
             Spring::Ring { ring, yield_angle } => {
-                (inertia * (TAU * ring).powi(2), yield_angle, 0.0)
+                let turn = TAU * ring;
+                (inertia * (turn * turn), yield_angle, 0.0)
             }
             Spring::Rigid => continue,
         };
@@ -1080,7 +1097,8 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         world.bodies.push(body);
         let root = rig.root();
         let mut joint = pinned(anchor, root, pivot, &world.bodies);
-        let rate = (TAU * hold.ring).powi(2);
+        let turn = TAU * hold.ring;
+        let rate = turn * turn;
         let (linear, angular) = (total * rate, inertia * rate);
         joint.linear_compliance = 1.0 / linear;
         joint.linear_damping = 2.0 * hold.damping * (linear * total).sqrt();
@@ -1233,7 +1251,7 @@ mod tests {
                 < 1e-9
         );
         let radius = 10.0 / 30.0_f64.to_radians();
-        let cut = radius * (1.0 / 15.0_f64.to_radians().cos() - 1.0);
+        let cut = radius * (1.0 / libm::cos(15.0_f64.to_radians()) - 1.0);
         let near_joint = bent.frame(20.0).0.distance(Point::new(20.0, 0.0));
         assert!(
             (near_joint - cut).abs() < 0.05,
@@ -1329,7 +1347,7 @@ mod tests {
 
     /// Width of a beam of the default material of segment length `step` and stiffness `stiffness`.
     fn beam_width(stiffness: f64, step: f64) -> f64 {
-        (stiffness * 12.0 * step / Mechanics::default().modulus).cbrt()
+        libm::cbrt(stiffness * 12.0 * step / Mechanics::default().modulus)
     }
 
     #[test]

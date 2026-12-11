@@ -32,12 +32,12 @@ fn cross(first: Point, second: Point) -> f64 {
 }
 
 fn length(point: Point) -> f64 {
-    point.x.hypot(point.y)
+    libm::hypot(point.x, point.y)
 }
 
 /// `point` turned by `angle` radians, clockwise on screen.
 pub(crate) fn turned(point: Point, angle: f64) -> Point {
-    let (sin, cos) = angle.sin_cos();
+    let (sin, cos) = libm::sincos(angle);
     Point::new(cos * point.x - sin * point.y, sin * point.x + cos * point.y)
 }
 
@@ -123,7 +123,7 @@ impl Body {
             .iter()
             .flatten()
             .map(|point| length(*point))
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         Self {
             mass,
             inertia,
@@ -350,7 +350,7 @@ fn inward_side(corners: &[Point], index: usize, turn: f64) -> (Point, Point, Poi
     let along = minus(end, start);
     let normal = scaled(
         Point::new(-along.y, along.x),
-        turn / length(along).max(1e-12),
+        turn / libm::fmaximum_num(length(along), 1e-12),
     );
     (start, end, normal)
 }
@@ -538,7 +538,7 @@ pub(crate) fn walls(hull: &[Point], corners: &[Point], opening: usize) -> Vec<Ve
         .iter()
         .chain(corners)
         .map(|point| length(minus(*point, start)))
-        .fold(0.0, f64::max)
+        .fold(0.0, libm::fmaximum_num)
         + 1.0;
     let outwards = scaled(inward, -reach);
     let (mut open, past) = (corners.to_vec(), opening + 1);
@@ -606,7 +606,7 @@ impl Gust {
         if time <= self.start || time >= self.end {
             return 0.0;
         }
-        let phase = (PI * (time - self.start) / (self.end - self.start)).sin();
+        let phase = libm::sin(PI * (time - self.start) / (self.end - self.start));
         self.strength * phase * phase
     }
 }
@@ -776,9 +776,7 @@ impl World {
     /// bodies close, by an impulse along the blow's normal that keeps their momentum.
     pub(crate) fn absorb(&mut self, struck: usize, blow: &Blow, consumed: f64) {
         let closing = (2.0 * blow.energy * blow.weight).sqrt();
-        let left = (closing * closing - 2.0 * consumed * blow.weight)
-            .max(0.0)
-            .sqrt();
+        let left = libm::fmaximum_num(closing * closing - 2.0 * consumed * blow.weight, 0.0).sqrt();
         let impulse = scaled(blow.normal, (closing - left) / blow.weight);
         let at = turned(blow.at, self.bodies[struck].placing.angle);
         let on_other = turned(blow.on_other, self.bodies[blow.other].placing.angle);
@@ -915,8 +913,11 @@ impl World {
         let maximum_reach = active
             .iter()
             .map(|&(index, _)| self.bodies[index].reach)
-            .fold(0.0, f64::max);
-        let maximum_speed = active.iter().map(|&(_, speed)| speed).fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
+        let maximum_speed = active
+            .iter()
+            .map(|&(_, speed)| speed)
+            .fold(0.0, libm::fmaximum_num);
         candidates.clear();
         for (offset, &(first, speed)) in active.iter().enumerate() {
             let one = &self.bodies[first];
@@ -1266,10 +1267,11 @@ impl World {
     /// most [`PUSH_OUT`] times `step`, that further push leaving their speeds as they were.
     fn solve_contact(&mut self, contact: &mut Contact, step: f64) {
         let (first, second) = (contact.first, contact.second);
-        let pressing = contact
-            .depth
-            .min((-dot(contact.slid(&self.bodies), contact.normal)).max(0.0));
-        let overlap = (contact.depth - pressing).min(PUSH_OUT * step);
+        let pressing = libm::fminimum_num(
+            contact.depth,
+            libm::fmaximum_num(-dot(contact.slid(&self.bodies), contact.normal), 0.0),
+        );
+        let overlap = libm::fminimum_num(contact.depth - pressing, PUSH_OUT * step);
         let (first_offset, second_offset) = contact.offsets(&self.bodies);
         let weight = self.bodies[first].weight(first_offset, contact.normal)
             + self.bodies[second].weight(second_offset, contact.normal);
@@ -1288,9 +1290,8 @@ impl World {
         let slip = contact.slid(&self.bodies);
         let tangential = minus(slip, scaled(contact.normal, dot(slip, contact.normal)));
         let distance = length(tangential);
-        let friction = self.bodies[first]
-            .friction
-            .max(self.bodies[second].friction);
+        let friction =
+            libm::fmaximum_num(self.bodies[first].friction, self.bodies[second].friction);
         if distance > 1e-12 && distance < friction * pressing {
             let (first_offset, second_offset) = contact.offsets(&self.bodies);
             let direction = scaled(tangential, 1.0 / distance);
@@ -1317,8 +1318,8 @@ impl World {
         let tangential = minus(relative, scaled(contact.normal, normal_speed));
         let sliding = length(tangential);
         let (one, other) = (&self.bodies[first], &self.bodies[second]);
-        let friction = one.friction.max(other.friction);
-        let restitution = one.restitution.max(other.restitution);
+        let friction = libm::fmaximum_num(one.friction, other.friction);
+        let restitution = libm::fmaximum_num(one.restitution, other.restitution);
         let parting = if restitution > 0.0 && contact.approach < -2.0 * (one.gained + other.gained)
         {
             -restitution * contact.approach
@@ -1327,7 +1328,7 @@ impl World {
         };
         let mut change = scaled(contact.normal, parting - normal_speed);
         if sliding > 1e-12 {
-            let slowing = (friction * contact.push / step).min(sliding);
+            let slowing = libm::fminimum_num(friction * contact.push / step, sliding);
             change = plus(change, scaled(tangential, -slowing / sliding));
         }
         let size = length(change);
@@ -1818,7 +1819,7 @@ impl Tree {
             share.diagonal[1][1] = -softness;
             share.value = [-gap.x, -gap.y, 0.0];
             if !pulled && joint.linear_compliance == 0.0 {
-                left = left.max(length(gap));
+                left = libm::fmaximum_num(left, length(gap));
             }
             if !pulled && joint.compliance.is_finite() {
                 let turn = joint.angle(bodies) - joint.set;
@@ -1826,7 +1827,7 @@ impl Tree {
                 share.diagonal[2][2] = -joint.compliance / (step * step);
                 share.value[2] = -turn;
                 if joint.compliance == 0.0 {
-                    left = left.max(turn.abs());
+                    left = libm::fmaximum_num(left, turn.abs());
                 }
             }
             for (row, value) in share.value.iter_mut().enumerate() {
@@ -1858,7 +1859,7 @@ impl Tree {
             self.shares[body].stiffening += tension[0] * outward.x + tension[1] * outward.y;
         }
         for share in &mut self.shares {
-            share.diagonal[2][2] += share.stiffening.max(0.0);
+            share.diagonal[2][2] += libm::fmaximum_num(share.stiffening, 0.0);
         }
         left
     }
@@ -2039,7 +2040,7 @@ fn normals(polygon: &[Point]) -> impl Iterator<Item = Point> + '_ {
         let (start, end) = (polygon[index], polygon[(index + 1) % polygon.len()]);
         let along = minus(end, start);
         let mut normal = Point::new(along.y, -along.x);
-        normal = scaled(normal, 1.0 / length(normal).max(1e-12));
+        normal = scaled(normal, 1.0 / libm::fmaximum_num(length(normal), 1e-12));
         if dot(minus(start, centre), normal) < 0.0 {
             normal = scaled(normal, -1.0);
         }
@@ -2054,7 +2055,7 @@ fn separation(polygon: &[Point], normals: &[Point], other: &[Point]) -> (f64, us
             let least = other
                 .iter()
                 .map(|point| dot(minus(*point, polygon[side]), normals[side]))
-                .fold(f64::INFINITY, f64::min);
+                .fold(f64::INFINITY, libm::fminimum_num);
             (least, side)
         })
         .fold((f64::NEG_INFINITY, 0), |best, candidate| {
@@ -2456,7 +2457,7 @@ mod tests {
         let contacts = world.contacts(&mut Vec::new());
         assert_eq!(contacts.len(), 1, "{contacts:?}");
         let contact = contacts[0];
-        let depth = 0.5_f64.hypot(0.3);
+        let depth = libm::hypot(0.5_f64, 0.3);
         assert!((contact.depth - depth).abs() < 1e-9, "{contact:?}");
         assert!(
             (contact.normal.x + 0.5 / depth).abs() < 1e-9
@@ -2518,7 +2519,7 @@ mod tests {
         let round: Vec<Point> = (0..16)
             .map(|corner| {
                 let angle = PI / 8.0 * f64::from(corner);
-                Point::new(2.0 * angle.sin(), 2.0 * angle.cos())
+                Point::new(2.0 * libm::sin(angle), 2.0 * libm::cos(angle))
             })
             .collect();
         let mut overlapping = resting(Point::new(9.0, 0.0), false, vec![round]);
@@ -2545,7 +2546,7 @@ mod tests {
             .into_iter()
             .flatten()
             .map(|point| point.x)
-            .fold(f64::NEG_INFINITY, f64::max);
+            .fold(f64::NEG_INFINITY, libm::fmaximum_num);
         assert!(
             (9.0..=10.0 + 1e-9).contains(&right),
             "the body reaches {right}"
