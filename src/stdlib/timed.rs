@@ -519,6 +519,10 @@ impl Animation for Seat {
 pub struct ReadCode;
 
 impl Animation for ReadCode {
+    fn reads(&self) -> bool {
+        true
+    }
+
     fn requirements(&self, _: &Params) -> Requirements {
         Requirements::at_least(vec![TargetReq::new("line"), TargetReq::new("bracket")])
     }

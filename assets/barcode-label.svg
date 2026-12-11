@@ -2,14 +2,16 @@
   <rect x="1" y="1" width="24" height="16" rx="1"/>
   <g id="state-blank"/>
   <g id="state-coded" stroke="none" fill="role:ink">
-    <rect x="4" y="4" width="1" height="10" rx="0.5"/>
-    <rect x="6" y="4" width="2" height="10" rx="0.5"/>
-    <rect x="9" y="4" width="1" height="10" rx="0.5"/>
-    <rect x="11" y="4" width="1" height="10" rx="0.5"/>
-    <rect x="13" y="4" width="2" height="10" rx="0.5"/>
-    <rect x="16" y="4" width="1" height="10" rx="0.5"/>
-    <rect x="18" y="4" width="2" height="10" rx="0.5"/>
-    <rect x="21" y="4" width="1" height="10" rx="0.5"/>
+    <g id="read-code">
+      <rect x="4" y="4" width="1" height="10" rx="0.5"/>
+      <rect x="6" y="4" width="2" height="10" rx="0.5"/>
+      <rect x="9" y="4" width="1" height="10" rx="0.5"/>
+      <rect x="11" y="4" width="1" height="10" rx="0.5"/>
+      <rect x="13" y="4" width="2" height="10" rx="0.5"/>
+      <rect x="16" y="4" width="1" height="10" rx="0.5"/>
+      <rect x="18" y="4" width="2" height="10" rx="0.5"/>
+      <rect x="21" y="4" width="1" height="10" rx="0.5"/>
+    </g>
   </g>
   <circle id="anchor-origin" cx="13" cy="9" r="1"/>
 </svg>

@@ -16,4 +16,6 @@ pub const UNPACED: Allowances = Allowances {
     least_step: Duration::ZERO,
     top_speed: f64::INFINITY,
     handoff: Duration::from_secs(3600),
+    cover_share: 0.05,
+    cover_time: Duration::from_millis(100),
 };

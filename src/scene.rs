@@ -42,6 +42,7 @@ use crate::timeline::{
 use crate::xml::{Element, Node, Svg};
 
 mod bodies;
+mod covered;
 mod grains;
 mod hectic;
 mod lights;
@@ -223,6 +224,11 @@ pub struct Allowances {
     /// once.
     #[serde(with = "crate::time::seconds")]
     pub handoff: Duration,
+    /// Largest share of a readable mark another drawing may cover.
+    pub cover_share: f64,
+    /// Longest a drawing may cover more of a readable mark than `cover_share`.
+    #[serde(with = "crate::time::seconds")]
+    pub cover_time: Duration,
 }
 
 impl Default for Allowances {
@@ -237,6 +243,8 @@ impl Default for Allowances {
             least_step: Duration::from_millis(300),
             top_speed: 1.0,
             handoff: Duration::from_millis(300),
+            cover_share: 0.05,
+            cover_time: Duration::from_millis(100),
         }
     }
 }
@@ -341,6 +349,9 @@ pub struct InstanceSpec {
     /// it, the whole drawing when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<Vec<[f64; 2]>>,
+    /// Instances whose readable marks it may draw over, as a hand that takes a vial by its label.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub covers: BTreeSet<String>,
 }
 
 /// Where an instance is attached.
@@ -389,7 +400,15 @@ impl InstanceSpec {
             grains: None,
             heap: None,
             piece: None,
+            covers: BTreeSet::new(),
         }
+    }
+
+    /// Lets it draw over the readable marks of instance `covered`.
+    #[must_use]
+    pub fn covers(mut self, covered: impl Into<String>) -> Self {
+        self.covers.insert(covered.into());
+        self
     }
 
     /// Lets it lie past the view box while it moves in, until it is first wholly inside.
@@ -2730,6 +2749,7 @@ impl<'a> Compositor<'a> {
         self.check_rushed(&timeline, &steps, spec.allowances);
         self.check_brief(&timeline, &steps, spec.allowances);
         self.check_crowded(&timeline, &steps, spec.allowances);
+        self.check_covered(&timeline, &steps, spec.allowances)?;
         let count = timeline.root.count() + timeline.defs.iter().map(Element::count).sum::<usize>();
         let limit = spec.element_limit.unwrap_or(DEFAULT_ELEMENT_LIMIT);
         if count > limit {
