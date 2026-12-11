@@ -56,7 +56,7 @@ pub fn keyframes_of(svg: &str, identifier: &str) -> String {
     let element = document
         .descendants()
         .find(|node| node.attribute("id") == Some(identifier))
-        .unwrap_or_else(|| panic!("no `{identifier}` in {svg}"));
+        .expect("The element is in the document.");
     let class = animation_class(element.attribute("class").unwrap());
     let css = document
         .descendants()
