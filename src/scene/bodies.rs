@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
+use std::rc::Rc;
 
 use super::grains::{Masses, Seeded};
 use super::{
@@ -255,6 +256,9 @@ struct Run<'a> {
     grain_snapshots: Vec<Vec<(Point, Option<usize>)>>,
     shards: Shards<'a>,
     crossings: Vec<Crossing>,
+    /// Each pair of groups whose keyed bodies passed through each other, the lower first, with
+    /// the seconds they did.
+    passes: Vec<((usize, usize), (f64, f64))>,
     /// Instance showing each group of bodies at the end.
     showing: BTreeMap<usize, usize>,
     /// Joints that cannot hold what is drawn on them, with their instances.
@@ -549,6 +553,67 @@ impl Crossing {
             placings: world.bodies.iter().map(|body| body.placing).collect(),
             moved,
         })
+    }
+}
+
+/// Pairs of groups, the lower first, whose bodies following their keys pass through each other in
+/// `world`.
+fn passing(world: &World) -> BTreeSet<(usize, usize)> {
+    world
+        .passing_through()
+        .into_iter()
+        .map(|(first, second)| {
+            let (one, other) = (world.bodies[first].group, world.bodies[second].group);
+            (one.min(other), one.max(other))
+        })
+        .collect()
+}
+
+/// Groups whose bodies following their keys pass through each other, and when.
+struct Passes {
+    /// Pairs drawn passing through each other, left out until they come apart.
+    drawn: BTreeSet<(usize, usize)>,
+    /// Pairs passing through each other now, with the first and the last seconds they did.
+    open: BTreeMap<(usize, usize), (f64, f64)>,
+    /// Pairs that passed through each other, with the first and the last seconds they did.
+    spans: Vec<((usize, usize), (f64, f64))>,
+}
+
+impl Passes {
+    /// Leaves out the pairs passing through each other in `world` as the scene starts.
+    fn new(world: &World) -> Self {
+        Self {
+            drawn: passing(world),
+            open: BTreeMap::new(),
+            spans: Vec::new(),
+        }
+    }
+
+    /// Notes the pairs passing through each other in `world` at `time`.
+    fn note(&mut self, world: &World, time: f64) {
+        let now = passing(world);
+        self.drawn.retain(|pair| now.contains(pair));
+        let (going, ended): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|(pair, _)| now.contains(pair));
+        self.open = going;
+        self.spans.extend(ended);
+        for pair in now.difference(&self.drawn) {
+            self.open
+                .entry(*pair)
+                .and_modify(|(_, last)| *last = time)
+                .or_insert((time, time));
+        }
+    }
+
+    /// Each pair that passed through each other with its seconds, in the order they began.
+    fn finish(mut self) -> Vec<((usize, usize), (f64, f64))> {
+        self.spans.extend(self.open);
+        self.spans
+            .sort_by(|(first, (start, _)), (second, (other, _))| {
+                start.total_cmp(other).then(first.cmp(second))
+            });
+        self.spans
     }
 }
 
@@ -1168,7 +1233,7 @@ impl<'a> Compositor<'a> {
                     Point::new(placed.x - drawn.x, placed.y - drawn.y)
                 };
                 if let Some((held, opening)) = below_mouth(&outline, *mouth) {
-                    let corners: Vec<Point> = held.into_iter().map(offset).collect();
+                    let corners: Vec<Point> = held.iter().copied().map(offset).collect();
                     for carrier in &mut world.bodies[first..] {
                         let around: Vec<Point> = corners
                             .iter()
@@ -1184,6 +1249,10 @@ impl<'a> Compositor<'a> {
                             .iter()
                             .flat_map(|hull| walls(hull, &around, opening))
                             .collect();
+                    }
+                    let root = &mut world.bodies[rig.root()];
+                    if let Some(solid) = &mut root.solid {
+                        Rc::make_mut(solid).hollow(root.drawn, held);
                     }
                     world.containers.push(Container {
                         body,
@@ -1318,6 +1387,7 @@ impl<'a> Compositor<'a> {
         let mut key = 1;
         let mut crossings: Vec<Crossing> = Vec::new();
         let mut inside_before: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut passes = Passes::new(&world);
         for frame in 0..frames {
             let time = boundary(frame);
             while let Some(next) = cuts.get(cut).filter(|next| next.time <= time + 1e-9) {
@@ -1569,6 +1639,7 @@ impl<'a> Compositor<'a> {
                 &mut inside_before,
                 end,
             ));
+            passes.note(&world, end);
             history.borrow_mut().push(end, &world);
             let length = end - time;
             let stirs: Vec<(usize, Vec<Push>)> = stirred
@@ -1710,6 +1781,7 @@ impl<'a> Compositor<'a> {
             grain_snapshots,
             shards,
             crossings,
+            passes: passes.finish(),
             showing,
             overloaded,
             liquids,
@@ -1739,6 +1811,7 @@ impl<'a> Compositor<'a> {
             crossings,
             mut showing,
             overloaded,
+            passes,
             liquids,
             ..
         } = run;
@@ -1753,6 +1826,18 @@ impl<'a> Compositor<'a> {
                 DiagnosticCode::Overloaded,
                 Severity::Warning,
                 format!("joint `{joint}` cannot hold what is drawn on it and starts yielding"),
+                location,
+            );
+        }
+        for ((first, second), span) in passes {
+            let location = self.location(Some(&self.instances[first].spec.id), Some(span));
+            self.diagnose(
+                DiagnosticCode::PassingThrough,
+                Severity::Warning,
+                format!(
+                    "passes through `{}` as both follow their keys",
+                    self.instances[second].spec.id
+                ),
                 location,
             );
         }

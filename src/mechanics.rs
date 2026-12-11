@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod fracture;
 pub(crate) mod rig;
+pub(crate) mod solid;
 pub(crate) mod world;
 
 /// How the bodies of an instance answer gravity, wind, contacts and the motion the scene keys.

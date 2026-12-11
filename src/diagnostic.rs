@@ -53,6 +53,8 @@ pub enum DiagnosticCode {
     Pouring,
     /// A tool draws up or lets out less liquid than its steps state.
     ShortTransfer,
+    /// Two bodies that follow their keys pass through each other.
+    PassingThrough,
 }
 
 /// Where a diagnostic points.

@@ -5,6 +5,7 @@ use std::f64::consts::TAU;
 use std::rc::Rc;
 
 use super::Mechanics;
+use super::solid::{Paint, Share, Solid};
 use super::world::{Body, Joint, Placing, World, intersection};
 use crate::asset::{AssetInfo, DrawnShape, shape_outline};
 use crate::diagnostic::MechanicsError;
@@ -21,6 +22,10 @@ const CELLS_ACROSS: f64 = 12.0;
 
 /// Grid cells a shape is sampled by at most.
 const MOST_CELLS: f64 = 40_000.0;
+
+/// Share of a cell's width a sample of what a body paints keeps off its outline, so a body it
+/// only touches paints none of its samples.
+const SAMPLE_DEPTH: f64 = 0.25;
 
 /// `count` as a real number.
 pub(crate) fn real(count: usize) -> f64 {
@@ -109,7 +114,7 @@ impl Spine {
     }
 
     /// Segment holding the place `arc` along the line.
-    fn segment(&self, arc: f64) -> usize {
+    pub(crate) fn segment(&self, arc: f64) -> usize {
         let step = self.step();
         (1..self.segments)
             .take_while(|&boundary| real(boundary) * step <= arc)
@@ -509,7 +514,7 @@ pub(crate) fn distance_to(point: Point, start: Point, end: Point) -> f64 {
 }
 
 /// Whether `point` lies within `reach` of the outline `runs`, each closing when it says so.
-fn near(runs: &[(Vec<Point>, bool)], point: Point, reach: f64) -> bool {
+pub(crate) fn near(runs: &[(Vec<Point>, bool)], point: Point, reach: f64) -> bool {
     runs.iter().any(|(run, closed)| {
         let closing = (*closed && run.len() > 2).then(|| (run[run.len() - 1], run[0]));
         run.windows(2)
@@ -639,6 +644,14 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         piece.map(|piece| piece.iter().map(|point| placement.apply(*point)).collect());
     let piece_bounds =
         piece.and_then(|piece| crate::geom::Rect::from_points(piece.iter().copied()));
+    // Local index of the body following the keys, with the shapes it paints some of and the
+    // samples of what it paints.
+    let keyed = mechanics.hold.is_none().then(|| rig.root() - base);
+    let root_spine = keyed
+        .and_then(|_| rig.regions[&None].spine.clone())
+        .map(Rc::new);
+    let mut shares: Vec<(Rc<Paint>, Share)> = Vec::new();
+    let mut samples: Vec<Point> = Vec::new();
     for shape in shapes {
         let runs: Vec<(Vec<Point>, bool)> = shape
             .runs
@@ -653,8 +666,13 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             })
             .collect();
         let half = shape.stroke * shape.transform.stretch() / 2.0;
-        let corners: Vec<Vec<Point>> = runs.iter().map(|(run, _)| run.clone()).collect();
-        let Some(bounds) = crate::geom::Rect::from_points(corners.iter().flatten().copied()) else {
+        let painted = Rc::new(Paint::new(runs, shape.filled, half));
+        let Some(bounds) = crate::geom::Rect::from_points(
+            painted
+                .runs()
+                .iter()
+                .flat_map(|(run, _)| run.iter().copied()),
+        ) else {
             continue;
         };
         let (mut left, mut top) = (bounds.x - half, bounds.y - half);
@@ -671,6 +689,15 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         spacing = spacing.max((width * height / MOST_CELLS).sqrt());
         let density = mechanics.density_of(shape.part.as_deref());
         let own_region = rig.regions.contains_key(&shape.part);
+        let share = keyed.and_then(|root| match &shape.part {
+            Some(name) if !own_region => (rig.carriers[name] - base == root).then_some(Share::All),
+            Some(_) => None,
+            None => Some(
+                root_spine
+                    .clone()
+                    .map_or(Share::All, |spine| Share::Segment(spine, 0)),
+            ),
+        });
         let cell = spacing * spacing;
         let offsets = |extent: f64| {
             (0..)
@@ -680,11 +707,11 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         for y in offsets(height).map(|offset| top + offset) {
             for x in offsets(width).map(|offset| left + offset) {
                 let point = Point::new(x, y);
-                if ((shape.filled && inside(corners.iter().map(Vec::as_slice), point))
-                    || (half > 0.0 && near(&runs, point, half)))
-                    && piece.is_none_or(|piece| inside([piece], point))
-                {
+                if painted.covers(point) && piece.is_none_or(|piece| inside([piece], point)) {
                     let body = rig.owner(&shape.part, point) - base;
+                    if keyed == Some(body) && painted.covers_deep(point, SAMPLE_DEPTH * spacing) {
+                        samples.push(placement.apply(point));
+                    }
                     let area = cell * scale * scale;
                     let mass = density * area;
                     let placed = placement.apply(point);
@@ -705,6 +732,9 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
                 }
             }
         }
+        if let Some(share) = share {
+            shares.push((Rc::clone(&painted), share));
+        }
         let longest = rig.regions[&shape.part.clone().filter(|_| own_region)]
             .spine
             .as_ref()
@@ -718,7 +748,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             }
             (points.len() >= 3).then_some(points)
         };
-        for (run, closed) in &runs {
+        for (run, closed) in painted.runs() {
             let mut grouped: BTreeMap<usize, Vec<Point>> = BTreeMap::new();
             let mut filled: BTreeMap<usize, Vec<Point>> = BTreeMap::new();
             for point in densified(run, *closed, longest) {
@@ -809,6 +839,16 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         body.restitution = mechanics.restitution;
         body.area = mass.area;
         body.fills = centred(std::mem::take(&mut fills[local]));
+        if keyed == Some(local) && !shares.is_empty() {
+            body.solid = Solid::new(
+                placement,
+                centre,
+                std::mem::take(&mut shares),
+                piece.map(Rc::from),
+                std::mem::take(&mut samples),
+            )
+            .map(Rc::new);
+        }
         world.bodies.push(body);
     }
     for (key, region) in &rig.regions {
