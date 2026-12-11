@@ -614,7 +614,7 @@ fn take_marks(
             });
         }
         let to_asset = transform.then(&local_transform(child));
-        let tolerance = FLATTENING / transform_scale(to_asset).max(1e-9);
+        let tolerance = FLATTENING / to_asset.stretch().max(1e-9);
         let mut shapes = Vec::new();
         if child.name == "g" {
             let mut unshaped = None;
@@ -673,7 +673,7 @@ fn mark_shapes(
         }
         let inner = transform.then(&local_transform(child));
         if SHAPES.contains(&child.name.as_str()) {
-            let runs = shape_runs(child, tolerance / transform_scale(inner).max(1e-9))
+            let runs = shape_runs(child, tolerance / inner.stretch().max(1e-9))
                 .into_iter()
                 .map(|(corners, closed)| {
                     (
