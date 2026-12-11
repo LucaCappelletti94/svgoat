@@ -4,8 +4,8 @@ use core::time::Duration;
 use svgoat_test_support::theme::MECHANICS;
 
 use svgoat::{
-    Built, DiagnosticCode, InstanceSpec, Params, Rect, Registry, SceneBuilder, StandardScene,
-    SvgAsset, Theme,
+    Built, Composite, CompositeStep, DiagnosticCode, InstanceSpec, Params, Rect, Registry,
+    SceneBuilder, StandardScene, SvgAsset, Theme,
 };
 
 const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 20 20">
@@ -62,6 +62,29 @@ fn turn(degrees: f64) -> Params {
         .with("easing", "linear")
 }
 
+/// Registers `name` as slides of its one role by 20 units over the beats of `spans`, out of
+/// `beats`.
+fn slides(registry: &mut Registry, name: &str, beats: f64, spans: &[(f64, f64)]) {
+    registry.register_composite(
+        name,
+        Composite {
+            roles: vec!["mover".to_owned()],
+            beats,
+            params: Params::new(),
+            steps: spans
+                .iter()
+                .map(|&(start, end)| CompositeStep {
+                    animation: "tween".to_owned(),
+                    roles: vec!["mover".to_owned()],
+                    params: slide(20.0),
+                    start,
+                    end,
+                })
+                .collect(),
+        },
+    );
+}
+
 #[test]
 fn a_step_shorter_than_the_eye_follows_raises_brief() {
     let (registry, theme) = (registry(), MECHANICS.build());
@@ -103,6 +126,20 @@ fn a_step_taking_no_time_is_brief_only_when_something_jumps() {
         .build()
         .unwrap();
     assert_eq!(raised(&cut, DiagnosticCode::Brief), [] as [&str; 0]);
+}
+
+#[test]
+fn a_composite_is_brief_by_its_shortest_inner_step() {
+    let (mut registry, theme) = (registry(), MECHANICS.build());
+    slides(&mut registry, "twitch", 10.0, &[(0.0, 2.0), (2.0, 3.0)]);
+    let built = stage(&registry, &theme)
+        .step("twitch", &["square"], 0.0, 1.0, Params::new())
+        .build()
+        .unwrap();
+    assert_eq!(
+        raised(&built, DiagnosticCode::Brief),
+        ["step 0 lasts 0.10 s, 0.20 s under the least of 0.30 s"]
+    );
 }
 
 #[test]
@@ -216,4 +253,21 @@ fn steps_holding_one_focus_play_at_once() {
     .build()
     .unwrap();
     assert_eq!(raised(&carried, DiagnosticCode::Crowded), [] as [&str; 0]);
+}
+
+#[test]
+fn steps_crowding_more_than_once_report_their_longest_overlap() {
+    let (mut registry, theme) = (registry(), MECHANICS.build());
+    slides(&mut registry, "twice", 4.0, &[(0.0, 1.0), (1.0, 4.0)]);
+    let built = stage(&registry, &theme)
+        .step("twice", &["square"], 0.0, 2.0, Params::new())
+        .step("tween", &["wheel"], 0.0, 2.0, turn(90.0))
+        .build()
+        .unwrap();
+    assert_eq!(
+        raised(&built, DiagnosticCode::Crowded),
+        [
+            "steps 0 and 1 play at once on instances apart for 1.50 s, 1.20 s past the handoff of 0.30 s"
+        ]
+    );
 }
