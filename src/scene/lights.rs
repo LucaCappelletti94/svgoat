@@ -329,10 +329,7 @@ impl<'a> Compositor<'a> {
             .iter()
             .filter(|lamp| lamp.instance != except)
             .map(|lamp| {
-                let frame = match lamp.part {
-                    Some(part) => self.part_frame(lamp.instance, part, time, &pose),
-                    None => self.frame(lamp.instance, time, &pose),
-                };
+                let frame = self.part_frame(lamp.instance, lamp.part, time, &pose);
                 let at = frame.affine.apply(lamp.at);
                 Lit {
                     name: Cow::Borrowed(lamp.name.as_str()),
@@ -391,10 +388,7 @@ impl<'a> Compositor<'a> {
         } else {
             part
         };
-        match holder {
-            Some(part) => self.part_frame(index, part, time, &pose).affine,
-            None => self.frame(index, time, &pose).affine,
-        }
+        self.part_frame(index, holder, time, &pose).affine
     }
 
     /// The outline the marks on `part` of instance `index` lie on through the scene.
