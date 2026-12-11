@@ -76,6 +76,7 @@ fn position(text: &str, id: &str) -> usize {
 fn hidden_containment_copy_does_not_warn_during_container_entrance() {
     let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("entrance", VIEW, Duration::from_secs(3), &registry, &theme)
+        .allowances(UNPACED)
         .instance_spec(InstanceSpec::new("jar", "jar", [560.0, 250.0]).enters())
         .instance("pebble", "pebble", [100.0, 200.0])
         .step(

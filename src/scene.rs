@@ -43,6 +43,7 @@ use crate::xml::{Element, Node, Svg};
 
 mod bodies;
 mod grains;
+mod hectic;
 mod lights;
 mod pacing;
 mod timing;
@@ -186,8 +187,9 @@ pub struct Seam {
     pub fade: Duration,
 }
 
-/// How long a scene may show nothing new and how long it holds what a step tells before its build
-/// warns, beyond the spans of its `hold` steps.
+/// How long a scene may show nothing new, how long it holds what a step tells and how briefly,
+/// how fast and how crowded it may tell before its build warns, beyond the spans of its `hold`
+/// steps.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Allowances {
@@ -210,6 +212,17 @@ pub struct Allowances {
     /// Least time the text a step shows stays before the next step plays.
     #[serde(with = "crate::time::seconds")]
     pub least_reading: Duration,
+    /// Least time a step that tells something lasts, a step taking no time counting only when it
+    /// makes something jump.
+    #[serde(with = "crate::time::seconds")]
+    pub least_step: Duration,
+    /// Fastest a drawing that tells something crosses the screen over a tenth of a second, in
+    /// widths of the view a second.
+    pub top_speed: f64,
+    /// Longest two steps that tell something on instances holding no focus in common play at
+    /// once.
+    #[serde(with = "crate::time::seconds")]
+    pub handoff: Duration,
 }
 
 impl Default for Allowances {
@@ -221,6 +234,9 @@ impl Default for Allowances {
             followed_grace: Duration::from_millis(300),
             reading_speed: 20.0,
             least_reading: Duration::from_secs(5) / 6,
+            least_step: Duration::from_millis(300),
+            top_speed: 1.0,
+            handoff: Duration::from_millis(300),
         }
     }
 }
@@ -1252,8 +1268,13 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 /// Whether `id` can name an instance, which excludes the `ovN` names of overlays.
 fn usable_id(id: &str) -> bool {
-    valid_id(id)
-        && !(id.starts_with("ov") && id[2..].chars().all(|character| character.is_ascii_digit()))
+    valid_id(id) && !is_overlay_id(id)
+}
+
+/// Whether `id` is the `ovN` name of an overlay.
+fn is_overlay_id(id: &str) -> bool {
+    id.strip_prefix("ov")
+        .is_some_and(|index| index.chars().all(|character| character.is_ascii_digit()))
 }
 
 /// Step that swaps an attached instance, or a part, for a free instance at the same pose.
@@ -2707,6 +2728,8 @@ impl<'a> Compositor<'a> {
         self.check_pacing(&timeline, &steps, spec.allowances);
         self.check_waiting(&timeline, &steps);
         self.check_rushed(&timeline, &steps, spec.allowances);
+        self.check_brief(&timeline, &steps, spec.allowances);
+        self.check_crowded(&timeline, &steps, spec.allowances);
         let count = timeline.root.count() + timeline.defs.iter().map(Element::count).sum::<usize>();
         let limit = spec.element_limit.unwrap_or(DEFAULT_ELEMENT_LIMIT);
         if count > limit {

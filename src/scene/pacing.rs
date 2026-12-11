@@ -107,7 +107,7 @@ impl Clock<'_> {
 
 /// What of a timeline tells.
 #[derive(Default)]
-struct Told<'s> {
+pub(super) struct Told<'s> {
     /// Whether each step, by position, only keeps the picture consistent and pleasant, so its
     /// channels tell nothing.
     aesthetic: Vec<bool>,
@@ -162,6 +162,37 @@ pub(super) struct Node<'t> {
     pub(super) instance: Option<usize>,
     /// Characters a `text` element shows, none for any other element.
     pub(super) characters: usize,
+    /// The element itself.
+    pub(super) element: &'t Element,
+}
+
+/// Places on screen and shades of `nodes` at `time` as `told` tells it, pushed to `worlds`, and
+/// the pose and outline time `told` gives each tracked one, pushed to `posing`.
+pub(super) fn pose_nodes(
+    nodes: &[Node<'_>],
+    told: &Told<'_>,
+    time: f64,
+    worlds: &mut Vec<(Affine, f64)>,
+    posing: &mut Vec<Option<(Pose, f64)>>,
+) {
+    worlds.clear();
+    posing.clear();
+    for node in nodes {
+        let (outer, shade) = node
+            .parent
+            .map_or((Affine::default(), 1.0), |parent| worlds[parent]);
+        let posed = node.track.map(|(id, track)| told.pose(id, track, time));
+        worlds.push(match (node.track, posed) {
+            (Some((_, track)), Some((posed, _))) => (
+                outer
+                    .then(&track.to_parent)
+                    .then(&posed.affine_along(track.pivot, track.axis)),
+                shade * posed.opacity,
+            ),
+            _ => (outer.then(&node.transform), shade * node.opacity),
+        });
+        posing.push(posed);
+    }
 }
 
 /// The tree of `element` appended to `nodes`, each element below `parent`.
@@ -196,6 +227,7 @@ fn flatten<'t>(
             .unwrap_or(1.0),
         instance: None,
         characters,
+        element,
     });
     for child in element.elements() {
         flatten(child, Some(index), tracks, nodes);
@@ -458,9 +490,8 @@ impl Compositor<'_> {
         let view = self.view_box;
         let unit = view.width * PLACE;
         for &time in &times {
-            worlds.clear();
-            posing.clear();
             framed.fill(None);
+            pose_nodes(&nodes, told, time, &mut worlds, &mut posing);
             let mut in_frame = |instance: usize, screen: &Affine| {
                 *framed[instance].get_or_insert_with(|| {
                     let placed = &self.instances[instance];
@@ -471,22 +502,6 @@ impl Compositor<'_> {
                     screen.apply_rect(&scene).intersects(&view)
                 })
             };
-            for node in &nodes {
-                let (outer, shade) = node
-                    .parent
-                    .map_or((Affine::default(), 1.0), |parent| worlds[parent]);
-                let posed = node.track.map(|(id, track)| told.pose(id, track, time));
-                worlds.push(match (node.track, posed) {
-                    (Some((_, track)), Some((posed, _))) => (
-                        outer
-                            .then(&track.to_parent)
-                            .then(&posed.affine_along(track.pivot, track.axis)),
-                        shade * posed.opacity,
-                    ),
-                    _ => (outer.then(&node.transform), shade * node.opacity),
-                });
-                posing.push(posed);
-            }
             let screen = camera.map_or_else(Affine::default, |camera| worlds[camera].0);
             for ((node, &(world, shade)), posed) in nodes.iter().zip(&worlds).zip(&posing) {
                 let (Some((_, track)), Some((posed, made))) = (node.track, posed) else {
@@ -632,7 +647,8 @@ impl Compositor<'_> {
     }
 
     /// Warns of every rest and recurrence of what tells of `timeline`, built from `steps`, lasting
-    /// longer than `allowances` and the `hold` steps grant.
+    /// longer than `allowances` and the `hold` steps grant, and of everything it shows moving
+    /// faster than they allow.
     pub(super) fn check_pacing(
         &mut self,
         timeline: &Timeline,
@@ -650,8 +666,9 @@ impl Compositor<'_> {
             )
         };
         let (camera, lights) = (spans(CAMERA), spans(LIGHT));
-        let told = self.told(timeline, steps, &shown, &columns, &camera, &lights);
-        let (told, _) = self.pictures(timeline, &told);
+        let telling = self.told(timeline, steps, &shown, &columns, &camera, &lights);
+        self.check_speeding(timeline, steps, &telling, allowances);
+        let (told, _) = self.pictures(timeline, &telling);
         let playing = playing(&told, &Self::telling(timeline, steps, &columns));
         let pictures = told.varying();
         let holds = joined(std::mem::take(&mut self.holds));

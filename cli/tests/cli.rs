@@ -604,7 +604,7 @@ fn project_animations_register_composites_by_file_name() {
     fs::create_dir(project.0.join("animations")).unwrap();
     fs::write(
         project.0.join("animations/decant.toml"),
-        "roles = [\"source\", \"destination\"]\nbeats = 8.0\n[[steps]]\nanimation = \"pour\"\nroles = [\"source\", \"destination\"]\nstart = 0.0\nend = 7.0\n[[steps]]\nanimation = \"confirm\"\nroles = [\"destination\"]\nstart = 7.0\nend = 8.0\n",
+        "roles = [\"source\", \"destination\"]\nbeats = 8.0\n[[steps]]\nanimation = \"pour\"\nroles = [\"source\", \"destination\"]\nstart = 0.0\nend = 8.0\n[[steps]]\nanimation = \"confirm\"\nroles = [\"destination\"]\nstart = 6.0\nend = 8.0\n",
     )
     .unwrap();
     fs::write(project.0.join("animations/notes.txt"), "not an animation").unwrap();

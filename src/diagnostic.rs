@@ -63,6 +63,12 @@ pub enum DiagnosticCode {
     Waiting,
     /// A step starts before the viewer took in what the step before it told.
     Rushed,
+    /// A step that tells something is over before the eye can follow it.
+    Brief,
+    /// A drawing crosses the screen faster than the eye can track it.
+    Speeding,
+    /// Two steps that tell something on instances apart play at once, splitting the eye.
+    Crowded,
 }
 
 /// Where a diagnostic points.

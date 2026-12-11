@@ -12,7 +12,7 @@ use crate::scene::Allowances;
 use crate::timeline::{Prop, Timeline};
 
 /// Element ids and properties each of `count` steps, by position, drives in `timeline`.
-fn driven(timeline: &Timeline, count: usize) -> Vec<BTreeSet<(&str, Prop)>> {
+pub(super) fn driven(timeline: &Timeline, count: usize) -> Vec<BTreeSet<(&str, Prop)>> {
     let mut driven = vec![BTreeSet::new(); count];
     for (id, track) in &timeline.tracks {
         for channel in &track.channels {
@@ -97,7 +97,7 @@ impl Compositor<'_> {
     /// Whether `second` moves what `first` moves, what carries that or what that carries, so
     /// either plays relative to what the other moves and the eye that follows `first` follows
     /// `second`.
-    fn followed(&self, first: &StepSpec, second: &StepSpec) -> bool {
+    pub(super) fn followed(&self, first: &StepSpec, second: &StepSpec) -> bool {
         let theirs = self.targeted(second);
         self.targeted(first).into_iter().any(|one| {
             theirs

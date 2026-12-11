@@ -1689,22 +1689,34 @@ fn collect_groups(
 /// Approximate bounds of an element subtree in the coordinates `transform` maps to.
 #[must_use]
 pub fn bounds(element: &Element, transform: Affine) -> Option<Rect> {
+    let mut reach: Option<Rect> = None;
+    visit_outline(element, transform, &mut |point| {
+        let at = Rect::new(point.x, point.y, 0.0, 0.0);
+        reach = Some(reach.map_or(at, |reach| reach.union(&at)));
+    });
+    reach
+}
+
+/// Approximate outline points of an element subtree in the coordinates `transform` maps to.
+pub(crate) fn outline_points(element: &Element, transform: Affine) -> Vec<Point> {
+    let mut points = Vec::new();
+    visit_outline(element, transform, &mut |point| points.push(point));
+    points
+}
+
+/// Calls `visit` with every point of the approximate outline of an element subtree, in the
+/// coordinates `transform` maps to.
+fn visit_outline(element: &Element, transform: Affine, visit: &mut impl FnMut(Point)) {
     if skips_geometry(element) {
-        return None;
+        return;
     }
     let transform = transform.then(&local_transform(element));
-    let outline = outline(element, None, 0.025 / transform.stretch(), false);
-    let own = Rect::from_points(
-        outline
-            .points
-            .into_iter()
-            .map(|point| transform.apply(point)),
-    );
-    element
-        .elements()
-        .filter_map(|child| bounds(child, transform))
-        .chain(own)
-        .reduce(|first, second| first.union(&second))
+    for point in outline(element, None, 0.025 / transform.stretch(), false).points {
+        visit(transform.apply(point));
+    }
+    for child in element.elements() {
+        visit_outline(child, transform, visit);
+    }
 }
 
 fn skips_geometry(element: &Element) -> bool {
