@@ -2474,6 +2474,16 @@ mod tests {
     }
 
     #[test]
+    fn a_circle_or_an_ellipse_without_radius_draws_no_run() {
+        for shape in [
+            Element::new("circle").with("cx", "4").with("r", "0"),
+            Element::new("ellipse").with("rx", "0").with("ry", "0"),
+        ] {
+            assert_eq!(shape_runs(&shape, 0.025), Vec::new());
+        }
+    }
+
+    #[test]
     fn drawn_shape_sampling_keeps_a_conservative_bounded_outline() {
         for (shape, bounds) in [
             (

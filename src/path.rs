@@ -426,10 +426,10 @@ mod tests {
         segments(data).collect()
     }
 
-    fn end(segment: Segment) -> Point {
+    fn end(segment: Segment) -> Option<Point> {
         match segment {
-            Segment::Move(to) | Segment::Line(to) | Segment::Cubic(_, _, to) => to,
-            Segment::Close => panic!("a close has no end"),
+            Segment::Move(to) | Segment::Line(to) | Segment::Cubic(_, _, to) => Some(to),
+            Segment::Close => None,
         }
     }
 
@@ -529,12 +529,12 @@ mod tests {
     fn a_half_turn_arc_ends_where_it_is_aimed_and_stays_on_its_circle() {
         let drawn = all("M0 0A5 5 0 0 1 10 0");
         assert_eq!(drawn.len(), 3);
-        let last = end(drawn[2]);
+        let last = end(drawn[2]).unwrap();
         assert!(
             (last.x - 10.0).abs() < 1e-12 && last.y.abs() < 1e-12,
             "{last:?}"
         );
-        let middle = end(drawn[1]);
+        let middle = end(drawn[1]).unwrap();
         assert!(
             (middle.x - 5.0).abs() < 1e-12 && (middle.y + 5.0).abs() < 1e-12,
             "{middle:?}"
@@ -544,12 +544,12 @@ mod tests {
     #[test]
     fn an_arc_on_radii_too_short_grows_them_to_reach_its_end() {
         let drawn = all("M0 0A1 1 0 0 0 10 0");
-        let middle = end(drawn[drawn.len() / 2]);
+        let middle = end(drawn[drawn.len() / 2]).unwrap();
         assert!(
             libm::hypot(middle.x - 5.0, middle.y) - 5.0 < 1e-9,
             "{drawn:?}"
         );
-        let last = end(*drawn.last().unwrap());
+        let last = end(*drawn.last().unwrap()).unwrap();
         assert!((last.x - 10.0).abs() < 1e-12 && last.y.abs() < 1e-12);
     }
 
@@ -578,11 +578,7 @@ mod tests {
     #[test]
     fn a_rounded_rectangle_runs_through_the_ends_of_its_corners() {
         let drawn = rectangle(Point::new(0.0, 0.0), (80.0, 40.0), (20.0, 10.0));
-        let ends: Vec<Point> = drawn
-            .iter()
-            .filter(|segment| **segment != Segment::Close)
-            .map(|segment| end(*segment))
-            .collect();
+        let ends: Vec<Point> = drawn.iter().filter_map(|segment| end(*segment)).collect();
         for corner in [
             Point::new(20.0, 0.0),
             Point::new(60.0, 0.0),
@@ -596,5 +592,17 @@ mod tests {
             );
         }
         assert_eq!(drawn.last(), Some(&Segment::Close));
+    }
+
+    #[test]
+    fn corners_too_small_to_bend_are_drawn_straight() {
+        let drawn = rectangle(Point::new(0.0, 0.0), (8.0, 4.0), (1e-6, 1e-6));
+        assert!(
+            drawn
+                .iter()
+                .all(|segment| !matches!(segment, Segment::Cubic(..))),
+            "{drawn:?}"
+        );
+        assert_eq!(drawn.len(), 10);
     }
 }
