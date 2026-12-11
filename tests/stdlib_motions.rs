@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::time::Duration;
+use svgoat::diagnostic::Severity;
 use svgoat::scene::StandardScene;
 use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Pose;
@@ -9,6 +10,7 @@ use svgoat::{
     BuildError, Built, DiagnosticCode, InstanceSpec, Params, Rect, Registry, Scene, SceneBuilder,
     SvgAsset, Theme, stdlib::timed::SLICE_CUT,
 };
+use svgoat_test_support::pacing::UNPACED;
 
 const SUBJECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
 <rect x="3" y="10" width="34" height="48" fill="none" stroke="role:ink"/>
@@ -63,6 +65,7 @@ fn scenario(motion: &str, params: Params) -> StandardScene {
         &registry,
         &theme,
     )
+    .allowances(UNPACED)
     .instance(
         "subject",
         if motion == "snap" { "phone" } else { "tube" },
@@ -683,6 +686,7 @@ fn scan_on_a_container_label_anchor_leaves_a_stateless_container_as_it_was() {
         &registry,
         &theme,
     )
+    .allowances(UNPACED)
     .instance_spec(
         InstanceSpec::new("subject", "tube", [120.0, 130.0])
             .slot("liquid", "paper")
@@ -963,6 +967,7 @@ fn closed(
         &registry,
         &theme,
     )
+    .allowances(UNPACED)
     .instance("container", container, [120.0, 230.0])
     .instance_spec(InstanceSpec::new("closure", closure, [0.0, 0.0]).attach("container", "mouth"));
     for (motion, start, end, params) in steps {
@@ -1293,7 +1298,8 @@ fn staged(
         Duration::from_secs(5),
         &registry,
         &theme,
-    );
+    )
+    .allowances(UNPACED);
     for (id, at) in instances {
         builder = builder.instance(*id, "tube", *at);
     }
@@ -1573,7 +1579,8 @@ fn photographed(
         Duration::from_secs(5),
         &registry,
         &theme,
-    );
+    )
+    .allowances(UNPACED);
     for (id, asset, at) in instances {
         builder = builder.instance(*id, *asset, *at);
     }
@@ -1582,7 +1589,7 @@ fn photographed(
     }
     let built = builder.build()?;
     assert!(
-        built.diagnostics.iter().all(|diagnostic| {
+        built.with_severity(Severity::Warning).all(|diagnostic| {
             diagnostic.code == DiagnosticCode::OutOfBounds
                 && instances.iter().any(|(id, asset, _)| {
                     *asset == "bracket" && diagnostic.location.instance.as_deref() == Some(*id)
@@ -2005,6 +2012,7 @@ fn cleaned(steps: &[Step<'_>]) -> Result<Built<StandardScene>, BuildError> {
         &registry,
         &theme,
     )
+    .allowances(UNPACED)
     .instance("scalpel", "tube", [200.0, 290.0])
     .instance("sheet", "tissue", [200.0, 150.0])
     .instance("drop-0", "drop", [200.0, 60.0])
@@ -2017,7 +2025,12 @@ fn cleaned(steps: &[Step<'_>]) -> Result<Built<StandardScene>, BuildError> {
         builder = builder.step(*motion, targets, *start, *end, params.clone());
     }
     let built = builder.build()?;
-    assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+    assert_eq!(
+        built.with_severity(Severity::Warning).count(),
+        0,
+        "{:?}",
+        built.diagnostics
+    );
     Ok(built)
 }
 

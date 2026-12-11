@@ -182,6 +182,14 @@ impl Expansion<'_> {
                 params,
                 start: step.start + inner.start * beat,
                 end: step.start + inner.end * beat,
+                aesthetic: step.aesthetic,
+                characters: step.characters.map(|characters| {
+                    if inner.end >= composite.beats {
+                        characters
+                    } else {
+                        0
+                    }
+                }),
             };
             self.unfold(inner, within)?;
         }

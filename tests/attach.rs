@@ -1,6 +1,7 @@
 //! Instances attached at an anchor of another instance.
 
 use std::time::Duration;
+use svgoat_test_support::pacing::UNPACED;
 use svgoat_test_support::theme::DEFAULT as THEME;
 
 use svgoat::state::InstanceState;
@@ -48,6 +49,7 @@ fn near(state: &InstanceState, x: f64, y: f64) -> bool {
 fn attached_instance_follows_its_parent_and_reports_scene_units() {
     let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("follow", VIEW, Duration::from_secs(2), &registry, &theme)
+        .allowances(UNPACED)
         .instance_spec(stand())
         .instance_spec(tag("top", [5.0, 0.0]))
         .step(

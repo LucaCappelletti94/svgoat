@@ -43,10 +43,14 @@ use crate::xml::{Element, Node, Svg};
 
 mod bodies;
 mod grains;
+mod hectic;
 mod lights;
+mod pacing;
+mod timing;
 
 use bodies::{FRAGMENT, Model, PULL, WIND, bend};
 use grains::ADD_GRAINS;
+use pacing::HOLD;
 
 /// A playable, chainable unit.
 pub trait Scene: Send + Sync {
@@ -181,6 +185,64 @@ pub struct Seam {
     /// Length of the fade out after the hold and of the fade in that starts the next iteration.
     #[serde(with = "crate::time::seconds")]
     pub fade: Duration,
+}
+
+/// How long a scene may show nothing new, how long it holds what a step tells and how briefly,
+/// how fast and how crowded it may tell before its build warns, beyond the spans of its `hold`
+/// steps.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Allowances {
+    /// Longest stretch in which nothing the camera shows changes.
+    #[serde(with = "crate::time::seconds")]
+    pub rest: Duration,
+    /// Longest stretch of motion showing only pictures the scene showed before.
+    #[serde(with = "crate::time::seconds")]
+    pub recurrence: Duration,
+    /// Least time after a step that tells something before a step plays elsewhere on the frame
+    /// or the camera moves.
+    #[serde(with = "crate::time::seconds")]
+    pub grace: Duration,
+    /// Least time after a step that tells something before a step plays on what it moves, what
+    /// carries that or what that carries.
+    #[serde(with = "crate::time::seconds")]
+    pub followed_grace: Duration,
+    /// Characters a second a viewer reads of the text a step shows.
+    pub reading_speed: f64,
+    /// Least time the text a step shows stays before the next step plays.
+    #[serde(with = "crate::time::seconds")]
+    pub least_reading: Duration,
+    /// Least time a step that tells something lasts, a step taking no time counting only when it
+    /// makes something jump.
+    #[serde(with = "crate::time::seconds")]
+    pub least_step: Duration,
+    /// Fastest a drawing that tells something crosses the screen over a tenth of a second, in
+    /// widths of the view a second.
+    pub top_speed: f64,
+    /// Longest two steps that tell something on instances holding no focus in common play at
+    /// once.
+    #[serde(with = "crate::time::seconds")]
+    pub handoff: Duration,
+}
+
+impl Default for Allowances {
+    fn default() -> Self {
+        Self {
+            rest: Duration::from_millis(500),
+            recurrence: Duration::from_millis(500),
+            grace: Duration::from_millis(500),
+            followed_grace: Duration::from_millis(300),
+            reading_speed: 20.0,
+            least_reading: Duration::from_secs(5) / 6,
+            least_step: Duration::from_millis(300),
+            top_speed: 1.0,
+            handoff: Duration::from_millis(300),
+        }
+    }
+}
+
+fn is_default_allowances(allowances: &Allowances) -> bool {
+    *allowances == Allowances::default()
 }
 
 /// Step id and one-line description, drawn bottom-left.
@@ -468,6 +530,13 @@ pub struct StepSpec {
     pub start: f64,
     /// End in seconds.
     pub end: f64,
+    /// Whether it only keeps the picture consistent and pleasant, so it ends no rest and owes no
+    /// grace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aesthetic: bool,
+    /// Characters of text it shows, in place of those it brings into view on what it moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub characters: Option<usize>,
 }
 
 fn is_empty_params(params: &Params) -> bool {
@@ -572,6 +641,10 @@ pub struct SceneSpec {
     /// starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seam: Option<Seam>,
+    /// How long it may rest or recur and how long it leaves what a step tells before its build
+    /// warns.
+    #[serde(default, skip_serializing_if = "is_default_allowances")]
+    pub allowances: Allowances,
 }
 
 /// Element limit when a scene sets none.
@@ -612,6 +685,7 @@ impl<'a> SceneBuilder<'a> {
                 placeholders: Vec::new(),
                 element_limit: None,
                 seam: None,
+                allowances: Allowances::default(),
             },
             registry,
             theme,
@@ -678,20 +752,50 @@ impl<'a> SceneBuilder<'a> {
     /// Adds a step from `start` to `end` seconds.
     #[must_use]
     pub fn step(
-        mut self,
+        self,
         animation: impl Into<String>,
         targets: &[&str],
         start: f64,
         end: f64,
         params: Params,
     ) -> Self {
-        self.spec.steps.push(StepSpec {
+        self.step_spec(StepSpec {
             animation: animation.into(),
             targets: targets.iter().map(|target| (*target).to_owned()).collect(),
             params,
             start,
             end,
-        });
+            aesthetic: false,
+            characters: None,
+        })
+    }
+
+    /// Adds a step from `start` to `end` seconds that only keeps the picture consistent and
+    /// pleasant, so it ends no rest and owes no grace.
+    #[must_use]
+    pub fn aesthetic_step(
+        self,
+        animation: impl Into<String>,
+        targets: &[&str],
+        start: f64,
+        end: f64,
+        params: Params,
+    ) -> Self {
+        self.step_spec(StepSpec {
+            animation: animation.into(),
+            targets: targets.iter().map(|target| (*target).to_owned()).collect(),
+            params,
+            start,
+            end,
+            aesthetic: true,
+            characters: None,
+        })
+    }
+
+    /// Adds `step`.
+    #[must_use]
+    pub fn step_spec(mut self, step: StepSpec) -> Self {
+        self.spec.steps.push(step);
         self
     }
 
@@ -739,6 +843,14 @@ impl<'a> SceneBuilder<'a> {
     #[must_use]
     pub fn seam(mut self, hold: Duration, fade: Duration) -> Self {
         self.spec.seam = Some(Seam { hold, fade });
+        self
+    }
+
+    /// Sets how long the scene may rest or recur and how long it leaves what a step tells before
+    /// its build warns.
+    #[must_use]
+    pub fn allowances(mut self, allowances: Allowances) -> Self {
+        self.spec.allowances = allowances;
         self
     }
 
@@ -1125,6 +1237,8 @@ struct Compositor<'a> {
     whirls: Vec<(Slot, Channel)>,
     /// What the steps ask of the model of bodies and what it gives back.
     model: Model,
+    /// Spans of the `hold` steps, in which the scene may rest or recur.
+    holds: Vec<(f64, f64)>,
 }
 
 /// What the compositor keeps of the liquid of each instance it simulates, keyed by instance.
@@ -1154,8 +1268,13 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 /// Whether `id` can name an instance, which excludes the `ovN` names of overlays.
 fn usable_id(id: &str) -> bool {
-    valid_id(id)
-        && !(id.starts_with("ov") && id[2..].chars().all(|character| character.is_ascii_digit()))
+    valid_id(id) && !is_overlay_id(id)
+}
+
+/// Whether `id` is the `ovN` name of an overlay.
+fn is_overlay_id(id: &str) -> bool {
+    id.strip_prefix("ov")
+        .is_some_and(|index| index.chars().all(|character| character.is_ascii_digit()))
 }
 
 /// Step that swaps an attached instance, or a part, for a free instance at the same pose.
@@ -1385,6 +1504,12 @@ fn divide_strokes(drawing: &mut Element, scale: f64) {
         }
     });
 }
+
+/// Suffix of the ids of the mirrored copy a turnover draws of a part.
+const FLIPPED: &str = "--flip";
+
+/// Suffix of the id of the group a turnover wraps around the part it turns.
+const UNFLIPPED: &str = "--unflipped";
 
 /// Opacity 1 while shown and 0 while hidden, shown from the start when `shown`, switching in one
 /// frame at each of `switches`.
@@ -2247,6 +2372,7 @@ impl<'a> Compositor<'a> {
             liquids: Liquids::default(),
             camera_end: 0.0,
             model: Model::default(),
+            holds: Vec::new(),
             lights: lights::scene_lights(spec)?,
         })
     }
@@ -2599,6 +2725,11 @@ impl<'a> Compositor<'a> {
         };
         self.check_conflicts(&timeline, &steps);
         self.check_bounds();
+        self.check_pacing(&timeline, &steps, spec.allowances);
+        self.check_waiting(&timeline, &steps);
+        self.check_rushed(&timeline, &steps, spec.allowances);
+        self.check_brief(&timeline, &steps, spec.allowances);
+        self.check_crowded(&timeline, &steps, spec.allowances);
         let count = timeline.root.count() + timeline.defs.iter().map(Element::count).sum::<usize>();
         let limit = spec.element_limit.unwrap_or(DEFAULT_ELEMENT_LIMIT);
         if count > limit {
@@ -2827,6 +2958,9 @@ impl<'a> Compositor<'a> {
         }
         if step.animation == lights::LIGHT {
             return self.light_step(index, step);
+        }
+        if step.animation == HOLD {
+            return self.hold(index, step);
         }
         if step.animation == CAMERA {
             let target = self.sole_target(index, step)?;
@@ -3834,31 +3968,28 @@ impl<'a> Compositor<'a> {
                 let mut copied = Vec::new();
                 copy.walk_mut(&mut |element| {
                     if let Some(inner) = element.id().map(str::to_owned) {
-                        element.set("id", format!("{inner}--flip"));
+                        element.set("id", format!("{inner}{FLIPPED}"));
                         copied.push(inner);
                     }
                 });
                 *original = Element::new("g")
-                    .with("id", format!("{id}--unflipped"))
+                    .with("id", format!("{id}{UNFLIPPED}"))
                     .child(std::mem::take(original));
                 parent.push(copy);
                 for inner in copied {
-                    let Some(mut track) = tracks.get(&inner).cloned() else {
+                    let Some(track) = tracks.get(&inner).cloned() else {
                         continue;
                     };
-                    for channel in &mut track.channels {
-                        channel.step = None;
-                    }
-                    tracks.insert(format!("{inner}--flip"), track);
+                    tracks.insert(format!("{inner}{FLIPPED}"), track);
                 }
                 tracks
-                    .entry(format!("{id}--flip"))
+                    .entry(format!("{id}{FLIPPED}"))
                     .or_default()
                     .channels
                     .push(toggle_channel(turned, &switches));
                 let mut hidden = Track::new(Point::default());
                 hidden.channels.push(toggle_channel(!turned, &switches));
-                tracks.insert(format!("{id}--unflipped"), hidden);
+                tracks.insert(format!("{id}{UNFLIPPED}"), hidden);
             }
         }
     }
@@ -3887,6 +4018,9 @@ impl<'a> Compositor<'a> {
     fn check_conflicts(&mut self, timeline: &Timeline, steps: &[(usize, StepSpec)]) {
         let mut found = Vec::new();
         for (id, track) in &timeline.tracks {
+            if id.ends_with(FLIPPED) {
+                continue;
+            }
             let mut reported = BTreeSet::new();
             for (index, first) in track.channels.iter().enumerate() {
                 for second in &track.channels[index + 1..] {

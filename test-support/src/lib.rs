@@ -2,5 +2,6 @@
 
 pub mod css;
 pub mod mechanics;
+pub mod pacing;
 pub mod theme;
 pub mod vessels;

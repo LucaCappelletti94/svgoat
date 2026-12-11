@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use svgoat_test_support::pacing::UNPACED;
 use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 use svgoat::asset::AssetError;
@@ -70,6 +71,7 @@ fn turn_arm(degrees: f64) -> Params {
 fn a_released_instance_keeps_its_pose_and_id_and_stops_following() {
     let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
+        .allowances(UNPACED)
         .instance_spec(stand())
         .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "tip"))
         .step("tween", &["stand"], 0.0, 1.0, turn_arm(90.0))
@@ -293,6 +295,7 @@ fn a_part_cut_from_its_asset_is_an_asset_with_the_part_pivot_as_origin() {
 fn a_released_part_becomes_an_instance_and_shows_its_stump() {
     let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("snip", VIEW, Duration::from_secs(2), &registry, &theme)
+        .allowances(UNPACED)
         .instance_spec(
             InstanceSpec::new("flower", "flower", [100.0, 200.0]).part_role("head", "accent"),
         )
@@ -470,6 +473,7 @@ fn a_state_change_or_an_overlay_under_way_blocks_a_release() {
 fn a_released_instance_keeps_its_state_parts_released_parts_and_part_roles() {
     let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("keep", VIEW, Duration::from_secs(3), &registry, &theme)
+        .allowances(UNPACED)
         .instance_spec(stand())
         .instance_spec(
             InstanceSpec::new("label", "qr-label", [0.0, 0.0])
