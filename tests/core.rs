@@ -1,11 +1,12 @@
 //! Public compositor, asset, theme and timing contracts.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 use svgoat::{
     AnimError, Animation, AnimationContext, Asset, DiagnosticCode, Easing, InstanceSpec, ParamSpec,
     Params, Point, Rect, Registry, RenderCtx, Repeat, Requirements, Scene, SceneBuilder, Svg,
-    SvgAsset, TargetPath, TargetReq, Theme, ThemeSpec,
+    SvgAsset, TargetPath, TargetReq, Theme,
     animation::parse_easing,
     asset::{AssetError, bounds},
     color::Color,
@@ -17,29 +18,11 @@ use svgoat::{
     xml::{Element, XmlError},
 };
 
-/// Supplies distinct base colours without a contrast threshold.
-fn theme() -> Theme {
-    Theme::new(ThemeSpec {
-        min_delta_e: 0.0,
-        roles: BTreeMap::from([
-            (
-                "ink".into(),
-                Role {
-                    color: Color::new(0, 0, 0),
-                    pattern: None,
-                },
-            ),
-            (
-                "paper".into(),
-                Role {
-                    color: Color::new(255, 255, 255),
-                    pattern: None,
-                },
-            ),
-        ]),
-    })
-    .unwrap()
-}
+const THEME: ThemeFixture = ThemeFixture {
+    ink: "#000000",
+    min_delta_e: 0.0,
+    ..DEFAULT
+};
 
 /// Parses a namespaced asset containing the given drawing.
 fn asset(drawing: &str) -> SvgAsset {
@@ -200,7 +183,7 @@ fn transformed_anchors_and_shape_bounds_are_in_asset_coordinates() {
 #[test]
 fn theme_rejects_bad_thresholds_names_and_indistinct_roles() {
     for threshold in [-1.0, f64::INFINITY, f64::NAN] {
-        let mut specification = theme().spec().clone();
+        let mut specification = THEME.build().spec().clone();
         specification.min_delta_e = threshold;
         assert!(matches!(
             Theme::new(specification),
@@ -208,7 +191,7 @@ fn theme_rejects_bad_thresholds_names_and_indistinct_roles() {
         ));
     }
     for name in ["", "Ink", "2ink", "bad name"] {
-        let mut specification = theme().spec().clone();
+        let mut specification = THEME.build().spec().clone();
         specification
             .roles
             .insert(name.into(), specification.roles["ink"]);
@@ -217,7 +200,7 @@ fn theme_rejects_bad_thresholds_names_and_indistinct_roles() {
             Err(ThemeError::InvalidName(name.into()))
         );
     }
-    let mut specification = theme().spec().clone();
+    let mut specification = THEME.build().spec().clone();
     specification.min_delta_e = 1.0;
     specification
         .roles
@@ -238,7 +221,7 @@ fn theme_rejects_bad_thresholds_names_and_indistinct_roles() {
 
 #[test]
 fn paint_resolution_distinguishes_patterns_strokes_and_tints() {
-    let mut specification = theme().spec().clone();
+    let mut specification = THEME.build().spec().clone();
     for (name, pattern) in [
         ("dots_1", Pattern::Dots),
         ("hatch-2", Pattern::Hatch),
@@ -332,7 +315,7 @@ fn colour_serialization_preserves_channels_and_rejects_non_hex_input() {
 
 #[test]
 fn scene_errors_identify_invalid_instances_states_parts_and_spans() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
     for identifier in ["", "UPPER", "1box", "box_name", "ov", "ov123"] {
@@ -417,7 +400,7 @@ impl Animation for RequiredAnimation {
 
 #[test]
 fn animation_requirements_report_missing_targets_and_anchors() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
     for (requirements, targets, expected) in [
@@ -467,7 +450,7 @@ fn animation_requirements_report_missing_targets_and_anchors() {
 
 #[test]
 fn styles_resolve_slots_and_diagnostics_identify_unbound_content() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\" style=\"fill:slot:sample;stroke:none;stroke-width:2\"/><text>{missing}</text><text>{missing}</text>"));
     let built = scene(&registry, &palette)
@@ -773,7 +756,7 @@ fn xml_edits_and_serialization_preserve_namespaces_and_escaping() {
 
 #[test]
 fn state_differences_distinguish_asset_opacity_slots_and_parts() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
     let before = scene(&registry, &palette)
@@ -856,7 +839,7 @@ impl Animation for InvalidChannel {
 
 #[test]
 fn custom_animation_channels_reject_nonexistent_destinations() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
     for (path, expected) in [
@@ -904,7 +887,7 @@ fn placeholder() -> svgoat::PlaceholderSpec {
 
 #[test]
 fn anchored_dials_report_placement_and_clamp_their_needles() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset(
         "box",
@@ -1006,7 +989,7 @@ impl Animation for ParameterMotion {
 
 #[test]
 fn custom_motion_parameters_drive_all_variadic_targets_and_report_locations() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
     registry.register_animation("motion", ParameterMotion);
@@ -1069,7 +1052,7 @@ fn custom_motion_parameters_drive_all_variadic_targets_and_report_locations() {
 
 #[test]
 fn patterned_fills_include_only_referenced_definitions() {
-    let mut specification = theme().spec().clone();
+    let mut specification = THEME.build().spec().clone();
     specification.roles.get_mut("ink").unwrap().pattern = Some(Pattern::Hatch);
     specification.roles.get_mut("paper").unwrap().pattern = Some(Pattern::Dots);
     let palette = Theme::new(specification).unwrap();
@@ -1132,7 +1115,7 @@ fn point_distance_avoids_overflow_for_large_finite_coordinates() {
 #[cfg(feature = "render")]
 #[test]
 fn storyboard_png_preserves_sheet_dimensions_and_scene_pixels() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset(
         "box",
@@ -1192,7 +1175,7 @@ fn hidden_named(element: &Element, name: &str, hidden: bool) -> Option<bool> {
 
 #[test]
 fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset(
         "box",
@@ -1261,7 +1244,7 @@ fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
 
 #[test]
 fn overlay_order_changes_are_reported_in_both_directions() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset(
         "box",
@@ -1344,7 +1327,7 @@ impl Animation for HiddenParent {
 
 #[test]
 fn hidden_parents_hide_their_overlays_and_report_never_visible() {
-    let palette = theme();
+    let palette = THEME.build();
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
     registry.register_animation("hide", HiddenParent);

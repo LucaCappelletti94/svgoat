@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 use svgoat::diagnostic::DiagnosticCode;
 use svgoat::geom::Point;
 use svgoat::scene::DisplayStyle;
 use svgoat::state::DifferenceKind;
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
     AnimError, Animation, AnimationContext, Asset, BuildError, InstanceSpec, Join, MismatchPolicy,
@@ -16,6 +16,7 @@ use svgoat::{
     Requirements, Scene, SceneBuilder, SequenceBuilder, SvgAsset, TargetPath, TargetReq, Theme,
     Value, Values,
 };
+use svgoat_test_support::css::{keyframes_of, transform_rule};
 
 const JAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" data-default-state="open">
   <defs><clipPath id="inner"><rect x="4" y="12" width="32" height="46"/></clipPath></defs>
@@ -31,22 +32,10 @@ const PANEL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 1
 
 const BAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="orange"/></svg>"#;
 
-fn theme() -> Theme {
-    let role = |hex: &str| Role {
-        color: hex.parse().unwrap(),
-        pattern: None,
-    };
-    let roles = BTreeMap::from([
-        ("ink".to_owned(), role("#1A1A1A")),
-        ("paper".to_owned(), role("#FFFFFF")),
-        ("fluid".to_owned(), role("#56B4E9")),
-    ]);
-    Theme::new(ThemeSpec {
-        min_delta_e: 10.0,
-        roles,
-    })
-    .unwrap()
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[("fluid", "#56B4E9", None)],
+    ..DEFAULT
+};
 
 fn registry() -> svgoat::Registry {
     let mut registry = svgoat::Registry::standard();
@@ -64,7 +53,7 @@ fn jar(at: [f64; 2]) -> InstanceSpec {
 
 #[test]
 fn moving_jar_compiles_to_keyframes_and_reports_states() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let built = SceneBuilder::new("s1", VIEW, Duration::from_secs(4), &registry, &theme)
         .caption("S1", "Jar moves right")
         .instance_spec(jar([100.0, 250.0]))
@@ -104,7 +93,7 @@ fn moving_jar_compiles_to_keyframes_and_reports_states() {
 
 #[test]
 fn colours_outside_the_theme_fail() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let error = SceneBuilder::new("s", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance("thing", "bad", [5.0, 10.0])
         .build();
@@ -113,7 +102,7 @@ fn colours_outside_the_theme_fail() {
 
 #[test]
 fn unknown_names_and_missing_parts_fail() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let builder = || SceneBuilder::new("s", VIEW, Duration::from_secs(1), &registry, &theme);
     assert!(matches!(
         builder().instance("x", "nope", [0.0, 0.0]).build(),
@@ -148,7 +137,7 @@ fn unknown_names_and_missing_parts_fail() {
 
 #[test]
 fn warnings_for_bounds_conflicts_slots_and_placeholders() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let values = Values::new().with("set.speed", Value::Number(1200.0));
     let built = SceneBuilder::new("s", VIEW, Duration::from_secs(3), &registry, &theme)
         .values(&values)
@@ -219,7 +208,7 @@ fn turning_out_of_bounds(
     declare: fn(InstanceSpec) -> InstanceSpec,
     turn: Option<(f64, f64)>,
 ) -> bool {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let seconds = u64::try_from(path.len()).unwrap().max(3);
     let mut scene = SceneBuilder::new(
         "bounds",
@@ -329,7 +318,7 @@ fn entrances_and_exits_may_wait_unseen_past_the_frame() {
         [-1.77, -1.77],
         -45.0,
     );
-    let theme = theme();
+    let theme = THEME.build();
     for (drawing, unseen, rotate) in [padded, cornered] {
         let mut registry = registry();
         registry.register_asset("drawing", SvgAsset::parse(drawing).unwrap());
@@ -374,13 +363,19 @@ fn entrances_and_exits_read_from_scene_files() {
 fn painted_warning(drawing: &str, instance: InstanceSpec) -> bool {
     let mut registry = registry();
     registry.register_asset("drawing", SvgAsset::parse(drawing).unwrap());
-    SceneBuilder::new("ink", VIEW, Duration::from_secs(1), &registry, &theme())
-        .instance_spec(instance)
-        .build()
-        .unwrap()
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
+    SceneBuilder::new(
+        "ink",
+        VIEW,
+        Duration::from_secs(1),
+        &registry,
+        &THEME.build(),
+    )
+    .instance_spec(instance)
+    .build()
+    .unwrap()
+    .diagnostics
+    .iter()
+    .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
 }
 
 #[test]
@@ -736,11 +731,16 @@ fn painted_bounds_use_stock_person_view_box() {
         for position in [[200.0, 299.0], [369.0, 200.0]] {
             let mut instance = InstanceSpec::new("person", "person", position);
             instance.state = Some(state.into());
-            let built =
-                SceneBuilder::new("person", VIEW, Duration::from_secs(1), &registry, &theme())
-                    .instance_spec(instance)
-                    .build()
-                    .unwrap();
+            let built = SceneBuilder::new(
+                "person",
+                VIEW,
+                Duration::from_secs(1),
+                &registry,
+                &THEME.build(),
+            )
+            .instance_spec(instance)
+            .build()
+            .unwrap();
             assert!(
                 !built
                     .diagnostics
@@ -968,11 +968,17 @@ fn painted_bounds_compensate_pixel_stroke_width() {
     ));
     let mut registry = registry();
     registry.register_asset("drawing", SvgAsset::parse(drawing).unwrap());
-    let scene = SceneBuilder::new("ink", VIEW, Duration::from_secs(1), &registry, &theme())
-        .instance_spec(InstanceSpec::new("drawing", "drawing", [200.0, 5.0]).scale(4.0))
-        .build()
-        .unwrap()
-        .output;
+    let scene = SceneBuilder::new(
+        "ink",
+        VIEW,
+        Duration::from_secs(1),
+        &registry,
+        &THEME.build(),
+    )
+    .instance_spec(InstanceSpec::new("drawing", "drawing", [200.0, 5.0]).scale(4.0))
+    .build()
+    .unwrap()
+    .output;
     assert_eq!(line_widths(&scene.timeline().root), ["2"]);
 }
 
@@ -1033,7 +1039,7 @@ fn painted_bounds_include_rotated_rectangle_miters() {
 
 #[test]
 fn sequences_fade_on_mismatch_or_refuse() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let first = SceneBuilder::new("a", VIEW, Duration::from_secs(3), &registry, &theme)
         .instance_spec(jar([100.0, 250.0]))
         .step(
@@ -1089,7 +1095,7 @@ fn sequences_fade_on_mismatch_or_refuse() {
 
 #[test]
 fn a_part_carried_in_empty_fills_again() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let drained = SceneBuilder::new("drain", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(jar([100.0, 250.0]))
         .step("drain", &["jar"], 0.0, 2.0, Params::new().with("to", 0.0))
@@ -1116,7 +1122,7 @@ fn a_part_carried_in_empty_fills_again() {
 
 #[test]
 fn declared_part_pose_continues_a_drained_scene() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let drained = SceneBuilder::new("drain", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(jar([100.0, 250.0]))
         .step("drain", &["jar"], 0.0, 2.0, Params::new().with("to", 0.4))
@@ -1199,7 +1205,7 @@ fn turned_jar_scene(registry: &svgoat::Registry, theme: &Theme) -> svgoat::Stand
 
 #[test]
 fn continuation_starts_from_the_exit_state_with_its_cast_edits() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let previous = turned_jar_scene(&registry, &theme);
     let next = SceneBuilder::new("b", VIEW, Duration::from_secs(2), &registry, &theme)
         .continues(&previous)
@@ -1260,7 +1266,7 @@ fn continuation_starts_from_the_exit_state_with_its_cast_edits() {
 
 #[test]
 fn continuation_preserves_a_draw_only_part_pose() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let previous = SceneBuilder::new("a", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(jar([100.0, 250.0]).part(
             "liquid",
@@ -1292,7 +1298,7 @@ fn continuation_preserves_a_draw_only_part_pose() {
 
 #[test]
 fn join_comparison_reports_a_draw_only_part_difference() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let previous = SceneBuilder::new("a", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(jar([100.0, 250.0]).part(
             "liquid",
@@ -1318,7 +1324,7 @@ fn join_comparison_reports_a_draw_only_part_difference() {
 #[cfg(feature = "render")]
 #[test]
 fn continuation_first_frame_matches_the_previous_last_frame() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let previous = turned_jar_scene(&registry, &theme);
     let next = SceneBuilder::new("b", VIEW, Duration::from_secs(2), &registry, &theme)
         .continues(&previous)
@@ -1333,7 +1339,7 @@ fn continuation_first_frame_matches_the_previous_last_frame() {
 
 #[test]
 fn continuation_needs_its_predecessor_and_removes_only_inherited_instances() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let previous = turned_jar_scene(&registry, &theme);
     let mut spec = SceneBuilder::new("b", VIEW, Duration::from_secs(1), &registry, &theme)
         .continues(&previous)
@@ -1368,7 +1374,7 @@ fn continuation_needs_its_predecessor_and_removes_only_inherited_instances() {
 
 #[test]
 fn cuts_join_any_scenes_without_comparing_or_fading() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = |id: &str, at: [f64; 2]| -> Arc<dyn Scene> {
         Arc::new(
             SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)
@@ -1403,7 +1409,7 @@ fn cuts_join_any_scenes_without_comparing_or_fading() {
 
 #[test]
 fn placeholder_displays_and_indicators_take_part_in_joins() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let fast = Values::new().with("set.speed", Value::Number(1200.0));
     let slow = Values::new().with("set.speed", Value::Number(900.0));
     let readout = |id: &str, values: &Values| -> Arc<dyn Scene> {
@@ -1536,7 +1542,7 @@ impl Animation for Tag {
 fn skew_overlay_drawing_and_drawing_order_take_part_in_joins() {
     let mut registry = registry();
     registry.register_animation("tag", Tag);
-    let theme = theme();
+    let theme = THEME.build();
     let tagged = |id: &str, skew: f64, lid: &str| -> Arc<dyn Scene> {
         let params = Params::new().with("skew", skew).with("lid", lid);
         Arc::new(
@@ -1629,7 +1635,7 @@ fn names_and_references(svg: &str) -> (BTreeMap<String, usize>, Vec<String>) {
 
 #[test]
 fn renders_on_one_page_share_no_ids_classes_or_keyframes() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let build = |identifier: &str| {
         SceneBuilder::new(identifier, VIEW, Duration::from_secs(2), &registry, &theme)
             .instance_spec(jar([100.0, 250.0]))
@@ -1678,7 +1684,7 @@ fn role_paints_follow_page_variables_over_theme_fallbacks() {
         SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="role:fluid" stroke="role:ink/35" style="stroke-width:2;fill-opacity:0.5"/><circle r="2" style="fill:role:paper"/></svg>"#)
             .unwrap(),
     );
-    let theme = theme();
+    let theme = THEME.build();
     let svg = SceneBuilder::new("swatch", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance("chip", "swatch", [50.0, 50.0])
         .build()
@@ -1697,7 +1703,7 @@ fn role_paints_follow_page_variables_over_theme_fallbacks() {
 
 #[test]
 fn scene_builders_reject_unsafe_render_identifiers() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for identifier in [
         "",
         "intro.v2",
@@ -1720,7 +1726,7 @@ fn scene_builders_reject_unsafe_render_identifiers() {
 
 #[test]
 fn sequence_builders_reject_unsafe_render_identifiers() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = Arc::new(
         SceneBuilder::new("intro-v2", VIEW, Duration::from_secs(1), &registry, &theme)
             .build()
@@ -1749,7 +1755,7 @@ fn sequence_builders_reject_unsafe_render_identifiers() {
 
 #[test]
 fn hyphenated_scene_and_instance_names_remain_distinct() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let mut seen = BTreeMap::new();
     for (scene, instance) in [("s1", "pour-jar"), ("s1-pour", "jar")] {
         let svg = SceneBuilder::new(scene, VIEW, Duration::from_secs(2), &registry, &theme)
@@ -1785,7 +1791,7 @@ fn asset_style_paints_override_presentation_paints() {
         "swatch",
         SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="role:ink" style="fill:role:paper"/></svg>"#).unwrap(),
     );
-    let theme = theme();
+    let theme = THEME.build();
     let svg = SceneBuilder::new("swatch", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance("chip", "swatch", [50.0, 50.0])
         .build()
@@ -1804,42 +1810,8 @@ fn asset_style_paints_override_presentation_paints() {
     );
 }
 
-/// The `@keyframes` body driving the element with `id`, found through its animation class.
-fn keyframes_of(svg: &str, id: &str) -> String {
-    let document = roxmltree::Document::parse(svg).unwrap();
-    let element = document
-        .descendants()
-        .find(|node| node.attribute("id") == Some(id))
-        .unwrap_or_else(|| panic!("no `{id}` in {svg}"));
-    let class = element
-        .attribute("class")
-        .unwrap()
-        .split_whitespace()
-        .last()
-        .unwrap();
-    let css = document
-        .descendants()
-        .find(|node| node.has_tag_name(("http://www.w3.org/2000/svg", "style")))
-        .and_then(|node| node.text())
-        .unwrap();
-    let names = css
-        .split(&format!(".{class}{{animation-name:"))
-        .nth(1)
-        .unwrap()
-        .split('}')
-        .next()
-        .unwrap();
-    names
-        .split(',')
-        .map(|name| {
-            let body = css.split(&format!("@keyframes {name}{{")).nth(1).unwrap();
-            body[..=body.find("}}").unwrap()].to_owned()
-        })
-        .collect()
-}
-
 fn travelling(identifier: &str, back: bool, seam: Option<(f64, f64)>) -> svgoat::StandardScene {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let mut builder = SceneBuilder::new(
         identifier,
         VIEW,
@@ -1945,7 +1917,7 @@ fn scenes_that_end_where_they_start_loop_without_a_seam() {
     let mut described = serde_json::to_value(&specification).unwrap();
     described["seam"] = serde_json::json!({ "hold": 1.0, "fade": 0.5 });
     specification = serde_json::from_value(described).unwrap();
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let seamed = SceneBuilder::from_spec(specification, &registry, &theme)
         .build()
         .unwrap()
@@ -1958,7 +1930,7 @@ fn scenes_that_end_where_they_start_loop_without_a_seam() {
 
 #[test]
 fn relative_round_trips_loop_without_a_seam() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let builder = SceneBuilder::new("round", VIEW, Duration::from_secs(3), &registry, &theme)
         .instance_spec(jar([100.4, 250.0]))
         .step(
@@ -2057,20 +2029,6 @@ fn assert_shifted(
     }
 }
 
-/// What the class rule of the element with `id` sets its transform to.
-fn transform_rule(svg: &str, id: &str) -> String {
-    let document = roxmltree::Document::parse(svg).unwrap();
-    let class = document
-        .descendants()
-        .find(|node| node.attribute("id") == Some(id))
-        .and_then(|node| node.attribute("class"))
-        .and_then(|class| class.split_whitespace().last())
-        .unwrap();
-    let start = format!(".{class}{{transform:");
-    let rule = &svg[svg.find(&start).unwrap() + start.len()..];
-    rule[..rule.find('}').unwrap()].to_owned()
-}
-
 /// Percentage and transform, in SVG attribute syntax, of each keyframe driving the element with
 /// `id`, every part its transform rule reads taken at that keyframe.
 fn keyframe_transforms(svg: &str, id: &str) -> Vec<(String, String)> {
@@ -2114,7 +2072,7 @@ fn keyframe_transforms(svg: &str, id: &str) -> Vec<(String, String)> {
 
 #[test]
 fn parts_under_transformed_groups_pose_and_carry_in_asset_units() {
-    let theme = theme();
+    let theme = THEME.build();
     let mut registry = svgoat::Registry::standard();
     registry.register_asset("plain", SvgAsset::parse(LID_AT_ROOT).unwrap());
     registry.register_asset("grouped", SvgAsset::parse(LID_IN_GROUP).unwrap());
@@ -2170,7 +2128,7 @@ fn parts_under_transformed_groups_pose_and_carry_in_asset_units() {
 
 #[test]
 fn faded_in_scene_stays_opaque_until_matched_join() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let at = |id: &str, position: f64| -> Arc<dyn Scene> {
         Arc::new(
             SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)

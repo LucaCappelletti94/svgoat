@@ -1,8 +1,8 @@
 //! Camera entry framings, steps, frame-unit strokes and joins.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use svgoat_test_support::theme::DEFAULT as THEME;
 
 use svgoat::camera::{CAMERA_ID, FOLLOW_ID};
 use svgoat::compile::{self, CAPTION_CLASS};
@@ -10,7 +10,6 @@ use svgoat::gallery::{Gallery, GalleryConfig};
 use svgoat::manifest::Manifest;
 use svgoat::playlist::{Entrance, Playlist};
 use svgoat::state::{CameraState, DifferenceKind};
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::time::Easing;
 use svgoat::timeline::Pose;
 use svgoat::{
@@ -37,21 +36,6 @@ const ITEM: Point = Point::new(100.0, 190.0);
 
 /// `anchor-focus` of `pin` placed at `[300, 100]`.
 const FOCUS: Point = Point::new(295.0, 85.0);
-
-fn theme() -> Theme {
-    let role = |hex: &str| Role {
-        color: hex.parse().unwrap(),
-        pattern: None,
-    };
-    Theme::new(ThemeSpec {
-        min_delta_e: 10.0,
-        roles: BTreeMap::from([
-            ("ink".to_owned(), role("#1A1A1A")),
-            ("paper".to_owned(), role("#FFFFFF")),
-        ]),
-    })
-    .unwrap()
-}
 
 fn registry() -> Registry {
     let mut registry = Registry::standard();
@@ -96,7 +80,7 @@ fn camera(x: f64, y: f64, zoom: f64) -> CameraState {
 
 #[test]
 fn a_scene_opens_on_its_framing_and_clips_its_content_to_the_frame() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let framed = builder(&registry, &theme)
         .camera("item", 2.0)
         .build()
@@ -128,7 +112,7 @@ fn a_scene_opens_on_its_framing_and_clips_its_content_to_the_frame() {
 
 #[test]
 fn a_camera_step_travels_its_via_points_to_frame_its_target() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let moved = builder(&registry, &theme)
         .step(
             "camera",
@@ -159,7 +143,7 @@ fn a_camera_step_travels_its_via_points_to_frame_its_target() {
 
 #[test]
 fn a_follow_keeps_the_offset_its_target_starts_with() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for (framed, offset) in [
         ("item", Point::new(0.0, 0.0)),
         ("pin", Point::new(195.0, -105.0)),
@@ -210,7 +194,7 @@ fn stroke_widths(svg: &str) -> Vec<f64> {
 
 #[test]
 fn scaled_instance_overlays_keep_scene_stroke_widths() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(svgoat::InstanceSpec::new("item", "box", [100.0, 200.0]).scale(2.0))
         .step("pulse", &["item"], 0.0, 2.0, Params::new())
@@ -224,7 +208,7 @@ fn scaled_instance_overlays_keep_scene_stroke_widths() {
 
 #[test]
 fn strokes_keep_their_scene_width_under_instance_scale_and_zoom() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scaled = |zoom: f64| {
         SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
             .instance_spec(svgoat::InstanceSpec::new("item", "box", [100.0, 200.0]).scale(2.0))
@@ -281,7 +265,7 @@ fn rect_stroke(svg: &str, id: &str) -> (f64, bool) {
 
 #[test]
 fn strokes_that_follow_the_size_grow_with_the_instance_and_the_zoom() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(
             svgoat::InstanceSpec::new("small", "box", [100.0, 200.0])
@@ -314,7 +298,7 @@ fn strokes_that_follow_the_size_grow_with_the_instance_and_the_zoom() {
 
 #[test]
 fn what_rides_on_a_size_following_instance_keeps_its_own_strokes() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(
             svgoat::InstanceSpec::new("pin", "pin", [100.0, 200.0])
@@ -353,7 +337,7 @@ fn what_rides_on_a_size_following_instance_keeps_its_own_strokes() {
 
 #[test]
 fn the_caption_stays_still_while_the_camera_moves() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder(&registry, &theme)
         .caption("S1", "Framed")
         .step(
@@ -377,7 +361,7 @@ fn the_caption_stays_still_while_the_camera_moves() {
 
 #[test]
 fn a_continued_scene_keeps_the_framing_unless_it_names_its_own() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let previous = builder(&registry, &theme)
         .step(
             "camera",
@@ -420,7 +404,7 @@ fn a_continued_scene_keeps_the_framing_unless_it_names_its_own() {
 
 #[test]
 fn camera_steps_need_one_target_a_positive_zoom_and_no_overlap() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let failure = |steps: &[(&[&str], f64, f64, Params)]| {
         let mut scene = builder(&registry, &theme);
         for (targets, start, end, params) in steps {
@@ -508,7 +492,7 @@ fn pair(registry: &Registry, theme: &Theme, zoom: f64) -> (Arc<StandardScene>, A
 
 #[test]
 fn a_camera_join_moves_the_framing_between_scenes() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (first, second) = pair(&registry, &theme, 2.0);
     let built = SequenceBuilder::new("loop")
         .scene(first.clone())
@@ -573,7 +557,7 @@ fn a_camera_join_moves_the_framing_between_scenes() {
 
 #[test]
 fn a_late_camera_step_holds_the_framing_until_it_starts() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let late = builder(&registry, &theme)
         .step(
             "camera",
@@ -599,7 +583,7 @@ fn a_late_camera_step_holds_the_framing_until_it_starts() {
 
 #[test]
 fn a_camera_step_to_the_framing_it_holds_stays_put() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let still = builder(&registry, &theme)
         .camera("item", 2.0)
         .step("camera", &["item"], 0.0, 1.0, Params::new())
@@ -617,7 +601,7 @@ fn a_camera_step_to_the_framing_it_holds_stays_put() {
 
 #[test]
 fn a_camera_join_clip_holds_the_first_frame_of_the_next_scene() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let gone = builder(&registry, &theme)
         .step("fade", &["item"], 0.0, 2.0, Params::new().with("to", 0.0))
         .build()
@@ -662,7 +646,7 @@ fn a_camera_join_clip_holds_the_first_frame_of_the_next_scene() {
 
 #[test]
 fn styled_and_pixel_strokes_match_numeric_strokes_during_zoom() {
-    let theme = theme();
+    let theme = THEME.build();
     let render = |width: &str| {
         let mut registry = registry();
         registry.register_asset(
@@ -702,7 +686,7 @@ fn styled_and_pixel_strokes_match_numeric_strokes_during_zoom() {
 
 #[test]
 fn nested_camera_joins_keep_the_outgoing_scene_visible() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (first, second) = pair(&registry, &theme, 2.0);
     let inner = SequenceBuilder::new("inner")
         .scene(first)
@@ -726,7 +710,7 @@ fn nested_camera_joins_keep_the_outgoing_scene_visible() {
 
 #[test]
 fn playlist_camera_clips_move_into_nested_sequences() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (first, second) = pair(&registry, &theme, 2.0);
     let inner = SequenceBuilder::new("inner")
         .scene(second)
@@ -761,7 +745,7 @@ fn stroke_normalisation_preserves_other_units_and_style_properties() {
 
 #[test]
 fn a_camera_join_moves_on_its_easing() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (first, second) = pair(&registry, &theme, 2.0);
     let closing = Easing::CubicBezier(0.65, 0.0, 0.35, 1.0);
     let joined = |easing: &Easing| {
@@ -834,7 +818,7 @@ fn reframe(zoom: f64, fading: &[&str]) -> Reframe {
 
 #[test]
 fn a_reframe_fades_out_switches_and_moves_from_its_framing() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, close) = reframed_pair(&registry, &theme);
     let joined = reframe(2.0, &["pin"]);
     let built = SequenceBuilder::new("closer")
@@ -925,7 +909,7 @@ fn a_reframe_fades_out_switches_and_moves_from_its_framing() {
 
 #[test]
 fn a_reframe_without_fade_out_switches_when_the_outgoing_scene_ends() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, close) = reframed_pair(&registry, &theme);
     let unfaded = SequenceBuilder::new("cut-in")
         .scene(wide)
@@ -944,7 +928,7 @@ fn a_reframe_without_fade_out_switches_when_the_outgoing_scene_ends() {
 
 #[test]
 fn a_reframe_fades_out_instances_of_a_nested_outgoing_sequence() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (_, close) = reframed_pair(&registry, &theme);
     let wide = builder(&registry, &theme)
         .step("fade", &["pin"], 0.0, 2.0, Params::new().with("to", 0.5))
@@ -970,7 +954,7 @@ fn a_reframe_fades_out_instances_of_a_nested_outgoing_sequence() {
 
 #[test]
 fn a_reframe_needs_a_drawable_framing_and_instances_the_outgoing_scene_ends_with() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, close) = reframed_pair(&registry, &theme);
     let attempt = |reframe: Reframe| {
         SequenceBuilder::new("closer")
@@ -1028,7 +1012,7 @@ fn a_reframe_needs_a_drawable_framing_and_instances_the_outgoing_scene_ends_with
 #[cfg(feature = "render")]
 #[test]
 fn a_reframe_seam_compares_the_faded_last_frame_with_the_stated_framing() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, close) = reframed_pair(&registry, &theme);
     let renderer = svgoat::render::Renderer::new();
     let difference = |reframe: Reframe| {
@@ -1103,7 +1087,7 @@ fn gallery_item(built: &svgoat::Built<svgoat::Sequence>, scene: &str) -> String 
 
 #[test]
 fn a_closing_reframe_fades_out_moves_over_the_outgoing_scene_and_switches() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, big) = closing_pair(&registry, &theme);
     let joined = closing(2.0, &["pin"]);
     let built = SequenceBuilder::new("closer")
@@ -1175,7 +1159,7 @@ fn a_closing_reframe_fades_out_moves_over_the_outgoing_scene_and_switches() {
 
 #[test]
 fn a_reframe_with_both_framings_moves_over_each_scene_around_the_switch() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, close) = reframed_pair(&registry, &theme);
     let joined = Reframe {
         to: Some(camera(100.0, 190.0, 2.0)),
@@ -1231,7 +1215,7 @@ fn a_reframe_with_both_framings_moves_over_each_scene_around_the_switch() {
 #[cfg(feature = "render")]
 #[test]
 fn a_closing_reframe_seam_compares_the_closed_in_last_frame_with_the_next_first_frame() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, big) = closing_pair(&registry, &theme);
     let renderer = svgoat::render::Renderer::new();
     let difference = |zoom: f64| {
@@ -1287,7 +1271,7 @@ fn on_screen(scene: &dyn Scene, id: &str, point: Point, time: f64) -> Point {
 
 #[test]
 fn a_dissolve_fades_the_next_scene_in_where_the_closing_camera_shows_it() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, big) = closing_pair(&registry, &theme);
     let joined = dissolving(2.0, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]);
     let built = SequenceBuilder::new("dissolve")
@@ -1377,7 +1361,7 @@ fn a_dissolve_fades_the_next_scene_in_where_the_closing_camera_shows_it() {
 
 #[test]
 fn a_dissolve_leaves_strokes_that_follow_the_size_out_of_its_carrier() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, _) = closing_pair(&registry, &theme);
     let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance_spec(
@@ -1408,7 +1392,7 @@ fn a_dissolve_leaves_strokes_that_follow_the_size_out_of_its_carrier() {
 
 #[test]
 fn a_dissolve_holds_the_caption_of_the_next_scene_until_the_switch() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, _) = closing_pair(&registry, &theme);
     let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
@@ -1448,7 +1432,7 @@ fn a_dissolve_holds_the_caption_of_the_next_scene_until_the_switch() {
 
 #[test]
 fn a_dissolve_needs_a_to_framing_spans_inside_the_move_and_instances_faded_once() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, big) = closing_pair(&registry, &theme);
     let attempt = |reframe: Reframe| {
         SequenceBuilder::new("dissolve")
@@ -1520,7 +1504,7 @@ fn a_dissolve_needs_a_to_framing_spans_inside_the_move_and_instances_faded_once(
 
 #[test]
 fn a_dissolve_warns_of_outgoing_instances_left_painting_in_the_closing_frame() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (_, big) = closing_pair(&registry, &theme);
     let wide = builder(&registry, &theme)
         .instance("glint", "box", [120.0, 200.0])
@@ -1569,7 +1553,7 @@ fn a_dissolve_warns_of_outgoing_instances_left_painting_in_the_closing_frame() {
 #[cfg(feature = "render")]
 #[test]
 fn a_dissolve_seam_compares_the_next_scene_over_what_remains_of_the_outgoing_one() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, big) = closing_pair(&registry, &theme);
     let renderer = svgoat::render::Renderer::new();
     let difference = |reframe: Reframe| {
@@ -1586,7 +1570,7 @@ fn a_dissolve_seam_compares_the_next_scene_over_what_remains_of_the_outgoing_one
 #[cfg(feature = "render")]
 #[test]
 fn a_dissolve_cuts_the_next_scene_at_its_frame_while_it_fades_in() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let (wide, big) = closing_pair(&registry, &theme);
     let parked = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))

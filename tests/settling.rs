@@ -2,16 +2,16 @@
 
 use core::f64::consts::FRAC_PI_2;
 use core::time::Duration;
-use std::collections::BTreeMap;
+use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
+use svgoat_test_support::vessels::{DROPPER, FLASK, TUB};
 
 use svgoat::liquid::{Carried, Liquid, LiquidError, Sediment};
 use svgoat::state::{DifferenceKind, PartState};
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
     AnimError, Animation, AnimationContext, BuildError, Built, InstanceSpec, ParamKind, ParamSpec,
     ParamValue, Params, Point, Rect, Registry, RenderCtx, Requirements, Scene, SceneBuilder,
-    StandardScene, SvgAsset, TargetPath, TargetReq, Theme,
+    StandardScene, SvgAsset, TargetPath, TargetReq,
 };
 
 /// A jar whose inside, 32 by 52, is its `liquid` part when full.
@@ -44,45 +44,16 @@ const CONE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60
 <g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="17" width="32" height="39" fill="slot:liquid" stroke="none"/></g></g>
 </svg>"#;
 
-/// A flask open at its mouth, whose `liquid` part covers [`FLASK_FULL`] of its inside when full.
-const FLASK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 80"><defs><clipPath id="inner"><path d="M14 0H26V20L40 26V80H0V26L14 20Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="40" height="78" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="20" cy="80" r="1"/><circle id="anchor-mouth" cx="20" cy="2" r="1"/><circle id="anchor-pivot" cx="20" cy="50" r="1"/><circle id="anchor-pivot-liquid" cx="20" cy="80" r="1"/></svg>"#;
-
 /// Area of the inside of [`FLASK`] its `liquid` part covers when full.
 const FLASK_FULL: f64 = 40.0 * 54.0 + 26.0 * 6.0 + 12.0 * 18.0;
-
-/// An open tub whose inside, 60 by 38, is its `liquid` part when full.
-const TUB: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"><defs><clipPath id="inner"><path d="M0 0H60V40H0Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="60" height="38" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="30" cy="40" r="1"/><circle id="anchor-mouth" cx="30" cy="2" r="1"/><circle id="anchor-pivot-liquid" cx="30" cy="40" r="1"/></svg>"#;
 
 /// Area of the inside of [`TUB`].
 const TUB_FULL: f64 = 60.0 * 38.0;
 
-/// A dropper drawing up and letting out liquid at its tip.
-const DROPPER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 60"><defs><clipPath id="inner"><path d="M0 0H10V50L6 60H4L0 50Z"/></clipPath></defs><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="0" width="10" height="60" fill="slot:liquid"/></g></g><circle id="anchor-origin" cx="5" cy="60" r="1"/><circle id="anchor-tip" cx="5" cy="60" r="1"/><circle id="anchor-pivot-liquid" cx="5" cy="60" r="1"/></svg>"#;
-
-fn theme() -> Theme {
-    let roles = [
-        ("ink", "#0F172B"),
-        ("paper", "#FFFFFF"),
-        ("liquid", "#7039D0"),
-        ("debris", "#8A6A2A"),
-    ]
-    .into_iter()
-    .map(|(name, color)| {
-        (
-            name.to_owned(),
-            Role {
-                color: color.parse().expect("A color parses."),
-                pattern: None,
-            },
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[("liquid", "#7039D0", None), ("debris", "#8A6A2A", None)],
+    ..MECHANICS
+};
 
 fn registry() -> Registry {
     let mut registry = Registry::standard();
@@ -183,7 +154,7 @@ fn scene(
     steps: &[(&str, &[&str], f64, f64, Params)],
 ) -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let mut builder = SceneBuilder::new(
         "settling",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -552,7 +523,7 @@ fn a_whirled_rotor_grown_from_flat_keeps_its_jar_liquid_finite() {
 #[test]
 fn a_whirl_of_what_is_not_a_target_does_not_build() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let [rotor, jar] = mounted();
     let built = SceneBuilder::new(
         "astray",
@@ -621,7 +592,7 @@ fn a_jar_drawn_wider_clears_its_liquid_as_fast() {
 #[test]
 fn a_spin_about_an_unknown_axis_does_not_build() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let mut builder = SceneBuilder::new(
         "askew",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -819,7 +790,7 @@ fn a_jar_let_go_of_by_a_rotor_that_stopped_keeps_its_liquid_swinging() {
 fn a_continued_scene_starts_with_the_pellet_where_the_last_left_it() {
     let first = scene(3, mounted(), &[spin()]).output;
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let next = SceneBuilder::new(
         "next",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -873,7 +844,7 @@ fn the_layers_lie_in_the_liquid_under_what_the_jar_draws_in_front() {
 #[test]
 fn a_liquid_carrying_all_of_itself_or_sinking_upwards_does_not_build() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     for (carried, expected) in [
         (
             Carried {
@@ -987,7 +958,7 @@ fn a_suspension_poured_into_a_clear_tub_carries_its_solid_into_it() {
     );
     assert_eq!(built.output.entry_state().instances["tub"].carries, None);
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let next = SceneBuilder::new(
         "next",
         Rect::new(0.0, 0.0, 240.0, 240.0),

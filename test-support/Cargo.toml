@@ -1,0 +1,15 @@
+[package]
+name = "svgoat-test-support"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+svgoat = { path = ".." }
+roxmltree = "0.21"
+
+[lints]
+workspace = true

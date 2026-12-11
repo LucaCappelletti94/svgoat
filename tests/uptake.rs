@@ -1,14 +1,13 @@
 //! A liquid takes up the grains of a powder lying under it while it is stirred.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
+use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 
 use svgoat::liquid::{Carried, Extract, Liquid, LiquidError, Uptake};
 use svgoat::state::{DifferenceKind, PartState};
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::{
     BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Rect, Registry, Scene,
-    SceneBuilder, StandardScene, SvgAsset, Theme,
+    SceneBuilder, StandardScene, SvgAsset,
 };
 
 const TUBE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="83 30 74 182" data-tags="container">
@@ -52,31 +51,14 @@ const STIRRING: f64 = 100.0;
 
 const DISCS: [[f64; 2]; 3] = [[120.0, 188.0], [113.5, 175.5], [126.5, 174.5]];
 
-fn theme() -> Theme {
-    let roles = [
-        ("ink", "#0F172B"),
-        ("paper", "#FFFFFF"),
-        ("liquid", "#0084D1"),
-        ("sample", "#009966"),
-        ("extract", "#E17100"),
-    ]
-    .into_iter()
-    .map(|(name, color)| {
-        (
-            name.to_owned(),
-            Role {
-                color: color.parse().expect("A color parses."),
-                pattern: None,
-            },
-        )
-    })
-    .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
+const THEME: ThemeFixture = ThemeFixture {
+    roles: &[
+        ("liquid", "#0084D1", None),
+        ("sample", "#009966", None),
+        ("extract", "#E17100", None),
+    ],
+    ..MECHANICS
+};
 
 fn registry() -> Registry {
     let mut registry = Registry::standard();
@@ -154,7 +136,7 @@ fn filled(
     discs: &[[f64; 2]],
 ) -> Built<StandardScene> {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let tube = InstanceSpec::new("tube", "tube", [120.0, 206.0])
         .part(
             "liquid",
@@ -454,7 +436,7 @@ fn a_liquid_takes_up_no_more_powder_than_it_can_hold() {
 #[test]
 fn a_still_liquid_stating_an_extract_is_drawn_in_its_tint() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let built = SceneBuilder::new(
         "tinted",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -510,7 +492,7 @@ fn tints_apart_at_a_join_are_a_difference_that_names_them() {
 fn a_scene_continuing_the_wet_grind_starts_with_what_the_liquid_took_up() {
     let first = scene(extracting(STIRRED_SECONDS), true).output;
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let next = SceneBuilder::new(
         "next",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -548,7 +530,7 @@ fn a_scene_continuing_the_wet_grind_starts_with_what_the_liquid_took_up() {
 #[test]
 fn a_liquid_that_cannot_take_up_its_mass_does_not_build() {
     let registry = registry();
-    let theme = theme();
+    let theme = THEME.build();
     let uncarried = Liquid {
         carries: None,
         ..extracting(1.0)

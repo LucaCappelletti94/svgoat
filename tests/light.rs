@@ -2,17 +2,16 @@
 //! drawings that mark them, which face their lights however their bodies turn.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
 
 use svgoat::asset::AssetError;
 use svgoat::light::Source;
 use svgoat::state::{DifferenceKind, PartState};
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Prop;
 use svgoat::{
     BuildError, Built, Grains, InstanceSpec, Light, LightError, Mechanics, ParamValue, Params,
     Point, Rect, Registry, RenderCtx, Scene, SceneBuilder, StandardScene, SvgAsset, Theme,
 };
+use svgoat_test_support::theme::MECHANICS as THEME;
 
 /// A tube 48 units wide inside and 132 deep, its wall drawn in its `front`.
 const TUBE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="83 30 74 182">
@@ -91,26 +90,6 @@ const LANTERN_IN_STATE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 /// A grain of radius 1.5 marking no shine.
 const PLAIN_GRAIN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
 <circle id="anchor-origin" cx="20" cy="20" r="1"/><circle cx="20" cy="20" r="1.5" fill="role:ink"/></svg>"#;
-
-fn theme() -> Theme {
-    let roles = [("ink", "#0F172B"), ("paper", "#FFFFFF")]
-        .into_iter()
-        .map(|(name, color)| {
-            (
-                name.to_owned(),
-                Role {
-                    color: color.parse().expect("A color parses."),
-                    pattern: None,
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    Theme::new(ThemeSpec {
-        min_delta_e: 8.0,
-        roles,
-    })
-    .expect("The theme holds.")
-}
 
 fn registry() -> Registry {
     let mut registry = Registry::standard();
@@ -222,7 +201,7 @@ fn dropped(
 
 #[test]
 fn balls_rolling_to_rest_end_with_their_shine_towards_the_light() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = dropped(&registry, &theme, "ball", Some(sun())).output;
     let turns: Vec<f64> = ["ball-0", "ball-1", "ball-2"]
         .iter()
@@ -252,7 +231,7 @@ fn balls_rolling_to_rest_end_with_their_shine_towards_the_light() {
 
 #[test]
 fn a_drawing_marking_no_shine_plays_as_without_a_light() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let lit = dropped(&registry, &theme, "painted-ball", Some(sun())).output;
     let unlit = dropped(&registry, &theme, "painted-ball", None).output;
     assert_eq!(
@@ -263,7 +242,7 @@ fn a_drawing_marking_no_shine_plays_as_without_a_light() {
 
 #[test]
 fn a_mirrored_ball_keeps_its_shine_towards_the_light() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("mirrored", 1.0, &registry, &theme)
         .light(Light::distant("sun", [-1.0, 0.0]))
         .instance("ball", "ball", [120.0, 120.0])
@@ -283,7 +262,7 @@ fn a_mirrored_ball_keeps_its_shine_towards_the_light() {
 
 #[test]
 fn a_light_at_a_place_shines_on_the_side_of_a_body_facing_it() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("lamp", 1.0, &registry, &theme)
         .light(Light::at("lamp", [200.0, 120.0]))
         .instance("ball", "ball", [120.0, 120.0])
@@ -296,7 +275,7 @@ fn a_light_at_a_place_shines_on_the_side_of_a_body_facing_it() {
 
 #[test]
 fn a_ball_is_shaded_on_the_side_away_from_the_light() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("shaded", 1.0, &registry, &theme)
         .light(Light::distant("sun", [1.0, 0.0]))
         .instance("ball", "shaded-ball", [120.0, 120.0])
@@ -317,7 +296,7 @@ fn a_ball_is_shaded_on_the_side_away_from_the_light() {
 
 #[test]
 fn a_candle_lights_a_ball_only_while_it_burns() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("candle", 3.0, &registry, &theme)
         .instance_spec(InstanceSpec::new("candle", "candle", [60.0, 160.0]).state("lit"))
         .instance("ball", "ball", [140.0, 126.0])
@@ -340,7 +319,7 @@ fn a_candle_lights_a_ball_only_while_it_burns() {
 
 #[test]
 fn a_light_step_moves_and_dims_the_light_and_the_shine_follows() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("dawn", 3.0, &registry, &theme)
         .light(sun())
         .instance("ball", "ball", [120.0, 120.0])
@@ -377,7 +356,7 @@ fn a_light_step_moves_and_dims_the_light_and_the_shine_follows() {
 
 #[test]
 fn a_light_step_starting_before_the_last_on_the_same_light_ends_is_refused() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let error = builder("dawn", 3.0, &registry, &theme)
         .light(sun())
         .instance("ball", "ball", [120.0, 120.0])
@@ -408,7 +387,7 @@ fn a_light_step_starting_before_the_last_on_the_same_light_ends_is_refused() {
 
 #[test]
 fn a_continued_scene_keeps_its_lights_and_a_changed_light_is_a_difference() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let first = builder("first", 1.0, &registry, &theme)
         .light(sun())
         .instance("ball", "ball", [120.0, 120.0])
@@ -443,7 +422,7 @@ fn a_continued_scene_keeps_its_lights_and_a_changed_light_is_a_difference() {
 
 #[test]
 fn the_shine_on_a_liquid_stays_on_its_surface_as_its_container_tilts() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("tilted", 3.0, &registry, &theme)
         .light(Light::distant("sun", [0.0, -1.0]))
         .instance_spec(
@@ -488,7 +467,7 @@ fn the_shine_on_a_liquid_stays_on_its_surface_as_its_container_tilts() {
 
 #[test]
 fn every_grain_of_a_mass_gets_its_own_shine_towards_the_light() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("poured", 3.0, &registry, &theme)
         .light(sun())
         .instance_spec(
@@ -530,7 +509,7 @@ fn every_grain_of_a_mass_gets_its_own_shine_towards_the_light() {
 
 #[test]
 fn the_shine_on_a_bending_stalk_follows_its_bent_outline() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("sway", 2.0, &registry, &theme)
         .light(Light::distant("sun", [0.0, -1.0]))
         .instance_spec(
@@ -594,7 +573,7 @@ fn lantern_and_ball<'a>(
 
 #[test]
 fn a_lamp_a_part_carries_shines_on_the_ball_beside_it() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = lantern_and_ball(&registry, &theme, "lantern", Some("lit"))
         .build()
         .expect("The scene builds.")
@@ -605,7 +584,7 @@ fn a_lamp_a_part_carries_shines_on_the_ball_beside_it() {
 
 #[test]
 fn each_shown_shape_of_a_mark_group_is_drawn_with_the_paint_of_the_groups_around_it() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = lantern_and_ball(&registry, &theme, "lantern", Some("lit"))
         .light(sun())
         .build()
@@ -636,7 +615,7 @@ fn each_shown_shape_of_a_mark_group_is_drawn_with_the_paint_of_the_groups_around
 
 #[test]
 fn a_lamp_cut_out_with_its_part_keeps_its_marks_and_shines_in_the_state_it_shone_in() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     for (name, drawing) in [("lamp", LANTERN), ("lamp-in-state", LANTERN_IN_STATE)] {
         let lantern = SvgAsset::parse(drawing).expect("The lantern parses.");
         let lamp = svgoat::asset::cut(&lantern, "lamp")
@@ -694,7 +673,7 @@ fn a_cut_of_a_marked_part_that_is_never_drawn_is_none() {
 
 #[test]
 fn a_shine_squashed_flat_is_not_drawn() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset(
         "flat-ball",
         SvgAsset::parse(&BALL.replace(r#"id="shine""#, r#"id="shine" transform="scale(0 1)""#))
@@ -763,7 +742,7 @@ fn before<'r>(rendered: &'r str, scene: &str, id: &str, n: usize) -> &'r str {
 
 #[test]
 fn a_mark_keeps_the_opacity_and_style_it_is_drawn_with() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     let glint = r#"d="M-3 -0.9Q-2.4 -3.2 0 -3.3" fill="none""#;
     for (name, mark) in [
         (
@@ -815,7 +794,7 @@ fn a_mark_keeps_the_opacity_and_style_it_is_drawn_with() {
 
 #[test]
 fn a_shine_on_a_poured_liquid_keeps_the_paint_of_its_mark_group() {
-    let (mut registry, theme) = (registry(), theme());
+    let (mut registry, theme) = (registry(), THEME.build());
     let tray = TRAY.replace(
         r#"<path id="shine" d="M8 21.5H16" fill="none" stroke="role:paper" stroke-width="1"/>"#,
         r#"<g id="shine" fill="none" stroke="role:paper" stroke-width="1"><path d="M8 21.5H16"/></g>"#,
@@ -860,7 +839,7 @@ fn a_shine_on_a_poured_liquid_keeps_the_paint_of_its_mark_group() {
 
 #[test]
 fn a_scene_light_named_like_a_carried_light_draws_its_own_shine() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("clash", 1.0, &registry, &theme)
         .light(Light::distant("candle-light", [1.0, 0.0]).strength(0.4))
         .instance_spec(InstanceSpec::new("candle", "candle", [60.0, 160.0]).state("lit"))
@@ -884,7 +863,7 @@ fn a_scene_light_named_like_a_carried_light_draws_its_own_shine() {
 
 #[test]
 fn a_light_step_naming_no_light_is_refused() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let error = builder("dawn", 2.0, &registry, &theme)
         .light(sun())
         .step("light", &[], 0.0, 1.0, Params::new().with("strength", 0.2))
@@ -898,7 +877,7 @@ fn a_light_step_naming_no_light_is_refused() {
 
 #[test]
 fn a_scene_light_from_nowhere_stronger_than_full_or_named_twice_is_refused() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let refused = |lights: &[Light]| {
         let scene = lights
             .iter()
@@ -928,7 +907,7 @@ fn a_scene_light_from_nowhere_stronger_than_full_or_named_twice_is_refused() {
 
 #[test]
 fn a_light_step_with_a_bad_param_an_unknown_light_or_a_changed_kind_is_refused() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let refused = |target: &str, params: Params| {
         let error = builder("bad", 2.0, &registry, &theme)
             .light(sun())
@@ -976,7 +955,7 @@ fn a_light_step_with_a_bad_param_an_unknown_light_or_a_changed_kind_is_refused()
 
 #[test]
 fn a_light_moved_onto_the_middle_of_a_ball_leaves_its_shine_dark() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let scene = builder("eclipse", 2.0, &registry, &theme)
         .light(Light::at("lamp", [200.0, 120.0]))
         .instance("ball", "ball", [120.0, 120.0])
@@ -1000,7 +979,7 @@ fn a_light_moved_onto_the_middle_of_a_ball_leaves_its_shine_dark() {
 
 #[test]
 fn a_continued_lamp_kept_in_place_is_the_same_and_one_turned_distant_is_a_difference() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     let first = builder("first", 1.0, &registry, &theme)
         .light(Light::at("lamp", [200.0, 120.0]))
         .build()
@@ -1048,7 +1027,7 @@ fn a_light_at_full_strength_is_written_without_its_strength() {
 
 #[test]
 fn grains_marking_no_shine_or_under_no_light_draw_no_shine() {
-    let (registry, theme) = (registry(), theme());
+    let (registry, theme) = (registry(), THEME.build());
     for (grain, light) in [("plain-grain", Some(sun())), ("grain", None)] {
         let mut scene = builder("poured", 1.0, &registry, &theme)
             .instance_spec(

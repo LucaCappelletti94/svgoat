@@ -1,15 +1,15 @@
 //! Indicator composition contracts.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
 use svgoat::geom::Affine;
-use svgoat::theme::{Role, ThemeSpec};
 use svgoat::timeline::Prop;
 use svgoat::xml::Element;
 use svgoat::{
-    Binding, InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, SvgAsset, Theme,
-    Value, Values,
+    Binding, InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, SvgAsset, Value,
+    Values,
 };
+use svgoat_test_support::css::opacity_keyframes;
+use svgoat_test_support::theme::{DEFAULT, ThemeFixture};
 
 const NAMES: [&str; 9] = [
     "cold", "hot", "shaking", "spinning", "vacuum", "drying", "timer", "done", "hazard",
@@ -17,28 +17,10 @@ const NAMES: [&str; 9] = [
 const BOX: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 40 60"><rect x="10" y="20" width="40" height="60" fill="none" stroke="role:ink"/></svg>"#;
 const CUSTOM: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><text x="6" y="6" fill="role:ink">custom {label}</text><g id="part-hand"><path d="M6 6V1" stroke="role:ink"/></g><circle id="anchor-origin" cx="6" cy="6" r="1"/><circle id="anchor-pivot-hand" cx="6" cy="6" r="1"/></svg>"#;
 
-fn theme() -> Theme {
-    Theme::new(ThemeSpec {
-        min_delta_e: 0.0,
-        roles: BTreeMap::from([
-            (
-                "ink".into(),
-                Role {
-                    color: "#1A1A1A".parse().unwrap(),
-                    pattern: None,
-                },
-            ),
-            (
-                "paper".into(),
-                Role {
-                    color: "#FFFFFF".parse().unwrap(),
-                    pattern: None,
-                },
-            ),
-        ]),
-    })
-    .unwrap()
-}
+const THEME: ThemeFixture = ThemeFixture {
+    min_delta_e: 0.0,
+    ..DEFAULT
+};
 
 fn build(
     name: &str,
@@ -53,7 +35,7 @@ fn build(
         Rect::new(0.0, 0.0, 240.0, 200.0),
         Duration::from_secs(5),
         &registry,
-        &theme(),
+        &THEME.build(),
     )
     .instance("subject", "box", [110.0, 130.0])
     .values(values)
@@ -278,7 +260,7 @@ fn unknown_indicator_drawing_reports_its_name() {
             Rect::new(0.0, 0.0, 240.0, 200.0),
             Duration::from_secs(5),
             &registry,
-            &theme(),
+            &THEME.build(),
         )
         .instance("subject", "box", [110.0, 130.0])
         .step(
@@ -321,7 +303,7 @@ fn timer_colors_face_and_hand_slots_and_preserves_definitions() {
         Rect::new(0.0, 0.0, 240.0, 200.0),
         Duration::from_secs(5),
         &registry,
-        &theme(),
+        &THEME.build(),
     )
     .instance("subject", "box", [110.0, 130.0])
     .step(
@@ -372,7 +354,7 @@ fn flurry(intensity: f64, scale: f64, from: f64, to: f64) -> svgoat::scene::Stan
         Rect::new(0.0, 0.0, 240.0, 200.0),
         Duration::from_secs_f64(to + 1.0),
         &registry,
-        &theme(),
+        &THEME.build(),
     )
     .instance_spec(InstanceSpec::new("subject", "box", [110.0, 130.0]).scale(scale))
     .step(
@@ -494,21 +476,7 @@ fn cold_poster_shows_fixed_flakes_that_the_animation_hides() {
     for identifier in &fixed {
         assert!((opacity(&animated, identifier) - 1.0).abs() < f64::EPSILON);
         assert!(opacity(&frame, identifier).abs() < f64::EPSILON);
-        let class = animated
-            .find(&format!("svgoat-{identifier}"))
-            .unwrap()
-            .get("class")
-            .unwrap()
-            .rsplit(' ')
-            .next()
-            .unwrap()
-            .replacen("svgoat-a", "svgoat-k", 1);
-        let keyframes = svg
-            .as_str()
-            .split(&format!("@keyframes {class}o{{"))
-            .nth(1)
-            .unwrap();
-        let keyframes = &keyframes[..keyframes.find("}}").unwrap()];
+        let keyframes = opacity_keyframes(svg.as_str(), &animated, &format!("svgoat-{identifier}"));
         assert!(
             keyframes
                 .split("opacity:")
@@ -568,7 +536,7 @@ fn cold_paints_the_slots_of_a_swapped_flake_in_its_role() {
         Rect::new(0.0, 0.0, 240.0, 200.0),
         Duration::from_secs(5),
         &registry,
-        &theme(),
+        &THEME.build(),
     )
     .instance("subject", "box", [110.0, 130.0])
     .step(
