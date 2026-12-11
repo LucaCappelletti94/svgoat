@@ -152,14 +152,16 @@ fn middle(scene: &StandardScene, path: &str, time: f64) -> Point {
 fn ending(scene: &StandardScene, id: &str, local: Point) -> Point {
     let state = &scene.exit_state().instances[id];
     let (x, y) = (local.x * state.scale_x, local.y * state.scale_y);
-    let (sin, cos) = state.rotate.to_radians().sin_cos();
+    let (sin, cos) = libm::sincos(state.rotate.to_radians());
     Point::new(x * cos - y * sin, x * sin + y * cos)
 }
 
 /// Angle in degrees between `first` and `second`.
 fn apart(first: Point, second: Point) -> f64 {
-    let turn =
-        (first.x * second.y - first.y * second.x).atan2(first.x * second.x + first.y * second.y);
+    let turn = libm::atan2(
+        first.x * second.y - first.y * second.x,
+        first.x * second.x + first.y * second.y,
+    );
     turn.to_degrees().abs()
 }
 
@@ -449,15 +451,13 @@ fn the_shine_on_a_liquid_stays_on_its_surface_as_its_container_tilts() {
     let surface = scene.timeline().tracks["tray--surface-liquid"]
         .outline_at(3.0)
         .expect("The liquid has an outline.");
-    let (sin, cos) = (-scene.exit_state().instances["tray"].rotate)
-        .to_radians()
-        .sin_cos();
+    let (sin, cos) = libm::sincos((-scene.exit_state().instances["tray"].rotate).to_radians());
     let up = Point::new(sin, -cos);
     let height = |point: Point| point.x * up.x + point.y * up.y;
     let top = surface
         .iter()
         .map(|&corner| height(corner))
-        .fold(f64::MIN, f64::max);
+        .fold(f64::MIN, libm::fmaximum_num);
     let shine = middle(&scene, "tray--shine--sun--0", 3.0);
     assert!(
         (0.0..3.0).contains(&(top - height(shine))),
@@ -494,11 +494,7 @@ fn every_grain_of_a_mass_gets_its_own_shine_towards_the_light() {
     for grain in grains {
         let shine = middle(&scene, &format!("{grain}--shine--sun--0"), 3.0);
         let local = Point::new(shine.x - 20.0, shine.y - 20.0);
-        let (sin, cos) = tracks[grain.as_str()]
-            .pose_at(3.0)
-            .rotate
-            .to_radians()
-            .sin_cos();
+        let (sin, cos) = libm::sincos(tracks[grain.as_str()].pose_at(3.0).rotate.to_radians());
         let seen = Point::new(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
         assert!(
             apart(seen, Point::new(-1.0, -1.0)) < 15.0,

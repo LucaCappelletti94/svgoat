@@ -81,7 +81,10 @@ type Arrangement<'a> = (
 /// Scale fitting `asset` in a demonstration slot.
 fn demo_scale(asset: &dyn svgoat::Asset) -> f64 {
     let bounds = asset.info().view_box;
-    (110.0 / bounds.width).min(160.0 / bounds.height).min(2.0)
+    libm::fminimum_num(
+        libm::fminimum_num(110.0 / bounds.width, 160.0 / bounds.height),
+        2.0,
+    )
 }
 
 /// `asset` at `at` as `id`, every colour slot filled.

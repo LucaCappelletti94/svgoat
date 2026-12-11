@@ -95,12 +95,12 @@ enum Clock<'s> {
 impl Clock<'_> {
     fn at(self, time: f64) -> f64 {
         match self {
-            Self::Until(rested) => time.min(rested),
+            Self::Until(rested) => libm::fminimum_num(time, rested),
             Self::Within(spans) => spans
                 .iter()
                 .take_while(|(start, _)| *start <= time)
                 .last()
-                .map_or(0.0, |&(_, end)| end.min(time)),
+                .map_or(0.0, |&(_, end)| libm::fminimum_num(end, time)),
         }
     }
 }
@@ -301,7 +301,8 @@ impl Pictures {
             }
             let way = self.apart(column, first, second);
             let off = self.apart(column, first, shown);
-            if off < way.min(0.0) - 1.0 || off > way.max(0.0) + 1.0 {
+            if off < libm::fminimum_num(way, 0.0) - 1.0 || off > libm::fmaximum_num(way, 0.0) + 1.0
+            {
                 return false;
             }
             dot += off * way;
@@ -377,7 +378,12 @@ impl Pictures {
 fn held(holds: &[(f64, f64)], from: f64, to: f64) -> f64 {
     holds
         .iter()
-        .map(|&(start, end)| (end.min(to) - start.max(from)).max(0.0))
+        .map(|&(start, end)| {
+            libm::fmaximum_num(
+                libm::fminimum_num(end, to) - libm::fmaximum_num(start, from),
+                0.0,
+            )
+        })
         .sum()
 }
 
@@ -387,7 +393,7 @@ fn joined(mut spans: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
     for (start, end) in spans {
         match out.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            Some(last) if start <= last.1 => last.1 = libm::fmaximum_num(last.1, end),
             _ => out.push((start, end)),
         }
     }
@@ -588,7 +594,7 @@ impl Compositor<'_> {
         let most = amounts
             .iter()
             .map(|&(_, amount)| amount)
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         let rested = amounts.last().map_or(0.0, |&(_, amount)| amount);
         Clock::Until(settled(
             amounts.len(),

@@ -82,7 +82,7 @@ fn stem_swing(timeline: &Timeline) -> f64 {
     let drawn = outline(timeline, "plant--bend-0", 0.0);
     instants(0.0, 3.0, 0.1)
         .map(|instant| apart(&outline(timeline, "plant--bend-0", instant), &drawn))
-        .fold(0.0, f64::max)
+        .fold(0.0, libm::fmaximum_num)
 }
 
 /// Largest distance between the outlines of the stems of `first` and `second` over the scene.
@@ -94,7 +94,7 @@ fn stems_apart(first: &Timeline, second: &Timeline) -> f64 {
                 &outline(second, "plant--bend-0", instant),
             )
         })
-        .fold(0.0, f64::max)
+        .fold(0.0, libm::fmaximum_num)
 }
 
 /// Path data the drawing of `timeline` gives the bent shape `shape` before anything moves.
@@ -137,7 +137,7 @@ fn a_stem_rounded_by_ry_alone_bends_as_one_rounded_by_rx_and_has_no_square_corne
     let nearest = outline(vertical, "plant--bend-0", 0.0)
         .iter()
         .map(|corner| corner.distance(Point::new(117.0, 80.0)))
-        .fold(f64::INFINITY, f64::min);
+        .fold(f64::INFINITY, libm::fminimum_num);
     assert!(
         nearest > 0.5,
         "the outline passes {nearest} from the square corner"
@@ -150,7 +150,9 @@ fn a_stem_drawn_as_an_ellipse_starts_within_the_ellipse_spanning_it_and_bends_fr
     let timeline = scene.timeline();
     let drawn = outline(timeline, "plant--bend-0", 0.0);
     for corner in &drawn {
-        let across = ((corner.x - 120.0) / 3.0).powi(2) + ((corner.y - 150.0) / 70.0).powi(2);
+        let horizontal = (corner.x - 120.0) / 3.0;
+        let vertical = (corner.y - 150.0) / 70.0;
+        let across = horizontal * horizontal + vertical * vertical;
         assert!(
             across <= 1.001,
             "the corner {corner:?} lies outside the ellipse"
@@ -518,7 +520,7 @@ fn a_bar_longer_than_its_cup_is_deep_stands_on_the_floor_out_of_the_mouth() {
         let cup = &scene.timeline().tracks["cup"];
         let swung = instants(0.0, 2.0, 0.1)
             .map(|instant| cup.pose_at(instant).rotate.abs())
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         assert!(swung < 1.0, "held {held}: the cup turns by {swung}");
     }
 }
@@ -679,7 +681,7 @@ fn a_bending_branch_cut_free_bends_on_as_the_piece_and_rests_as_drawn_on_the_pla
     let twig = outline(timeline, "twig--bend-0", 1.0);
     let bent = instants(1.1, 3.0, 0.1)
         .map(|instant| apart(&outline(timeline, "twig--bend-0", instant), &twig))
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(bent > 0.5, "the twig bends {bent} once cut free");
 }
 

@@ -331,6 +331,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -624,6 +630,7 @@ name = "svgoat"
 version = "0.1.0"
 dependencies = [
  "kurbo",
+ "libm",
  "resvg",
  "roxmltree 0.21.2",
  "serde",
@@ -658,6 +665,7 @@ dependencies = [
 name = "svgoat-test-support"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "roxmltree 0.21.2",
  "svgoat",
 ]

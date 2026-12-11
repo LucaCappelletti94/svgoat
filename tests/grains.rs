@@ -227,8 +227,8 @@ fn nearest(heap: &Heap) -> f64 {
     let mut nearest = f64::MAX;
     for (index, one) in heap.grains.iter().enumerate() {
         for other in &heap.grains[index + 1..] {
-            let apart = (one.at[0] - other.at[0]).hypot(one.at[1] - other.at[1]);
-            nearest = nearest.min(apart / ((one.size + other.size) * RADIUS));
+            let apart = libm::hypot(one.at[0] - other.at[0], one.at[1] - other.at[1]);
+            nearest = libm::fminimum_num(nearest, apart / ((one.size + other.size) * RADIUS));
         }
     }
     nearest
@@ -249,7 +249,10 @@ fn height(heap: &Heap) -> f64 {
         .grains
         .iter()
         .fold((f64::MIN, f64::MAX), |(low, high), grain| {
-            (low.max(grain.at[1]), high.min(grain.at[1]))
+            (
+                libm::fmaximum_num(low, grain.at[1]),
+                libm::fminimum_num(high, grain.at[1]),
+            )
         });
     low - high
 }
@@ -319,7 +322,10 @@ fn grains_with_more_friction_heap_higher_and_narrower() {
         let spread = heap
             .grains
             .iter()
-            .map(|grain| (grain.at[0] - across).powi(2))
+            .map(|grain| {
+                let distance = grain.at[0] - across;
+                distance * distance
+            })
             .sum::<f64>()
             / counted(&heap);
         (height(&heap), spread.sqrt())
@@ -397,7 +403,7 @@ fn assert_clear_of_rod(built: &Built<StandardScene>) {
         let on_floor = grain.at[1] + reach > 20.0 - 0.5 * RADIUS;
         let on_grain = heap.grains.iter().any(|other| {
             other.at[1] > grain.at[1]
-                && (other.at[0] - grain.at[0]).hypot(other.at[1] - grain.at[1])
+                && libm::hypot(other.at[0] - grain.at[0], other.at[1] - grain.at[1])
                     < 1.1 * (grain.size + other.size) * RADIUS
         });
         let margin = 1.1 * reach * scale;
@@ -748,12 +754,12 @@ fn a_fine_powder_is_drawn_as_one_surface_whose_area_holds_while_its_beaker_tips(
     let surface = outline
         .iter()
         .map(|corner| corner.y)
-        .fold(f64::MAX, f64::min);
+        .fold(f64::MAX, libm::fminimum_num);
     let highest = heap
         .grains
         .iter()
         .map(|grain| grain.at[1] - grain.size * DUST_RADIUS)
-        .fold(f64::MAX, f64::min);
+        .fold(f64::MAX, libm::fminimum_num);
     assert!(
         (surface - highest).abs() < 2.0 * DUST_RADIUS,
         "the surface lies at {surface}, the highest grain reaches {highest}"
@@ -761,14 +767,20 @@ fn a_fine_powder_is_drawn_as_one_surface_whose_area_holds_while_its_beaker_tips(
     let (left, right) = outline
         .iter()
         .fold((f64::MAX, f64::MIN), |(left, right), corner| {
-            (left.min(corner.x), right.max(corner.x))
+            (
+                libm::fminimum_num(left, corner.x),
+                libm::fmaximum_num(right, corner.x),
+            )
         });
     let (outermost_left, outermost_right) =
         heap.grains
             .iter()
             .fold((f64::MAX, f64::MIN), |(low, high), grain| {
                 let reach = grain.size * DUST_RADIUS;
-                (low.min(grain.at[0] - reach), high.max(grain.at[0] + reach))
+                (
+                    libm::fminimum_num(low, grain.at[0] - reach),
+                    libm::fmaximum_num(high, grain.at[0] + reach),
+                )
             });
     assert!(
         left <= outermost_left + 0.05 && right >= outermost_right - 0.05,
@@ -791,21 +803,21 @@ fn a_powder_in_a_tipped_beaker_reaches_as_high_as_its_highest_grain() {
     )
     .expect("The scene builds.");
     // How high a point of the turned beaker lies in the scene, upwards negative.
-    let (sine, cosine) = 40.0_f64.to_radians().sin_cos();
+    let (sine, cosine) = libm::sincos(40.0_f64.to_radians());
     let down = |x: f64, y: f64| x * sine + y * cosine;
     let outline = last_outline(&built, "dust");
     // The outline runs along the surface and back along the bottom, so corner `index` and
     // corner `len - 1 - index` bound one column, which holds powder where they part.
     let surface = (0..outline.len() / 2)
         .map(|index| (outline[index], outline[outline.len() - 1 - index]))
-        .filter(|(top, bottom)| (top.x - bottom.x).hypot(top.y - bottom.y) > 1e-6)
+        .filter(|(top, bottom)| libm::hypot(top.x - bottom.x, top.y - bottom.y) > 1e-6)
         .map(|(top, _)| down(top.x, top.y))
-        .fold(f64::MAX, f64::min);
+        .fold(f64::MAX, libm::fminimum_num);
     let highest = exit_heap(&built, "dust")
         .grains
         .iter()
         .map(|grain| down(grain.at[0], grain.at[1]) - grain.size * DUST_RADIUS)
-        .fold(f64::MAX, f64::min);
+        .fold(f64::MAX, libm::fminimum_num);
     assert!(
         (surface - highest).abs() < 2.0 * DUST_RADIUS,
         "the surface lies at {surface}, the highest grain reaches {highest}"
@@ -855,7 +867,10 @@ fn reach_at(built: &Built<StandardScene>, id: &str, time: f64) -> (f64, f64) {
         .expect("The track has an outline.")
         .iter()
         .fold((f64::MIN, f64::MAX), |(low, high), corner| {
-            (low.max(corner.y), high.min(corner.y))
+            (
+                libm::fmaximum_num(low, corner.y),
+                libm::fminimum_num(high, corner.y),
+            )
         })
 }
 
@@ -1750,7 +1765,7 @@ fn grains_packed_around_a_body_in_their_container_stay_in_it() {
         .grains
         .iter()
         .map(|grain| grain.at[1])
-        .fold(f64::MIN, f64::max);
+        .fold(f64::MIN, libm::fmaximum_num);
     assert!(lowest < 40.0, "a grain ends at {lowest}, out of the beaker");
 }
 
@@ -1775,7 +1790,11 @@ fn a_heavy_rod_dropped_into_grains_settles_alike_from_nearby_starts() {
             built.output.exit_state().instances["rod"].rotate
         })
         .collect();
-    let spread = turns.iter().fold(f64::MIN, |most, &turn| most.max(turn))
-        - turns.iter().fold(f64::MAX, |least, &turn| least.min(turn));
+    let spread = turns
+        .iter()
+        .fold(f64::MIN, |most, &turn| libm::fmaximum_num(most, turn))
+        - turns
+            .iter()
+            .fold(f64::MAX, |least, &turn| libm::fminimum_num(least, turn));
     assert!(spread < 1.0, "the rod ends turned {turns:?}");
 }

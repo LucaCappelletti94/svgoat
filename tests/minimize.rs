@@ -59,7 +59,7 @@ fn surface(time: f64) -> Vec<Point> {
             let x = f64::from(index) * 5.0;
             Point::new(
                 x,
-                40.0 + 3.0 * (x / 20.0 + 3.0 * time).sin() * (-time).exp(),
+                40.0 + 3.0 * libm::sin(x / 20.0 + 3.0 * time) * libm::exp(-time),
             )
         })
         .collect();
@@ -77,9 +77,11 @@ fn timeline() -> Timeline {
         channels: vec![
             sampled(Prop::TranslateX, 0.0, 80.0, |progress| progress * progress),
             sampled(Prop::TranslateY, 0.0, 10.0, |progress| {
-                (progress * 3.0 * PI).sin() * (1.0 - progress)
+                libm::sin(progress * 3.0 * PI) * (1.0 - progress)
             }),
-            sampled(Prop::Rotate, 0.0, 30.0, |progress| progress.powi(3)),
+            sampled(Prop::Rotate, 0.0, 30.0, |progress| {
+                progress * progress * progress
+            }),
             sampled(Prop::ScaleX, 1.0, 1.5, f64::sqrt),
             sampled(Prop::Opacity, 1.0, 0.2, |progress| progress * progress),
         ],
@@ -312,7 +314,7 @@ fn displacement(drawn: &Affine, expected: &Affine) -> f64 {
         .corners()
         .iter()
         .map(|&corner| drawn.apply(corner).distance(expected.apply(corner)))
-        .fold(0.0, f64::max)
+        .fold(0.0, libm::fmaximum_num)
 }
 
 /// Farthest `drawn` strays from `expected` at any of `times`, as view-box displacement of the
@@ -325,13 +327,14 @@ fn largest_errors(
     let (mut moved, mut bent, mut faded) = (0.0_f64, 0.0_f64, 0.0_f64);
     for time in times {
         let (drawn, expected) = (drawn(time), expected(time));
-        moved = moved
-            .max(displacement(&drawn.item, &expected.item))
-            .max(displacement(&drawn.slide, &expected.slide));
-        faded = faded.max((drawn.opacity - expected.opacity).abs());
+        moved = libm::fmaximum_num(
+            libm::fmaximum_num(moved, displacement(&drawn.item, &expected.item)),
+            displacement(&drawn.slide, &expected.slide),
+        );
+        faded = libm::fmaximum_num(faded, (drawn.opacity - expected.opacity).abs());
         assert_eq!(drawn.surface.len(), expected.surface.len());
         for (drawn, expected) in drawn.surface.iter().zip(&expected.surface) {
-            bent = bent.max(drawn.distance(*expected));
+            bent = libm::fmaximum_num(bent, drawn.distance(*expected));
         }
     }
     (moved, bent, faded)

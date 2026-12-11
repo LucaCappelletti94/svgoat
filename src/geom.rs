@@ -21,7 +21,7 @@ impl Point {
     /// Euclidean distance to `other`.
     #[must_use]
     pub fn distance(self, other: Self) -> f64 {
-        (self.x - other.x).hypot(self.y - other.y)
+        libm::hypot(self.x - other.x, self.y - other.y)
     }
 }
 
@@ -60,10 +60,10 @@ impl Rect {
         let first = iter.next()?;
         let (mut min, mut max) = (first, first);
         for point in iter {
-            min.x = min.x.min(point.x);
-            min.y = min.y.min(point.y);
-            max.x = max.x.max(point.x);
-            max.y = max.y.max(point.y);
+            min.x = libm::fminimum_num(min.x, point.x);
+            min.y = libm::fminimum_num(min.y, point.y);
+            max.x = libm::fmaximum_num(max.x, point.x);
+            max.y = libm::fmaximum_num(max.y, point.y);
         }
         Some(Self::new(min.x, min.y, max.x - min.x, max.y - min.y))
     }
@@ -106,11 +106,16 @@ impl Rect {
     /// Furthest `other` reaches past any edge, zero when it lies inside.
     #[must_use]
     pub fn overhang(&self, other: &Self) -> f64 {
-        (self.x - other.x)
-            .max(other.right() - self.right())
-            .max(self.y - other.y)
-            .max(other.bottom() - self.bottom())
-            .max(0.0)
+        libm::fmaximum_num(
+            libm::fmaximum_num(
+                libm::fmaximum_num(
+                    libm::fmaximum_num(self.x - other.x, other.right() - self.right()),
+                    self.y - other.y,
+                ),
+                other.bottom() - self.bottom(),
+            ),
+            0.0,
+        )
     }
 
     /// Whether the two rectangles share any area.
@@ -163,14 +168,19 @@ impl Affine {
     /// Rotation about the origin, in degrees, clockwise on screen.
     #[must_use]
     pub fn rotate(degrees: f64) -> Self {
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (sin, cos) = libm::sincos(degrees.to_radians());
         Self::from_matrix([cos, sin, -sin, cos, 0.0, 0.0])
     }
 
     /// Horizontal skew, in degrees.
     #[must_use]
     pub fn skew_x(degrees: f64) -> Self {
-        Self::from_matrix([1.0, 0.0, degrees.to_radians().tan(), 1.0, 0.0, 0.0])
+        Self::from_matrix([1.0, 0.0, libm::tan(degrees.to_radians()), 1.0, 0.0, 0.0])
+    }
+
+    /// Vertical skew, in degrees.
+    fn skew_y(degrees: f64) -> Self {
+        Self::from_matrix([1.0, libm::tan(degrees.to_radians()), 0.0, 1.0, 0.0, 0.0])
     }
 
     /// `self` applied after `inner`, as SVG nests `transform="self inner"`.
@@ -203,12 +213,8 @@ impl Affine {
             + cross_horizontal * cross_horizontal
             + cross_vertical * cross_vertical;
         let determinant = self.determinant();
-        sum.midpoint(
-            (sum * sum - 4.0 * determinant * determinant)
-                .max(0.0)
-                .sqrt(),
-        )
-        .sqrt()
+        sum.midpoint(libm::fmaximum_num(sum * sum - 4.0 * determinant * determinant, 0.0).sqrt())
+            .sqrt()
     }
 
     /// Factor by which this transform scales lengths, the square root of the factor by which it
@@ -253,10 +259,18 @@ impl Affine {
     /// Parses an SVG `transform` attribute.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        let parsed: svgtypes::Transform = text.parse().ok()?;
-        Some(Self::from_matrix([
-            parsed.a, parsed.b, parsed.c, parsed.d, parsed.e, parsed.f,
-        ]))
+        use svgtypes::TransformListToken as Token;
+        svgtypes::TransformListParser::from(text).try_fold(Self::default(), |transform, token| {
+            let inner = match token.ok()? {
+                Token::Matrix { a, b, c, d, e, f } => Self::from_matrix([a, b, c, d, e, f]),
+                Token::Translate { tx, ty } => Self::translate(tx, ty),
+                Token::Scale { sx, sy } => Self::scale(sx, sy),
+                Token::Rotate { angle } => Self::rotate(angle),
+                Token::SkewX { angle } => Self::skew_x(angle),
+                Token::SkewY { angle } => Self::skew_y(angle),
+            };
+            Some(transform.then(&inner))
+        })
     }
 }
 
@@ -303,19 +317,21 @@ impl Ellipse {
     /// Distance from the centre to the tangent whose outward normal is the unit `direction`.
     #[must_use]
     pub fn reach(self, direction: Point) -> f64 {
-        (direction.x * direction.x * self.horizontal
-            + 2.0 * direction.x * direction.y * self.cross
-            + direction.y * direction.y * self.vertical)
-            .max(0.0)
-            .sqrt()
+        libm::fmaximum_num(
+            direction.x * direction.x * self.horizontal
+                + 2.0 * direction.x * direction.y * self.cross
+                + direction.y * direction.y * self.vertical,
+            0.0,
+        )
+        .sqrt()
     }
 
     /// Half the width and half the height of the box bounding this ellipse.
     #[must_use]
     pub fn half_extents(self) -> (f64, f64) {
         (
-            self.horizontal.max(0.0).sqrt(),
-            self.vertical.max(0.0).sqrt(),
+            libm::fmaximum_num(self.horizontal, 0.0).sqrt(),
+            libm::fmaximum_num(self.vertical, 0.0).sqrt(),
         )
     }
 }
@@ -496,18 +512,22 @@ pub(crate) fn dot(first: Point, second: Point) -> f64 {
 
 /// Least and greatest projection onto `axis`.
 pub(crate) fn extent(points: impl IntoIterator<Item = Point>, axis: Point) -> (f64, f64) {
-    points
-        .into_iter()
-        .map(|point| dot(point, axis))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
-            (low.min(value), high.max(value))
-        })
+    points.into_iter().map(|point| dot(point, axis)).fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(low, high), value| {
+            (
+                libm::fminimum_num(low, value),
+                libm::fmaximum_num(high, value),
+            )
+        },
+    )
 }
 
 /// The point of the side from `start` to `end` nearest `point`.
 pub(crate) fn nearest_on(point: Point, start: Point, end: Point) -> Point {
     let along = minus(end, start);
-    let fraction = (dot(minus(point, start), along) / dot(along, along).max(1e-24)).clamp(0.0, 1.0);
+    let fraction = (dot(minus(point, start), along) / libm::fmaximum_num(dot(along, along), 1e-24))
+        .clamp(0.0, 1.0);
     plus(start, scaled(along, fraction))
 }
 

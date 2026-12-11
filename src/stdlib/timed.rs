@@ -286,8 +286,14 @@ fn brackets(
         ),
         |(low, high), place| {
             (
-                Point::new(low.x.min(place.x), low.y.min(place.y)),
-                Point::new(high.x.max(place.x), high.y.max(place.y)),
+                Point::new(
+                    libm::fminimum_num(low.x, place.x),
+                    libm::fminimum_num(low.y, place.y),
+                ),
+                Point::new(
+                    libm::fmaximum_num(high.x, place.x),
+                    libm::fmaximum_num(high.y, place.y),
+                ),
             )
         },
     );
@@ -601,13 +607,15 @@ impl Animation for Frame {
                     bracket.place.y - view.y
                 }
             })
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         for (bracket, target) in brackets.into_iter().zip(context.targets()) {
             let drawing = target.asset.info();
             let reach = bracket.scale
                 * target.placement.scale
-                * (drawing.view_box.right() - drawing.origin.x)
-                    .max(drawing.view_box.bottom() - drawing.origin.y);
+                * libm::fmaximum_num(
+                    drawing.view_box.right() - drawing.origin.x,
+                    drawing.view_box.bottom() - drawing.origin.y,
+                );
             let away = Point::new(
                 if bracket.east {
                     view.right() + margin
@@ -1104,7 +1112,7 @@ impl Animation for Wipe {
 
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
         let stroke = required_point(context, "stroke")?;
-        let reach = stroke.x.hypot(stroke.y);
+        let reach = libm::hypot(stroke.x, stroke.y);
         if reach <= 0.0 {
             return Err(AnimError(
                 "needs a `stroke` that leads somewhere".to_owned(),
@@ -1431,7 +1439,7 @@ impl Animation for Cap {
         let (start, end) = (context.start(), context.end());
         let before = context.pose_before(&root, start);
         let away = Point::new(before.translate_x, before.translate_y);
-        let seated = away.x.hypot(away.y) < ON_SEAT;
+        let seated = libm::hypot(away.x, away.y) < ON_SEAT;
         if info.plug {
             let (from, to) = match (self.closing, seated) {
                 (false, _) => (Point::default(), Point::new(0.0, -lift)),
@@ -1520,7 +1528,7 @@ impl<'a> Face<'a> {
             .filter(|part| part.within.as_deref() == Some("grip"))
             .map(|part| {
                 let across = ((part.bounds.center().x - axis) / radius).clamp(-1.0, 1.0);
-                (part.name.as_str(), across.asin().to_degrees())
+                (part.name.as_str(), libm::asin(across).to_degrees())
             })
             .collect();
         if ribs.is_empty() || radius <= 0.0 {
@@ -1535,20 +1543,22 @@ impl<'a> Face<'a> {
     /// `to`, each from where earlier steps left it. A part keeps its drawn width up to the angle of
     /// the outermost part and thins to nothing at the edge.
     fn turn(&self, context: &mut AnimationContext<'_>, sweep: f64, from: f64, to: f64) {
-        let outermost = self
-            .ribs
-            .iter()
-            .fold(0.0_f64, |most, &(_, rest)| most.max(rest.abs()))
-            .to_radians()
-            .cos();
-        let samples = (sweep.abs() / RIB_STEP).ceil().max(1.0);
+        let outermost = libm::cos(
+            self.ribs
+                .iter()
+                .fold(0.0_f64, |most, &(_, rest)| {
+                    libm::fmaximum_num(most, rest.abs())
+                })
+                .to_radians(),
+        );
+        let samples = libm::fmaximum_num((sweep.abs() / RIB_STEP).ceil(), 1.0);
         let lap = |angle: f64| ((angle + 90.0) / 180.0).floor();
         for &(name, rest) in &self.ribs {
             let path = TargetPath::Part(0, name.to_owned());
             let before = context.pose_before(&path, from);
-            let across = (self.radius * rest.to_radians().sin() + before.translate_x)
+            let across = (self.radius * libm::sin(rest.to_radians()) + before.translate_x)
                 .clamp(-self.radius, self.radius);
-            let first = (across / self.radius).asin().to_degrees();
+            let first = libm::asin(across / self.radius).to_degrees();
             let width_before = if before.scale_x.abs() > f64::EPSILON {
                 before.scale_x
             } else {
@@ -1588,10 +1598,10 @@ impl<'a> Face<'a> {
                 }
                 let facing = (turned - lap(turned) * 180.0).to_radians();
                 let time = from + (to - from) * progress;
-                along.push(Key::new(time, self.radius * facing.sin() - across));
+                along.push(Key::new(time, self.radius * libm::sin(facing) - across));
                 width.push(Key::new(
                     time,
-                    (facing.cos() / outermost).min(1.0) / width_before,
+                    libm::fminimum_num(libm::cos(facing) / outermost, 1.0) / width_before,
                 ));
                 previous = progress;
             }

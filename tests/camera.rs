@@ -136,8 +136,8 @@ fn a_camera_step_travels_its_via_points_to_frame_its_target() {
     assert!((halfway - 1.5).abs() < 1e-6, "{halfway}");
     let closest = (0..=200)
         .map(|index| framing(&moved, f64::from(index) / 100.0).0)
-        .map(|centre| (centre.x - 250.0).hypot(centre.y - 100.0))
-        .fold(f64::INFINITY, f64::min);
+        .map(|centre| libm::hypot(centre.x - 250.0, centre.y - 100.0))
+        .fold(f64::INFINITY, libm::fminimum_num);
     assert!(closest < 0.5, "{closest}");
 }
 

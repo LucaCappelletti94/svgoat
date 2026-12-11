@@ -75,7 +75,7 @@ pub(crate) fn ground(
     let mut outline: Vec<Point> = hulls.iter().flatten().copied().collect();
     convex_hull(&mut outline);
     let rims: f64 = radii.into_iter().map(|radius| TAU * radius).sum();
-    toughness * ((rims - perimeter(&outline)) / 2.0).max(0.0)
+    toughness * libm::fmaximum_num((rims - perimeter(&outline)) / 2.0, 0.0)
 }
 
 /// The cell of `outline` nearer `seeds[own]` than any other seed.
@@ -91,7 +91,7 @@ fn cell(seeds: &[Point], own: usize, outline: &[Point]) -> Vec<Point> {
 /// Clips a cell against the next seed in seed order.
 fn clip_cell(kept: &mut Vec<Point>, centre: Point, seed: Point, own: bool) {
     let normal = Point::new(centre.x - seed.x, centre.y - seed.y);
-    if own || normal.x.hypot(normal.y) < 1e-12 || kept.len() < 3 {
+    if own || libm::hypot(normal.x, normal.y) < 1e-12 || kept.len() < 3 {
         return;
     }
     let middle = Point::new(
@@ -124,11 +124,13 @@ pub(crate) fn split(
     let painted = |cell: &[Point]| painted_within(hulls, cell);
     let total = painted(&outline);
     let least = fracture.smallest * fracture.smallest;
-    let reach = outline
-        .iter()
-        .map(|corner| corner.distance(impact))
-        .fold(0.0, f64::max)
-        .max(1e-12);
+    let reach = libm::fmaximum_num(
+        outline
+            .iter()
+            .map(|corner| corner.distance(impact))
+            .fold(0.0, libm::fmaximum_num),
+        1e-12,
+    );
     let fan: Vec<[Point; 3]> = (1..outline.len() - 1)
         .map(|index| [outline[0], outline[index], outline[index + 1]])
         .collect();

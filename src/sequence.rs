@@ -240,7 +240,7 @@ impl Reframe {
         instances
             .iter()
             .filter(|(id, instance)| {
-                let painted = instance.bounds.width.max(instance.bounds.height) * framing.zoom;
+                let painted = libm::fmaximum_num(instance.bounds.width, instance.bounds.height) * framing.zoom;
                 painted >= 0.5 && instance.bounds.intersects(&frame) && !faded(id)
             })
             .map(|(id, _)| Diagnostic {

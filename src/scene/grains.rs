@@ -238,10 +238,10 @@ fn packed_in(
         f64::NEG_INFINITY,
     );
     for corner in corners {
-        left = left.min(corner.x);
-        right = right.max(corner.x);
-        top = top.min(corner.y);
-        bottom = bottom.max(corner.y);
+        left = libm::fminimum_num(left, corner.x);
+        right = libm::fmaximum_num(right, corner.x);
+        top = libm::fminimum_num(top, corner.y);
+        bottom = libm::fmaximum_num(bottom, corner.y);
     }
     let middle = f64::midpoint(left, right);
     let rise = radius * 3.0_f64.sqrt();
@@ -284,7 +284,7 @@ fn packed_in(
 /// Centres of `count` discs of `radius` packed in rows as tightly as a disc meets six others, as
 /// many in each row as there are rows, the packing centred on `centre`.
 fn packed_around(centre: Point, radius: f64, count: u32) -> Vec<Point> {
-    let across = f64::from(count).sqrt().ceil().max(1.0);
+    let across = libm::fmaximum_num(f64::from(count).sqrt().ceil(), 1.0);
     let rows = (f64::from(count) / across).ceil();
     let rise = radius * 3.0_f64.sqrt();
     let width = 2.0 * radius * (across - 1.0) + if rows > 1.0 { radius } else { 0.0 };
@@ -411,7 +411,7 @@ fn columns_across(corners: &[Point], radius: f64) -> usize {
     let reach = corners
         .iter()
         .flat_map(|one| corners.iter().map(move |other| one.distance(*other)))
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     ((reach / (2.0 * COLUMN_GRAINS * radius)).ceil() as usize)
         .clamp(*COLUMNS.start(), *COLUMNS.end())
 }
@@ -427,7 +427,7 @@ fn column_spans(inside: &[Point], middles: &[f64]) -> Vec<(f64, f64)> {
                 let end = inside[(index + 1) % inside.len()];
                 if (start.x <= x) != (end.x <= x) {
                     let y = start.y + (end.y - start.y) * (x - start.x) / (end.x - start.x);
-                    span = (span.0.min(y), span.1.max(y));
+                    span = (libm::fminimum_num(span.0, y), libm::fmaximum_num(span.1, y));
                 }
             }
             span
@@ -454,14 +454,15 @@ fn reaches(
     let mut edges: Vec<Option<(f64, usize)>> = vec![None; columns];
     for (disc, &(centre, radius)) in grains.iter().enumerate() {
         debug_assert!(centre.x.is_finite(), "a grain lies at {centre:?}");
-        let reach = radius.max(width / 2.0);
-        let first = ((centre.x - reach - left) / width - 0.5).ceil().max(0.0);
-        let last = ((centre.x + reach - left) / width - 0.5)
-            .floor()
-            .min(columns as f64 - 1.0);
+        let reach = libm::fmaximum_num(radius, width / 2.0);
+        let first = libm::fmaximum_num(((centre.x - reach - left) / width - 0.5).ceil(), 0.0);
+        let last = libm::fminimum_num(
+            ((centre.x + reach - left) / width - 0.5).floor(),
+            columns as f64 - 1.0,
+        );
         for column in first as usize..=last as usize {
             let across = middles[column] - centre.x;
-            let half = (radius * radius - across * across).max(0.0).sqrt();
+            let half = libm::fmaximum_num(radius * radius - across * across, 0.0).sqrt();
             let edge = if bottom {
                 centre.y + half
             } else {
@@ -550,7 +551,12 @@ fn powder_outline(
 ) -> Vec<Point> {
     let (left, right) = inside.iter().fold(
         (f64::INFINITY, f64::NEG_INFINITY),
-        |(left, right), corner| (left.min(corner.x), right.max(corner.x)),
+        |(left, right), corner| {
+            (
+                libm::fminimum_num(left, corner.x),
+                libm::fmaximum_num(right, corner.x),
+            )
+        },
     );
     let width = (right - left) / columns as f64;
     let middles: Vec<f64> = (0..columns)
@@ -561,31 +567,25 @@ fn powder_outline(
         .into_iter()
         .map(|top| top.unwrap_or(f64::INFINITY))
         .collect();
-    let floors = floors(
-        (inside, opening),
-        grains,
-        &reaches(grains, &middles, width, true),
-        &spans,
-    );
+    let bottom_reaches = reaches(grains, &middles, width, true);
+    let floors = floors((inside, opening), grains, &bottom_reaches, &spans);
     let peak = grains
         .iter()
         .min_by(|(one, first), (other, second)| (one.y - first).total_cmp(&(other.y - second)))
         .map(|&(centre, _)| {
             debug_assert!(centre.x.is_finite(), "a grain lies at {centre:?}");
-            let column = (((centre.x - left) / width).floor().max(0.0) as usize).min(columns - 1);
+            let column = (libm::fmaximum_num(((centre.x - left) / width).floor(), 0.0) as usize)
+                .min(columns - 1);
             (column, centre.y)
         });
     let surface = |shift: f64| {
         tops.iter().zip(spans.iter().zip(&floors)).enumerate().map(
-            move |(column, (top, (&(high, _), &floor)))| {
-                if !top.is_finite() {
-                    return floor;
+            move |(column, (top, (&(high, _), &floor)))| match peak {
+                _ if !top.is_finite() => floor,
+                Some((peaked, centre)) if peaked == column => {
+                    libm::fminimum_num(top + shift, centre).clamp(high, floor)
                 }
-                let level = match peak {
-                    Some((peaked, centre)) if peaked == column => (top + shift).min(centre),
-                    _ => top + shift,
-                };
-                level.clamp(high, floor)
+                _ => (top + shift).clamp(high, floor),
             },
         )
     };
@@ -604,7 +604,10 @@ fn powder_outline(
         .fold(
             (f64::INFINITY, f64::NEG_INFINITY),
             |(raised, lowered), (top, (&(high, _), floor))| {
-                (raised.min(high - top), lowered.max(floor - top))
+                (
+                    libm::fminimum_num(raised, high - top),
+                    libm::fmaximum_num(lowered, floor - top),
+                )
             },
         );
     let shift = if raised.is_finite() {
@@ -625,16 +628,14 @@ fn powder_outline(
         .zip(surface(shift))
         .map(|(&x, y)| Point::new(x, y))
         .collect();
-    let (first, last) = (
-        surface_corners[0],
-        surface_corners[surface_corners.len() - 1],
-    );
-    let (first_floor, last_floor) = (floors[0], floors[floors.len() - 1]);
     let mut corners = Vec::with_capacity(2 * surface_corners.len() + 4);
-    corners.push(Point::new(left, first.y));
+    corners.push(Point::new(left, surface_corners[0].y));
     corners.extend_from_slice(&surface_corners);
-    corners.push(Point::new(right, last.y));
-    corners.push(Point::new(right, last_floor));
+    corners.push(Point::new(
+        right,
+        surface_corners[surface_corners.len() - 1].y,
+    ));
+    corners.push(Point::new(right, floors[floors.len() - 1]));
     corners.extend(
         middles
             .iter()
@@ -642,7 +643,7 @@ fn powder_outline(
             .rev()
             .map(|(&x, &floor)| Point::new(x, floor)),
     );
-    corners.push(Point::new(left, first_floor));
+    corners.push(Point::new(left, floors[0]));
     corners
 }
 
@@ -674,7 +675,10 @@ fn held(inside: &[Point], opening: usize, grains: &[(Point, f64)]) -> Vec<Held> 
     let mut parents: Vec<usize> = (0..grains.len()).collect();
     let mut across: Vec<usize> = (0..grains.len()).collect();
     across.sort_by(|one, other| grains[*one].0.x.total_cmp(&grains[*other].0.x));
-    let widest = grains.iter().map(|(_, radius)| *radius).fold(0.0, f64::max);
+    let widest = grains
+        .iter()
+        .map(|(_, radius)| *radius)
+        .fold(0.0, libm::fmaximum_num);
     for (place, &one) in across.iter().enumerate() {
         let (centre, radius) = grains[one];
         for &other in &across[place + 1..] {
@@ -1036,13 +1040,13 @@ fn beyond(hull: &[Point], point: Point) -> f64 {
         .filter_map(|index| {
             let (start, end) = side(index);
             let (across, down) = (end.x - start.x, end.y - start.y);
-            let length = across.hypot(down);
+            let length = libm::hypot(across, down);
             (length > 1e-12).then(|| {
                 turning.signum() * ((point.x - start.x) * down - (point.y - start.y) * across)
                     / length
             })
         })
-        .fold(f64::NEG_INFINITY, f64::max)
+        .fold(f64::NEG_INFINITY, libm::fmaximum_num)
 }
 
 /// Centres in the scene of `count` grains taking the place of a body painting the convex `hulls`,
@@ -1058,8 +1062,8 @@ fn ground_sites(hulls: &[Vec<Point>], count: usize, blocked: impl Fn(Point) -> b
     let centre = Point::new(sum.x / total, sum.y / total);
     let (wide, high) = corners.fold((0.0_f64, 0.0_f64), |(wide, high), corner| {
         (
-            wide.max((corner.x - centre.x).abs()),
-            high.max((corner.y - centre.y).abs()),
+            libm::fmaximum_num(wide, (corner.x - centre.x).abs()),
+            libm::fmaximum_num(high, (corner.y - centre.y).abs()),
         )
     });
     let spacing = (2.0 * fracture::painted(hulls) / (3.0_f64.sqrt() * real(count))).sqrt();
@@ -1082,7 +1086,7 @@ fn ground_sites(hulls: &[Vec<Point>], count: usize, blocked: impl Fn(Point) -> b
                     let depth = hulls
                         .iter()
                         .map(|hull| beyond(hull, point))
-                        .fold(f64::INFINITY, f64::min);
+                        .fold(f64::INFINITY, libm::fminimum_num);
                     candidates.push((blocked(point), depth, point));
                 }
                 column += 1;
@@ -1627,7 +1631,7 @@ mod tests {
         let surface = outline[1..=12]
             .iter()
             .map(|corner| corner.y)
-            .fold(f64::INFINITY, f64::min);
+            .fold(f64::INFINITY, libm::fminimum_num);
         assert!(surface <= 17.0 + 1e-9, "the surface lies at {surface}");
     }
 
@@ -1645,7 +1649,10 @@ mod tests {
             .chain((0..6).map(|turn| {
                 let angle = f64::from(turn) * PI / 3.0;
                 (
-                    Point::new(centre.x + 2.0 * angle.cos(), centre.y + 2.0 * angle.sin()),
+                    Point::new(
+                        centre.x + 2.0 * libm::cos(angle),
+                        centre.y + 2.0 * libm::sin(angle),
+                    ),
                     1.0,
                 )
             }))
@@ -1685,8 +1692,14 @@ mod tests {
         let area = 7.0 * PI / PACKING;
         let outline = powder_outline((&BOX, 0), &grains, area, 12);
         let (surface, bottom) = outline.split_at(outline.len() / 2);
-        let lowest = bottom.iter().map(|corner| corner.y).fold(0.0, f64::max);
-        let highest = surface.iter().map(|corner| corner.y).fold(20.0, f64::min);
+        let lowest = bottom
+            .iter()
+            .map(|corner| corner.y)
+            .fold(0.0, libm::fmaximum_num);
+        let highest = surface
+            .iter()
+            .map(|corner| corner.y)
+            .fold(20.0, libm::fminimum_num);
         assert!(
             lowest < 12.0 && highest > 3.0,
             "the band spans {highest} to {lowest} about grains from 5.3 to 10.7"
@@ -1709,7 +1722,10 @@ mod tests {
                 .all(|hold| *hold == Held::Lying)
         );
         let outline = powder_outline((&funnel, 0), &grains, 7.0 * PI / PACKING, 12);
-        let lowest = outline.iter().map(|corner| corner.y).fold(0.0, f64::max);
+        let lowest = outline
+            .iter()
+            .map(|corner| corner.y)
+            .fold(0.0, libm::fmaximum_num);
         assert!(
             lowest < 14.0,
             "the band reaches {lowest} under grains at 8 in a funnel 24 deep"

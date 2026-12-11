@@ -2023,7 +2023,7 @@ fn assert_shifted(
             actual.apply(Point::new(x, y)),
         );
         assert!(
-            (expected.x - actual.x).hypot(expected.y - actual.y) < 0.01,
+            libm::hypot(expected.x - actual.x, expected.y - actual.y) < 0.01,
             "`{in_group}` draws ({x}, {y}) at {actual:?}, `{at_root}` shifted at {expected:?}"
         );
     }

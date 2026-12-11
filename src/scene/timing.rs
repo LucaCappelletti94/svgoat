@@ -253,7 +253,10 @@ impl Compositor<'_> {
                 return 0.0;
             }
             let characters = u32::try_from(characters).map_or(f64::INFINITY, f64::from);
-            (characters / allowances.reading_speed).max(allowances.least_reading.as_secs_f64())
+            libm::fmaximum_num(
+                characters / allowances.reading_speed,
+                allowances.least_reading.as_secs_f64(),
+            )
         };
         let mut found = Vec::new();
         for (next, (index, step)) in steps.iter().enumerate() {
@@ -277,8 +280,8 @@ impl Compositor<'_> {
                     let characters = ended
                         .characters
                         .unwrap_or_else(|| self.shown_characters(&nodes, ended));
-                    let grace = reflex.as_secs_f64().max(reading(characters));
-                    let gap = (step.start - ended.end).max(0.0);
+                    let grace = libm::fmaximum_num(reflex.as_secs_f64(), reading(characters));
+                    let gap = libm::fmaximum_num(step.start - ended.end, 0.0);
                     (gap < grace - SLACK).then_some((before, gap, grace))
                 })
                 .max_by(|first, second| (first.2 - first.1).total_cmp(&(second.2 - second.1)));

@@ -164,7 +164,7 @@ fn the_stem_rocks_as_the_branch_springs_back_and_the_piece_cut_free_falls() {
     let before = top(timeline, 1.0);
     let rocked = instants(1.0, 2.0, 0.01)
         .map(|instant| top(timeline, instant).distance(before))
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(rocked > 5.0, "the stem rocks by {rocked}");
     assert!(timeline.tracks["plant--bend-0"].reshapes());
     assert!(timeline.tracks["plant--bend-1"].reshapes());
@@ -199,10 +199,10 @@ fn wind_swings_the_load_on_its_hinge_and_a_yielding_branch_keeps_its_new_set() {
                     .rotate
                     .abs()
             })
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         let pushed = instants(0.5, 2.0, 0.01)
             .map(|instant| tip(timeline, instant).distance(Point::new(190.0, 107.0)))
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         let kept = tip(timeline, 5.0).distance(Point::new(190.0, 107.0));
         let codes: Vec<DiagnosticCode> = built
             .diagnostics
@@ -291,7 +291,7 @@ fn a_critically_damped_spine_comes_back_without_swinging_past_its_rest() {
     let past = across
         .iter()
         .map(|place| -place * farthest.signum())
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(
         farthest.abs() > 0.1,
         "the gust pushes the head by {farthest}"
@@ -306,11 +306,15 @@ fn a_critically_damped_spine_comes_back_without_swinging_past_its_rest() {
 fn an_undamped_spine_keeps_its_swing() {
     let across = swaying(0.0);
     let swing = |from: usize| {
-        let (low, high) = across[from..from + 50]
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(low, high), &place| {
-                (low.min(place), high.max(place))
-            });
+        let (low, high) =
+            across[from..from + 50]
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(low, high), &place| {
+                    (
+                        libm::fminimum_num(low, place),
+                        libm::fmaximum_num(high, place),
+                    )
+                });
         high - low
     };
     let (first, last) = (swing(50), swing(450));
@@ -369,7 +373,7 @@ fn landing(fall: f64) -> (f64, f64) {
         .expect("The disc lands.");
     let give = instants(0.0, 1.0, 0.01)
         .map(|instant| tray.pose_at(instant).translate_y)
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     (landed, give)
 }
 
@@ -447,12 +451,15 @@ fn a_disc_keeping_half_its_speed_comes_back_up_a_quarter_then_a_sixteenth_and_co
 fn a_disc_keeping_none_of_its_speed_stays_down() {
     for fall in [50.0, 400.0] {
         let (heights, _) = bounce(fall, 0.0);
-        let lowest = heights.iter().copied().fold(f64::MAX, f64::min);
+        let lowest = heights.iter().copied().fold(f64::MAX, libm::fminimum_num);
         let turned = heights
             .iter()
             .position(|height| *height <= lowest)
             .expect("The disc has a lowest instant.");
-        let rebound = heights[turned..].iter().copied().fold(f64::MIN, f64::max);
+        let rebound = heights[turned..]
+            .iter()
+            .copied()
+            .fold(f64::MIN, libm::fmaximum_num);
         assert!(
             rebound - lowest < 1e-3,
             "fall {fall} comes back up by {}",
@@ -468,7 +475,7 @@ fn a_disc_lying_on_the_slab_stays_there_at_any_share() {
         let strayed = heights
             .iter()
             .map(|height| height.abs())
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         assert!(
             strayed < 1e-3,
             "at {restitution} the disc strays by {strayed}"
@@ -582,9 +589,10 @@ fn a_bent_stem_draws_a_curve_not_a_sheared_quad() {
             let outline = track.outline_at(instant).expect("The stem bends.");
             let (start, end, point) = (outline[top], outline[foot], outline[middle]);
             let (across, down) = (end.x - start.x, end.y - start.y);
-            ((point.x - start.x) * down - (point.y - start.y) * across).abs() / across.hypot(down)
+            ((point.x - start.x) * down - (point.y - start.y) * across).abs()
+                / libm::hypot(across, down)
         })
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(
         bow > 0.5,
         "the middle of the stem leaves the chord by {bow}"
@@ -917,7 +925,7 @@ fn a_pulled_top_follows_its_place_holds_still_and_springs_back_unless_the_stem_y
         let reached = top(timeline, 1.0);
         let drift = instants(1.0, 1.5, 0.01)
             .map(|instant| top(timeline, instant).distance(reached))
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         let moved = Point::new(reached.x - start.x, reached.y - start.y);
         (moved, drift, top(timeline, 6.0).distance(start))
     };
@@ -1018,7 +1026,7 @@ fn a_part_cut_off_while_pulled_hangs_on_the_pull_until_it_lets_go() {
     let height = |instant: f64| posed(timeline, &["berry"], instant).apply(middle).y;
     let sunk = instants(1.0, 2.0, 0.01)
         .map(|instant| (height(instant) - height(1.0)).abs())
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(
         sunk < 0.5,
         "the middle of the berry sinks by {sunk} while pulled"

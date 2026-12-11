@@ -46,8 +46,8 @@ impl SceneLight {
             return Err(LightError::Strength(light.strength));
         }
         let (point, first, second) = match light.source {
-            Source::From([x, y]) if x.is_finite() && y.is_finite() && x.hypot(y) > 1e-9 => {
-                (false, y.atan2(x).to_degrees(), 0.0)
+            Source::From([x, y]) if x.is_finite() && y.is_finite() && libm::hypot(x, y) > 1e-9 => {
+                (false, libm::atan2(y, x).to_degrees(), 0.0)
             }
             Source::At([x, y]) if x.is_finite() && y.is_finite() => (true, x, y),
             _ => return Err(LightError::Nowhere(light.id.clone())),
@@ -69,7 +69,7 @@ impl SceneLight {
         let source = if self.point {
             Source::At([first, self.second.value_at(time)])
         } else {
-            let (sin, cos) = first.to_radians().sin_cos();
+            let (sin, cos) = libm::sincos(first.to_radians());
             Source::From([cos, sin])
         };
         LightState {
@@ -253,12 +253,12 @@ impl<'a> Compositor<'a> {
                     return Err(fail(LightError::KindChange(name.clone())));
                 }
                 (Some([x, y]), _, false) => {
-                    if x.hypot(y) <= 1e-9 {
+                    if libm::hypot(x, y) <= 1e-9 {
                         return Err(fail(LightError::Nowhere(name.clone())));
                     }
                     let current = light.first.value_at(step.start);
-                    let turn =
-                        (y.atan2(x).to_degrees() - current + 180.0).rem_euclid(360.0) - 180.0;
+                    let turn = (libm::atan2(y, x).to_degrees() - current + 180.0).rem_euclid(360.0)
+                        - 180.0;
                     change(&mut light.first, current + turn);
                 }
                 (_, Some([x, y]), true) => {
@@ -353,7 +353,7 @@ impl<'a> Compositor<'a> {
             current = mount.parent;
             chain.push(current);
         }
-        let steps = (self.duration * RATE).ceil().max(1.0);
+        let steps = libm::fmaximum_num((self.duration * RATE).ceil(), 1.0);
         let mut times: Vec<f64> = (0..=u32::MAX)
             .map(f64::from)
             .take_while(|&sample| sample <= steps)
@@ -475,11 +475,11 @@ impl<'a> Compositor<'a> {
                             })
                         })
                     });
-                    let length = sum.x.hypot(sum.y);
+                    let length = libm::hypot(sum.x, sum.y);
                     let corners = hull
                         .filter(|_| length > 1e-9)
                         .map(|hull| facing(Point::new(-sum.x, -sum.y), hull));
-                    drawn[0].1.push(corners, length.min(1.0));
+                    drawn[0].1.push(corners, libm::fminimum_num(length, 1.0));
                 }
             }
         }

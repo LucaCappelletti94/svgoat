@@ -100,10 +100,10 @@ impl Solid {
                     .iter()
                     .flat_map(|(run, _)| run)
                     .map(|point| placement.apply(*point).distance(drawn))
-                    .fold(0.0, f64::max)
+                    .fold(0.0, libm::fmaximum_num)
                     + paint.half * stretch
             })
-            .fold(0.0, f64::max);
+            .fold(0.0, libm::fmaximum_num);
         Some(Self {
             unplaced,
             shapes,

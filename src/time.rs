@@ -80,9 +80,9 @@ impl Spring {
         let natural = self.stiffness.sqrt();
         let decay = self.damping / 2.0;
         let damped = (natural * natural - decay * decay).sqrt();
-        let time = progress * 1000_f64.ln() / decay;
-        1.0 - (-decay * time).exp()
-            * ((damped * time).cos() + decay / damped * (damped * time).sin())
+        let time = progress * libm::log(1000_f64) / decay;
+        1.0 - libm::exp(-decay * time)
+            * (libm::cos(damped * time) + decay / damped * libm::sin(damped * time))
     }
 }
 

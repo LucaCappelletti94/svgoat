@@ -808,7 +808,7 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     let mut moving = String::new();
     let (content_root, defs) = prefixed(timeline, prefix);
     let mut content = content(content_root, timeline, options);
-    let reach = timeline.view_box.width.hypot(timeline.view_box.height);
+    let reach = libm::hypot(timeline.view_box.width, timeline.view_box.height);
     content.walk_mut(&mut |element| {
         let Some((id, track)) = element
             .id()

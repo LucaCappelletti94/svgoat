@@ -101,7 +101,10 @@ fn landing(scene: &StandardScene, seconds: f64) -> f64 {
         .map(|step| seconds * f64::from(step) / 6000.0)
         .find(|&time| {
             let pose = track.pose_at(time);
-            (pose.translate_x - end.translate_x).hypot(pose.translate_y - end.translate_y) < 0.5
+            libm::hypot(
+                pose.translate_x - end.translate_x,
+                pose.translate_y - end.translate_y,
+            ) < 0.5
         })
         .expect("The disc ends where it ends.")
 }
@@ -161,8 +164,8 @@ fn a_heavy_disc_reaches_the_floor_later_through_a_liquid_than_through_an_empty_b
 fn share_under(scene: &StandardScene, seconds: f64) -> f64 {
     let surface = 280.0 + 2.0 * (level(scene, seconds) - 58.0);
     let depth = (centre(scene).y + 12.0 - surface).clamp(0.0, 24.0);
-    let angle = 2.0 * ((12.0 - depth) / 12.0).acos();
-    (angle - angle.sin()) / (2.0 * PI)
+    let angle = 2.0 * libm::acos((12.0 - depth) / 12.0);
+    (angle - libm::sin(angle)) / (2.0 * PI)
 }
 
 #[test]
@@ -272,9 +275,9 @@ fn a_disc_dropped_in_the_middle_stirs_the_surface_and_the_end_holds_how_it_moves
                     let along = (point.x - first.x) / (last.x - first.x);
                     (point.y - (first.y + (last.y - first.y) * along)).abs()
                 })
-                .fold(0.0, f64::max)
+                .fold(0.0, libm::fmaximum_num)
         })
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(bent > 0.5, "the surface bends by at most {bent}");
     let exit = scene.exit_state();
     assert!(exit.instances["beaker"].swing.is_some());
@@ -486,7 +489,7 @@ fn a_liquid_in_a_hinged_part_of_a_modelled_instance_sloshes_as_the_part_swings()
                 .rotate
                 .abs()
         })
-        .fold(0.0, f64::max);
+        .fold(0.0, libm::fmaximum_num);
     assert!(swung > 5.0, "the cup swings by {swung} degrees");
     assert!(timeline.tracks["lamp--surface-liquid"].reshapes());
 }

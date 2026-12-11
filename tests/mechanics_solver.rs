@@ -77,7 +77,7 @@ fn plant_spec(mechanics: Mechanics) -> InstanceSpec {
 fn strayed(timeline: &Timeline, seconds: f64) -> f64 {
     instants(0.0, seconds, 0.01)
         .map(|instant| tip(timeline, instant).distance(Point::new(190.0, 107.0)))
-        .fold(0.0, f64::max)
+        .fold(0.0, libm::fmaximum_num)
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn a_part_hinged_on_a_welded_part_swings_with_what_carries_that_part() {
     let largest = |id: &str| {
         instants(0.0, 1.5, 0.01)
             .map(|instant| tracks[id].pose_at(instant).rotate.abs())
-            .fold(0.0, f64::max)
+            .fold(0.0, libm::fmaximum_num)
     };
     let (arm, flag) = (
         largest("semaphore--part-arm"),

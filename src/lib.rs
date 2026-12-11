@@ -15,6 +15,7 @@ pub mod liquid;
 pub mod manifest;
 pub mod mechanics;
 pub mod params;
+mod path;
 pub mod playlist;
 pub mod registry;
 #[cfg(feature = "render")]
