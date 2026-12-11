@@ -1,5 +1,6 @@
 //! The model of bodies through drawings that paint with every kind of shape, the spines their
-//! parts carry when cut out, and the containers hold what falls in them with.
+//! parts carry when cut out, the containers hold what falls in them with, and the solids keyed
+//! through each other it warns of.
 
 use core::time::Duration;
 use svgoat_test_support::mechanics::{apart, disc, instants};
@@ -10,8 +11,8 @@ use svgoat::geom::Point;
 use svgoat::state::PartState;
 use svgoat::timeline::{Contour, Timeline};
 use svgoat::{
-    Asset, BuildError, Built, Hinge, Hold, InstanceSpec, Mechanics, MechanicsError, Params, Rect,
-    Registry, Scene, SceneBuilder, StandardScene, SvgAsset,
+    Asset, BuildError, Built, DiagnosticCode, Hinge, Hold, InstanceSpec, Mechanics, MechanicsError,
+    Params, Rect, Registry, Scene, SceneBuilder, StandardScene, SvgAsset,
 };
 
 const STEM_PATH: &str = r#"<path d="M117 220L117 80L123 80L123 220Z" fill="role:ink"/>"#;
@@ -750,4 +751,204 @@ fn a_modelled_plant_whose_root_is_posed_or_keyed_at_another_scale_fails_the_buil
         );
     }
     assert!(scaled_plant(PartState::default(), None).is_ok());
+}
+
+/// A drawing about its origin of each rectangle of `rectangles` by its left, top, right and
+/// bottom, each a shape of its own.
+fn rectangles(rectangles: &[[f64; 4]]) -> SvgAsset {
+    use std::fmt::Write as _;
+    let shapes = rectangles
+        .iter()
+        .fold(String::new(), |mut shapes, [left, top, right, bottom]| {
+            write!(
+                shapes,
+                r#"<rect x="{left}" y="{top}" width="{}" height="{}" fill="role:ink"/>"#,
+                right - left,
+                bottom - top
+            )
+            .expect("Writing to a string succeeds.");
+            shapes
+        });
+    SvgAsset::parse(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-80 -80 160 160">{shapes}<circle id="anchor-origin" cx="0" cy="0" r="1"/></svg>"#
+    ))
+    .expect("The rectangles parse.")
+}
+
+/// The square of 20 that is keyed about.
+const SQUARE: [f64; 4] = [-10.0, -10.0, 10.0, 10.0];
+
+/// A wall 20 wide and 120 tall.
+const WALL: [f64; 4] = [-10.0, -60.0, 10.0, 60.0];
+
+/// A channel open at the top, two walls 10 wide and a floor, 30 wide inside.
+const CHANNEL: [[f64; 4]; 3] = [
+    [-25.0, -40.0, -15.0, 40.0],
+    [15.0, -40.0, 25.0, 40.0],
+    [-25.0, 40.0, 25.0, 50.0],
+];
+
+/// A block 80 wide and 120 tall with a bore 30 wide and 100 tall cut into it, one shape.
+fn bored() -> SvgAsset {
+    SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-80 -80 160 160">
+<path d="M-40 -60H40V60H-40ZM-15 -50H15V50H-15Z" fill="role:ink"/>
+<circle id="anchor-origin" cx="0" cy="0" r="1"/>
+</svg>"#,
+    )
+    .expect("The block parses.")
+}
+
+/// A mug 60 wide and 56 tall about its origin at the middle of its foot, its inside painted
+/// behind what it holds, open from its mouth at its rim.
+fn mug() -> SvgAsset {
+    SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-40 -70 80 80">
+<defs><path id="inside" d="M-24 -56H24V-6H-24Z"/></defs>
+<path d="M-30 -56H-24V-6H24V-56H30V0H-30Z" fill="role:ink"/>
+<rect x="-24" y="-50" width="48" height="44" fill="role:ink"/>
+<circle id="anchor-origin" cx="0" cy="0" r="1"/>
+<circle id="anchor-inside" cx="0" cy="-6" r="1"/>
+<circle id="anchor-mouth" cx="0" cy="-56" r="1"/>
+</svg>"#,
+    )
+    .expect("The mug parses.")
+}
+
+/// A scene of `seconds` in which `still` stands without weight at the middle of the frame
+/// turned by `turn` degrees, and a weightless square of 20 opening at `opens` follows each
+/// tween of `moves` by its start, end and offset, held to its keys by a hold when `held`.
+fn keyed_square(
+    still: SvgAsset,
+    turn: f64,
+    opens: [f64; 2],
+    moves: &[(f64, f64, [f64; 2])],
+    held: bool,
+    seconds: f64,
+) -> Built<StandardScene> {
+    let theme = THEME.build();
+    let mut registry = Registry::standard();
+    registry.register_asset("still".to_owned(), still);
+    registry.register_asset("square".to_owned(), rectangles(&[SQUARE]));
+    let weightless = Mechanics {
+        gravity: 0.0,
+        ..Mechanics::default()
+    };
+    let square_mechanics = if held {
+        weightless.clone().hold(Hold::new(5.0, 1.0))
+    } else {
+        weightless.clone()
+    };
+    let mut builder = SceneBuilder::new(
+        "passing",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs_f64(seconds),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("still", "still", [120.0, 120.0])
+            .pose(PartState {
+                rotate: turn,
+                ..PartState::default()
+            })
+            .mechanics(weightless),
+    )
+    .instance_spec(InstanceSpec::new("square", "square", opens).mechanics(square_mechanics));
+    for &(start, end, offset) in moves {
+        builder = builder.step(
+            "tween",
+            &["square"],
+            start,
+            end,
+            Params::new().with("translate", offset),
+        );
+    }
+    builder.build().expect("The scene builds.")
+}
+
+/// The instance each warning of passing through `built` raises names, whether its message names
+/// `square`, and the seconds it spans.
+fn passings(built: &Built<StandardScene>) -> Vec<(String, bool, (f64, f64))> {
+    built
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::PassingThrough)
+        .map(|diagnostic| {
+            (
+                diagnostic.location.instance.clone().unwrap_or_default(),
+                diagnostic.message.contains("`square`"),
+                diagnostic.location.time.unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// Asserts `built` warns once that `still` and `square` pass through each other, from about
+/// `from` to about `to` seconds.
+fn assert_passing(built: &Built<StandardScene>, from: f64, to: f64) {
+    let raised = passings(built);
+    assert!(
+        matches!(
+            raised.as_slice(),
+            [(instance, true, (start, end))]
+                if instance == "still"
+                    && (start - from).abs() < 0.02
+                    && (end - to).abs() < 0.02
+        ),
+        "the build raises {raised:?}"
+    );
+}
+
+#[test]
+fn a_square_keyed_through_a_wall_or_the_wall_of_a_channel_warns_it_passes_through() {
+    let moves = [(0.5, 1.5, [160.0, 0.0])];
+    let through_wall = keyed_square(rectangles(&[WALL]), 0.0, [40.0, 120.0], &moves, false, 2.0);
+    assert_passing(&through_wall, 0.93, 1.06);
+    let moves = [(0.5, 1.5, [80.0, 0.0])];
+    let through_channel =
+        keyed_square(rectangles(&CHANNEL), 0.0, [40.0, 140.0], &moves, false, 2.0);
+    assert_passing(&through_channel, 1.03, 1.32);
+}
+
+#[test]
+fn a_square_held_to_keys_through_a_wall_or_keyed_down_a_channel_raises_no_warning() {
+    let moves = [(0.5, 1.5, [160.0, 0.0])];
+    let held = keyed_square(rectangles(&[WALL]), 0.0, [40.0, 120.0], &moves, true, 2.0);
+    assert_eq!(passings(&held), []);
+    let moves = [(0.5, 1.5, [0.0, 105.0])];
+    let down = keyed_square(rectangles(&CHANNEL), 0.0, [120.0, 40.0], &moves, false, 2.0);
+    assert_eq!(passings(&down), []);
+}
+
+#[test]
+fn a_square_drawn_in_a_wall_warns_only_once_keyed_out_and_back_in() {
+    let moves = [(0.25, 0.75, [-60.0, 0.0]), (1.25, 1.75, [60.0, 0.0])];
+    let built = keyed_square(rectangles(&[WALL]), 0.0, [120.0, 120.0], &moves, false, 2.0);
+    assert_passing(&built, 1.55, 2.0);
+}
+
+#[test]
+fn a_square_keyed_along_the_bore_of_a_turned_block_raises_none_and_across_it_a_warning() {
+    let along = [(0.5, 1.5, [-21.2, 21.2])];
+    let slid = keyed_square(bored(), 45.0, [120.0, 120.0], &along, false, 2.0);
+    assert_eq!(passings(&slid), []);
+    let across = [(0.5, 1.5, [21.2, 21.2])];
+    let cut = keyed_square(bored(), 45.0, [120.0, 120.0], &across, false, 2.0);
+    let raised = passings(&cut);
+    assert!(
+        matches!(
+            raised.as_slice(),
+            [(instance, true, (start, end))]
+                if instance == "still" && *start > 0.5 && (end - 2.0).abs() < 1e-9
+        ),
+        "the build raises {raised:?}"
+    );
+}
+
+#[test]
+fn a_square_keyed_into_the_painted_inside_of_a_mug_raises_no_warning() {
+    let moves = [(0.5, 1.5, [0.0, 80.0])];
+    let built = keyed_square(mug(), 0.0, [120.0, 20.0], &moves, false, 2.0);
+    assert_eq!(passings(&built), []);
 }

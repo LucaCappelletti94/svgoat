@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::rc::Rc;
 
+use super::solid::Solid;
 use crate::geom::{Point, dot, minus, nearest_on, plus, scaled};
 
 mod grains;
@@ -103,6 +104,9 @@ pub(crate) struct Body {
     pub(crate) breakable: bool,
     /// Whether it broke into others and stands for nothing.
     pub(crate) retired: bool,
+    /// What it paints while it follows its keys, to tell where another such body passes
+    /// through it.
+    pub(crate) solid: Option<Rc<Solid>>,
     reach: f64,
 }
 
@@ -141,6 +145,7 @@ impl Body {
             contained: None,
             breakable: false,
             retired: false,
+            solid: None,
             reach,
         }
     }
@@ -218,6 +223,7 @@ impl Body {
         self.breakable = false;
         self.contained = None;
         self.retired = true;
+        self.solid = None;
     }
 }
 
@@ -864,6 +870,33 @@ impl World {
                 .iter()
                 .any(|second| overlapping(hull, second, TOUCHING))
         })
+    }
+
+    /// Pairs of bodies of different groups, the lower first, that both follow their keys and
+    /// pass through each other.
+    pub(crate) fn passing_through(&self) -> Vec<(usize, usize)> {
+        let solids: Vec<(usize, &Body, &Solid)> = self
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| body.keyed.is_some())
+            .filter_map(|(index, body)| Some((index, body, body.solid.as_deref()?)))
+            .collect();
+        let mut pairs = Vec::new();
+        for (place, &(first, one, solid)) in solids.iter().enumerate() {
+            for &(second, other, other_solid) in &solids[place + 1..] {
+                if one.group != other.group
+                    && solid.passes_through(
+                        (one.drawn, one.placing),
+                        other_solid,
+                        (other.drawn, other.placing),
+                    )
+                {
+                    pairs.push((first, second));
+                }
+            }
+        }
+        pairs
     }
 
     /// Collects nearby pairs in body order.
