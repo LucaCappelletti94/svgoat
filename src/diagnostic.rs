@@ -69,6 +69,8 @@ pub enum DiagnosticCode {
     Speeding,
     /// Two steps that tell something on instances apart play at once, splitting the eye.
     Crowded,
+    /// A drawing covers what the viewer must read of another.
+    Covered,
 }
 
 /// Where a diagnostic points.
@@ -246,6 +248,16 @@ pub enum BuildError {
         scene: String,
         /// Instance id.
         id: String,
+    },
+    /// An instance may draw over the readable marks of an instance the scene lacks.
+    #[error("scene `{scene}`: `{instance}` may cover unknown instance `{covered}`")]
+    UnknownCovered {
+        /// Scene id.
+        scene: String,
+        /// Instance that may cover.
+        instance: String,
+        /// Instance it names.
+        covered: String,
     },
     /// Instances attached to each other in a loop.
     #[error("scene `{scene}`: `{instance}` is attached, through its parents, to itself")]

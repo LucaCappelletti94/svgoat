@@ -65,6 +65,10 @@ fn number_parameter(name: &'static str, default: f64, doc: &'static str) -> Para
 }
 
 impl Animation for Motion {
+    fn reads(&self) -> bool {
+        matches!(self, Self::Scan)
+    }
+
     fn requirements(&self, params: &Params) -> Requirements {
         let requirement = match self {
             Self::Settle => TargetReq::new("subject").part(selected_part(params, "part", "powder")),

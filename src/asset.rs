@@ -69,6 +69,9 @@ pub struct AssetInfo {
     pub painted_hulls: Vec<PaintedHull>,
     /// Mutually exclusive `state-*` groups.
     pub states: Vec<String>,
+    /// Names of the `read-NAME` groups and shapes, what the viewer must be able to read, such as
+    /// a code, in document order.
+    pub reads: Vec<String>,
     /// State shown when a scene names none.
     pub default_state: Option<String>,
     /// Named points in asset units.
@@ -146,10 +149,10 @@ pub enum AssetError {
     /// The root lacks a valid `viewBox`.
     #[error("asset root needs a viewBox")]
     MissingViewBox,
-    /// Two groups declare the same part, state or anchor.
+    /// Two groups declare the same part, state, read mark or anchor.
     #[error("duplicate {kind} `{name}`")]
     Duplicate {
-        /// `part`, `state` or `anchor`.
+        /// `part`, `state`, `read` or `anchor`.
         kind: &'static str,
         /// The repeated name.
         name: String,
@@ -261,7 +264,8 @@ pub enum OffenceKind {
 
 /// An asset parsed from SVG text.
 ///
-/// Conventions: `id="part-NAME"` groups are parts, `id="state-NAME"` groups are states,
+/// Conventions: `id="part-NAME"` groups are parts, `id="state-NAME"` groups are states, a group
+/// or shape with `id="read-NAME"` holds what the viewer must be able to read, such as a code,
 /// elements with `id="anchor-NAME"` mark points and are removed, an anchor named `light` or
 /// `light-NAME` carries a light shining while its state group shows, a `spine-NAME` path marks the
 /// centre line along which part `NAME` bends and `spine` the one of the drawing outside parts,
@@ -341,15 +345,19 @@ impl SvgAsset {
 
         let mut parts = Vec::new();
         let mut states = Vec::new();
+        let mut reads = Vec::new();
         let mut seen = BTreeSet::new();
         collect_groups(
             &root,
             local_transform(&root),
             None,
             &anchors,
-            &mut parts,
-            &mut states,
-            &mut seen,
+            &mut Groups {
+                parts: &mut parts,
+                states: &mut states,
+                reads: &mut reads,
+                seen: &mut seen,
+            },
         )?;
         for (anchor, part) in carried {
             if let Some(part) = parts.iter_mut().find(|candidate| candidate.name == part) {
@@ -385,6 +393,7 @@ impl SvgAsset {
                 parts,
                 painted_hulls,
                 states,
+                reads,
                 default_state,
                 anchors,
                 slots,
@@ -1276,7 +1285,7 @@ fn extract_spines(
 }
 
 /// Flattening tolerance of a spine or of a drawn shape, in asset units.
-const FLATTENING: f64 = 0.05;
+pub(crate) const FLATTENING: f64 = 0.05;
 
 const SAMPLE_BUDGET: u32 = 65_536;
 
@@ -1638,21 +1647,27 @@ fn rectangle_segments(element: &Element) -> Vec<Segment> {
     path::rectangle(Point::new(x, y), (width, height), (horizontal, vertical))
 }
 
+/// The named groups of a drawing as [`collect_groups`] finds them, and the kinds and names seen.
+struct Groups<'g> {
+    parts: &'g mut Vec<Part>,
+    states: &'g mut Vec<String>,
+    reads: &'g mut Vec<String>,
+    seen: &'g mut BTreeSet<(&'static str, String)>,
+}
+
 fn collect_groups(
     element: &Element,
     transform: Affine,
     within: Option<&str>,
     anchors: &BTreeMap<String, Point>,
-    parts: &mut Vec<Part>,
-    states: &mut Vec<String>,
-    seen: &mut BTreeSet<(&'static str, String)>,
+    found: &mut Groups<'_>,
 ) -> Result<(), AssetError> {
     for child in element.elements() {
         let mut child_within = within;
         let child_transform = transform.then(&local_transform(child));
         if let Some(id) = child.id() {
             if let Some(name) = id.strip_prefix("part-") {
-                if !seen.insert(("part", name.to_owned())) {
+                if !found.seen.insert(("part", name.to_owned())) {
                     return Err(AssetError::Duplicate {
                         kind: "part",
                         name: name.to_owned(),
@@ -1673,7 +1688,7 @@ fn collect_groups(
                     Some(end) => libm::atan2(end.y - pivot.y, end.x - pivot.x).to_degrees(),
                     None => 0.0,
                 };
-                parts.push(Part {
+                found.parts.push(Part {
                     name: name.to_owned(),
                     bounds,
                     pivot,
@@ -1685,24 +1700,24 @@ fn collect_groups(
                 });
                 child_within = Some(name);
             } else if let Some(name) = id.strip_prefix("state-") {
-                if !seen.insert(("state", name.to_owned())) {
+                if !found.seen.insert(("state", name.to_owned())) {
                     return Err(AssetError::Duplicate {
                         kind: "state",
                         name: name.to_owned(),
                     });
                 }
-                states.push(name.to_owned());
+                found.states.push(name.to_owned());
+            } else if let Some(name) = id.strip_prefix("read-") {
+                if !found.seen.insert(("read", name.to_owned())) {
+                    return Err(AssetError::Duplicate {
+                        kind: "read",
+                        name: name.to_owned(),
+                    });
+                }
+                found.reads.push(name.to_owned());
             }
         }
-        collect_groups(
-            child,
-            child_transform,
-            child_within,
-            anchors,
-            parts,
-            states,
-            seen,
-        )?;
+        collect_groups(child, child_transform, child_within, anchors, found)?;
     }
     Ok(())
 }
@@ -1740,7 +1755,7 @@ fn visit_outline(element: &Element, transform: Affine, visit: &mut impl FnMut(Po
     }
 }
 
-fn skips_geometry(element: &Element) -> bool {
+pub(crate) fn skips_geometry(element: &Element) -> bool {
     matches!(
         element.name.as_str(),
         "defs"
@@ -1775,7 +1790,7 @@ fn styled<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
     })
 }
 
-fn property<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
+pub(crate) fn property<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
     styled(element, name)
         .or_else(|| element.get(name))
         .filter(|value| *value != "inherit")
@@ -1786,18 +1801,22 @@ fn property<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
     reason = "SVG paint properties inherit independently"
 )]
 #[derive(Clone, Copy)]
-struct Paint {
-    fill: bool,
-    stroke: bool,
-    width: f64,
-    visible: bool,
+pub(crate) struct Paint {
+    pub(crate) fill: bool,
+    pub(crate) stroke: bool,
+    pub(crate) width: f64,
+    pub(crate) visible: bool,
     miter: bool,
     square: bool,
     miter_limit: f64,
+    /// Opacity of the paint of the inside, from 0 to 1.
+    pub(crate) fill_opacity: f64,
+    /// Opacity of the paint of the outline, from 0 to 1.
+    pub(crate) stroke_opacity: f64,
 }
 
 impl Paint {
-    const INITIAL: Self = Self {
+    pub(crate) const INITIAL: Self = Self {
         fill: true,
         stroke: false,
         width: 1.0,
@@ -1805,16 +1824,25 @@ impl Paint {
         miter: true,
         square: false,
         miter_limit: 4.0,
+        fill_opacity: 1.0,
+        stroke_opacity: 1.0,
     };
 
-    fn inherited(self, element: &Element) -> Self {
+    pub(crate) fn inherited(self, element: &Element) -> Self {
         let property = |name| property(element, name);
         let width = element.get("stroke-width").and_then(stroke_width);
+        let opacity = |name, around: f64| {
+            property(name)
+                .and_then(|value| value.parse::<f64>().ok())
+                .map_or(around, |value| value.clamp(0.0, 1.0))
+        };
         Self {
             fill: property("fill").map_or(self.fill, |value| value != "none"),
             stroke: property("stroke").map_or(self.stroke, |value| value != "none"),
             width: width.unwrap_or(self.width),
             visible: property("visibility").map_or(self.visible, |value| value == "visible"),
+            fill_opacity: opacity("fill-opacity", self.fill_opacity),
+            stroke_opacity: opacity("stroke-opacity", self.stroke_opacity),
             miter: property("stroke-linejoin").map_or(self.miter, |value| value == "miter"),
             square: property("stroke-linecap").map_or(self.square, |value| value == "square"),
             miter_limit: property("stroke-miterlimit")

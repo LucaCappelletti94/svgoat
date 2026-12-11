@@ -187,6 +187,11 @@ pub trait Animation: Send + Sync {
         AnimationKind::Motion
     }
 
+    /// Whether it reads a code, so what it draws crosses readable marks by design while it plays.
+    fn reads(&self) -> bool {
+        false
+    }
+
     /// Parts and anchors needed, which may depend on the step's parameters.
     fn requirements(&self, params: &Params) -> Requirements;
 
