@@ -952,3 +952,49 @@ fn a_square_keyed_into_the_painted_inside_of_a_mug_raises_no_warning() {
     let built = keyed_square(mug(), 0.0, [120.0, 20.0], &moves, false, 2.0);
     assert_eq!(passings(&built), []);
 }
+
+#[test]
+fn a_square_keyed_through_a_wall_and_back_warns_twice_in_order() {
+    let moves = [(0.25, 0.75, [160.0, 0.0]), (1.25, 1.75, [-160.0, 0.0])];
+    let built = keyed_square(rectangles(&[WALL]), 0.0, [40.0, 120.0], &moves, false, 2.0);
+    let raised = passings(&built);
+    assert!(
+        matches!(
+            raised.as_slice(),
+            [(first, true, (start, end)), (second, true, (back, out))]
+                if first == "still"
+                    && second == "still"
+                    && (start - 0.46).abs() < 0.02
+                    && (end - 0.53).abs() < 0.02
+                    && (back - 1.47).abs() < 0.02
+                    && (out - 1.54).abs() < 0.02
+        ),
+        "the build raises {raised:?}"
+    );
+}
+
+/// The wall bending along a spine from its foot to its top, its foot following the keys and
+/// the rest of it free to bend.
+fn bending_wall() -> SvgAsset {
+    SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-80 -80 160 160">
+<rect x="-10" y="-60" width="20" height="120" fill="role:ink"/>
+<path id="spine" d="M0 60L0 -60" fill="none"/>
+<circle id="anchor-origin" cx="0" cy="0" r="1"/>
+</svg>"#,
+    )
+    .expect("The wall parses.")
+}
+
+#[test]
+fn a_square_keyed_through_the_foot_of_a_bending_wall_warns_and_past_its_free_top_raises_none() {
+    let moves = [(0.5, 1.5, [160.0, 0.0])];
+    let foot = keyed_square(bending_wall(), 0.0, [40.0, 175.0], &moves, false, 2.0);
+    let raised = passings(&foot);
+    assert!(
+        matches!(raised.as_slice(), [(instance, true, _)] if instance == "still"),
+        "the build raises {raised:?}"
+    );
+    let top = keyed_square(bending_wall(), 0.0, [40.0, 70.0], &moves, false, 2.0);
+    assert_eq!(passings(&top), []);
+}
