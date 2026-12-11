@@ -5,8 +5,9 @@ use svgoat_test_support::theme::MECHANICS;
 
 use svgoat::asset::AssetError;
 use svgoat::{
-    Allowances, BuildError, Built, DiagnosticCode, InstanceSpec, Params, Rect, Registry,
-    SceneBuilder, StandardScene, SvgAsset, Theme,
+    Allowances, AnimError, Animation, AnimationContext, BuildError, Built, DiagnosticCode,
+    InstanceSpec, Overlay, ParamSpec, Params, Point, Rect, Registry, Requirements, Scene,
+    SceneBuilder, StandardScene, SvgAsset, TargetReq, Theme,
 };
 
 const TUBE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-24 -104 48 108">
@@ -445,6 +446,130 @@ fn a_shipped_code_label_raises_covered_while_coded_and_never_while_blank() {
         assert!(raised[0].0.starts_with("plate covers up to "), "{label}");
         assert_eq!(raised[0].1, "label", "{label}");
     }
+}
+
+#[test]
+fn a_read_mark_that_draws_nothing_raises_nothing() {
+    for mark in [
+        r#"<g id="read-code"/>"#,
+        r#"<line id="read-code" x1="-10" y1="-60" x2="10" y2="-60" stroke="role:ink"/>"#,
+    ] {
+        let mut registry = registry();
+        let drawing = TUBE.replace(r#"<g id="read-code">"#, &format!(r#"{mark}<g id="code">"#));
+        registry.register_asset("tube", SvgAsset::parse(&drawing).unwrap());
+        let theme = MECHANICS.build();
+        let built = coded(&registry, &theme, [tube(), plate(), rod()])
+            .build()
+            .unwrap();
+        assert_eq!(covered(&built), [], "{mark}");
+    }
+}
+
+#[test]
+fn a_sloshing_liquid_covers_a_code_behind_it() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 60" fill="role:paper" stroke="role:ink">
+<defs><clipPath id="inner"><rect x="4" y="4" width="32" height="52"/></clipPath></defs>
+<rect x="2" y="2" width="36" height="56"/>
+<rect id="read-code" x="12" y="36" width="16" height="12" fill="role:ink" stroke="none"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><rect x="4" y="30" width="32" height="26" fill="slot:liquid" stroke="none"/></g></g>
+</svg>"#;
+    let mut registry = Registry::standard();
+    registry.register_asset("sloshing", SvgAsset::parse(drawing).unwrap());
+    let theme = MECHANICS.build();
+    let built = SceneBuilder::new(
+        "sloshing",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("jar", "sloshing", [120.0, 200.0]).slot("liquid", "ink"))
+    .step(
+        "move",
+        &["jar"],
+        0.2,
+        0.4,
+        Params::new().with("by", [30.0, 0.0]),
+    )
+    .build()
+    .unwrap();
+    assert!(built.output.timeline().tracks["jar--surface-liquid"].reshapes());
+    let raised = covered(&built);
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert!(
+        raised[0].0.starts_with("jar covers up to 100 %"),
+        "{raised:?}"
+    );
+}
+
+#[test]
+fn a_clip_the_check_cannot_read_leaves_the_paint_it_confines_whole() {
+    let sliver = |clip: &str| {
+        PLATE.replace(
+            r#"<rect x="-60""#,
+            &format!(r#"<defs><clipPath id="sliver"{clip}</clipPath></defs><rect clip-path="url(#sliver)" x="-60""#),
+        )
+    };
+    let raised = |drawing: &str| {
+        let mut registry = registry();
+        registry.register_asset("plate", SvgAsset::parse(drawing).unwrap());
+        let theme = MECHANICS.build();
+        let built = coded(&registry, &theme, [rod(), tube(), plate()])
+            .build()
+            .unwrap();
+        covered(&built)
+            .into_iter()
+            .map(|(message, _, _)| message.split_once(" of read mark").unwrap().0.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        raised(&sliver(r#"><rect x="-60" y="-4" width="10" height="8"/>"#)),
+        Vec::<String>::new()
+    );
+    for unread in [
+        r#" clipPathUnits="objectBoundingBox"><rect width="0.08" height="1"/>"#,
+        r#"><text x="-60" y="4">a</text>"#,
+    ] {
+        assert_eq!(
+            raised(&sliver(unread)),
+            ["plate covers up to 40 %"],
+            "{unread}"
+        );
+    }
+}
+
+struct Cover;
+
+impl Animation for Cover {
+    fn requirements(&self, _: &Params) -> Requirements {
+        Requirements::exactly(vec![TargetReq::new("item")])
+    }
+    fn params(&self) -> Vec<ParamSpec> {
+        Vec::new()
+    }
+    fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
+        context.overlay(Overlay::asset("plate", Point::new(0.0, -60.0)).on(0));
+        Ok(())
+    }
+}
+
+#[test]
+fn an_overlay_over_a_code_raises_covered_naming_the_overlay() {
+    let mut registry = registry();
+    registry.register_animation("cover", Cover);
+    let theme = MECHANICS.build();
+    let built = coded(&registry, &theme, [rod(), tube()])
+        .step("cover", &["tube"], 0.0, 1.4, Params::new())
+        .build()
+        .unwrap();
+    let raised = covered(&built);
+    let [(message, "tube", _)] = raised.as_slice() else {
+        panic!("{raised:?}");
+    };
+    assert!(
+        message.starts_with("overlay `cover:tube:1` covers up to 40 %"),
+        "{message}"
+    );
 }
 
 #[test]

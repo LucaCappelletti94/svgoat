@@ -26,8 +26,8 @@ type Runs = Vec<(Vec<Point>, bool)>;
 enum Coverer {
     /// An instance, by index.
     Instance(usize),
-    /// The overlay a step draws, by the index of the step in the scene.
-    Step(usize),
+    /// An overlay, by index among those the scene places.
+    Overlay(usize),
 }
 
 /// A readable mark of an instance, the `read-NAME` group or shape of its drawing.
@@ -39,6 +39,8 @@ struct Readable<'t> {
     /// Instance whose drawing holds it.
     owner: usize,
     name: &'t str,
+    /// Box of its outline in its own units.
+    reach: Rect,
     /// Points inside its outline, in its own units, at which what covers it is sampled.
     points: Vec<Point>,
 }
@@ -141,38 +143,28 @@ struct Clip {
 
 impl Clip {
     /// Whether `point`, in the units of node `self.node` as `from_world` maps the screen to them,
-    /// lies inside, every point doing so when that map flattens.
+    /// lies inside, none doing so when that map flattens the region.
     fn holds(&self, from_world: Option<Affine>, point: Point) -> bool {
-        let Some(from_world) = from_world else {
-            return true;
-        };
-        let point = from_world.apply(point);
-        self.shapes.iter().any(|(to_shape, runs)| {
-            inside(
-                runs.iter().map(|(run, _)| run.as_slice()),
-                to_shape.apply(point),
-            )
+        from_world.is_some_and(|from_world| {
+            let point = from_world.apply(point);
+            self.shapes.iter().any(|(to_shape, runs)| {
+                inside(
+                    runs.iter().map(|(run, _)| run.as_slice()),
+                    to_shape.apply(point),
+                )
+            })
         })
     }
 }
 
 /// Runs `corners` split into as `track` splits the corners of its outlines.
-fn runs_of(track: &Track, corners: Vec<Point>) -> Runs {
-    if let [contour] = track.contours.as_slice()
-        && contour.corners == corners.len()
-    {
-        return vec![(corners, contour.closed)];
+fn runs_of(track: &Track, mut corners: Vec<Point>) -> Runs {
+    let mut runs = Vec::with_capacity(track.contours.len());
+    for contour in &track.contours {
+        let rest = corners.split_off(contour.corners.min(corners.len()));
+        runs.push((core::mem::replace(&mut corners, rest), contour.closed));
     }
-    let mut rest = corners.as_slice();
-    track
-        .contours
-        .iter()
-        .map(|contour| {
-            let (run, after) = rest.split_at(contour.corners.min(rest.len()));
-            rest = after;
-            (run.to_vec(), contour.closed)
-        })
-        .collect()
+    runs
 }
 
 /// Box of every corner of `runs`, widened by `half` on every side.
@@ -187,16 +179,12 @@ fn reach(runs: &Runs, half: f64) -> Option<Rect> {
     })
 }
 
-/// Points of a grid across the box of `hull` that lie inside it.
-fn sampled(hull: &[Point]) -> Vec<Point> {
-    let Some(reach) = Rect::from_points(hull.iter().copied()) else {
-        return Vec::new();
-    };
-    if reach.width <= 0.0 || reach.height <= 0.0 {
-        return Vec::new();
-    }
+/// Box of `hull` and the points of a grid across it that lie inside `hull`, absent when none
+/// does.
+fn sampled(hull: &[Point]) -> Option<(Rect, Vec<Point>)> {
+    let reach = Rect::from_points(hull.iter().copied())?;
     let across = f64::from(SAMPLES_ACROSS);
-    (0..SAMPLES_ACROSS)
+    let points: Vec<Point> = (0..SAMPLES_ACROSS)
         .flat_map(|column| (0..SAMPLES_ACROSS).map(move |row| (column, row)))
         .map(|(column, row)| {
             Point::new(
@@ -205,7 +193,8 @@ fn sampled(hull: &[Point]) -> Vec<Point> {
             )
         })
         .filter(|&point| inside([hull], point))
-        .collect()
+        .collect();
+    (!points.is_empty()).then_some((reach, points))
 }
 
 /// Share of `clear` that lets through less than what [`HIDING_OPACITY`] hides.
@@ -265,10 +254,9 @@ impl Compositor<'_> {
                 )
                 .collect();
             convex_hull(&mut outline);
-            let points = sampled(&outline);
-            if points.is_empty() {
+            let Some((reach, points)) = sampled(&outline) else {
                 continue;
-            }
+            };
             let after = (index + 1..nodes.len())
                 .find(|&later| {
                     let mut above = nodes[later].parent;
@@ -286,26 +274,31 @@ impl Compositor<'_> {
                 after,
                 owner,
                 name,
+                reach,
                 points,
             });
         }
         readables
     }
 
-    /// What draws each of `nodes`, the overlay a step of `steps` draws or else the instance whose
-    /// drawing holds it, absent for what neither draws.
-    fn coverers(nodes: &[Node<'_>], steps: &[(usize, StepSpec)]) -> Vec<Option<Coverer>> {
+    /// What draws each of `nodes`, the overlay it is or else the instance whose drawing holds
+    /// it, absent for what neither draws.
+    fn coverers(&self, nodes: &[Node<'_>]) -> Vec<Option<Coverer>> {
         let mut coverers: Vec<Option<Coverer>> = Vec::with_capacity(nodes.len());
         for node in nodes {
             let around = node.parent.and_then(|parent| coverers[parent]);
-            let overlay = node.track.and_then(|(id, track)| {
-                id.rsplit("--")
-                    .next()
-                    .is_some_and(is_overlay_id)
-                    .then(|| track.channels.iter().find_map(|channel| channel.step))
-                    .flatten()
-                    .map(|position| Coverer::Step(steps[position].0))
-            });
+            let overlay = node
+                .element
+                .id()
+                .and_then(|id| id.rsplit("--").next())
+                .filter(|last| is_overlay_id(last))
+                .and_then(|last| last["ov".len()..].parse::<usize>().ok())
+                .and_then(|layer| {
+                    self.overlays
+                        .iter()
+                        .position(|overlay| overlay.layer == layer)
+                })
+                .map(Coverer::Overlay);
             coverers.push(overlay.or(node.instance.map(Coverer::Instance)).or(around));
         }
         coverers
@@ -457,7 +450,7 @@ impl Compositor<'_> {
             return Ok(());
         }
         let (nodes, _) = self.tree(timeline);
-        let coverers = Self::coverers(&nodes, steps);
+        let coverers = self.coverers(&nodes);
         let readables = self.readables(&nodes, &coverers);
         if readables.is_empty() {
             return Ok(());
@@ -505,9 +498,7 @@ impl Compositor<'_> {
                     .iter()
                     .map(|&point| world.apply(point))
                     .collect();
-                let Some(mark) = Rect::from_points(points.iter().copied()) else {
-                    continue;
-                };
+                let mark = world.apply_rect(&readable.reach);
                 let covered_id = &self.instances[readable.owner].spec.id;
                 clear.clear();
                 for layer in layers.iter().filter(|layer| {
@@ -574,7 +565,9 @@ impl Compositor<'_> {
                 };
                 let message = match coverer {
                     Coverer::Instance(instance) => describe(&self.instances[instance].spec.id),
-                    Coverer::Step(index) => describe(&format!("the overlay of step {index}")),
+                    Coverer::Overlay(index) => {
+                        describe(&format!("overlay `{}`", self.overlays[index].name))
+                    }
                 };
                 let location = self.location(
                     Some(&self.instances[readable.owner].spec.id),
