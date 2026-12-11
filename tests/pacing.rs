@@ -5,8 +5,9 @@ use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 
 use svgoat::state::PartState;
 use svgoat::{
-    Allowances, BuildError, Built, DiagnosticCode, InstanceSpec, Mechanics, Params, Rect, Registry,
-    Scene, SceneBuilder, StandardScene, StepSpec, SvgAsset, Theme,
+    Allowances, BuildError, Built, Composite, CompositeStep, DiagnosticCode, InstanceSpec,
+    Mechanics, Params, Rect, Registry, Scene, SceneBuilder, StandardScene, StepSpec, SvgAsset,
+    Theme,
 };
 
 const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 20 20">
@@ -174,6 +175,19 @@ fn a_hold_step_names_no_instance() {
     let (registry, theme) = (registry(), MECHANICS.build());
     let error = dragging(&registry, &theme)
         .step("hold", &["wheel"], 1.0, 3.0, Params::new())
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(&error, BuildError::Animation { animation, .. } if animation == "hold"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_hold_step_takes_no_param() {
+    let (registry, theme) = (registry(), MECHANICS.build());
+    let error = dragging(&registry, &theme)
+        .step("hold", &[], 1.0, 3.0, Params::new().with("for", 1.0))
         .build()
         .unwrap_err();
     assert!(
@@ -743,4 +757,129 @@ fn turning_over_a_part_brings_none_of_its_text_into_view() {
             .contains_key("label--part-flap--flip")
     );
     assert_eq!(rushed(&built), [] as [&str; 0]);
+}
+
+#[test]
+fn text_shown_elsewhere_while_a_step_plays_owes_it_no_reading_time() {
+    let mut registry = registry();
+    registry.register_asset("sign", SvgAsset::parse(SIGN).expect("The sign parses."));
+    let theme = MECHANICS.build();
+    let built = SceneBuilder::new(
+        "beside",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance("square", "square", [40.0, 60.0])
+    .instance("wheel", "wheel", [120.0, 150.0])
+    .instance("sign", "sign", [160.0, 200.0])
+    .step(
+        "tween",
+        &["square"],
+        0.0,
+        1.0,
+        Params::new().with("translate", [20.0, 0.0]),
+    )
+    .aesthetic_step(
+        "fade",
+        &["sign"],
+        0.0,
+        1.0,
+        Params::new().with("from", 0.0).with("to", 1.0),
+    )
+    .step(
+        "tween",
+        &["wheel"],
+        1.6,
+        2.0,
+        Params::new().with("rotate", 90.0),
+    )
+    .build()
+    .unwrap();
+    assert_eq!(rushed(&built), [] as [&str; 0]);
+}
+
+const NOTICE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 20">
+<text x="4" y="14" font-size="10" fill="role:ink">Spin it at 4000 rpm for ten minutes then let it rest</text><circle id="anchor-origin" cx="100" cy="10" r="1"/></svg>"#;
+
+/// A composite fading a notice of 52 characters in over its first beat and sliding the square
+/// over its second, called from 0 s to 1 s stating `characters`, then the wheel turning from
+/// 1.5 s.
+fn revealed_then_turned(characters: Option<usize>) -> Vec<String> {
+    let mut registry = registry();
+    registry.register_asset(
+        "notice",
+        SvgAsset::parse(NOTICE).expect("The notice parses."),
+    );
+    let inner = |animation: &str, role: &str, params: Params, start: f64, end: f64| CompositeStep {
+        animation: animation.to_owned(),
+        roles: vec![role.to_owned()],
+        params,
+        start,
+        end,
+    };
+    registry.register_composite(
+        "reveal",
+        Composite {
+            roles: vec!["notice".to_owned(), "item".to_owned()],
+            beats: 2.0,
+            params: Params::new(),
+            steps: vec![
+                inner(
+                    "fade",
+                    "notice",
+                    Params::new().with("from", 0.0).with("to", 1.0),
+                    0.0,
+                    1.0,
+                ),
+                inner(
+                    "tween",
+                    "item",
+                    Params::new().with("translate", [20.0, 0.0]),
+                    1.0,
+                    2.0,
+                ),
+            ],
+        },
+    );
+    let theme = MECHANICS.build();
+    let built = SceneBuilder::new(
+        "revealed",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance("square", "square", [40.0, 60.0])
+    .instance("wheel", "wheel", [120.0, 150.0])
+    .instance("notice", "notice", [120.0, 220.0])
+    .step_spec(StepSpec {
+        animation: "reveal".to_owned(),
+        targets: vec!["notice".to_owned(), "square".to_owned()],
+        params: Params::new(),
+        start: 0.0,
+        end: 1.0,
+        aesthetic: false,
+        characters,
+    })
+    .step(
+        "tween",
+        &["wheel"],
+        1.5,
+        2.0,
+        Params::new().with("rotate", 90.0),
+    )
+    .build()
+    .unwrap();
+    rushed(&built).into_iter().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_composite_stating_its_characters_replaces_the_text_of_every_inner_step() {
+    assert_eq!(
+        revealed_then_turned(None),
+        ["step 1 starts 1.00 s after step 0 ends, 1.60 s inside its grace of 2.60 s"]
+    );
+    assert_eq!(revealed_then_turned(Some(0)), [] as [String; 0]);
 }

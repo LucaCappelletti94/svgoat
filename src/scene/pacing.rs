@@ -134,17 +134,14 @@ impl Told<'_> {
     }
 }
 
-/// The first of `count` instants, the time of each `time` gives, from which on every one is
-/// `near`.
+/// The first of `count` instants, at least one, the time of each `time` gives, from which on
+/// every one is `near`.
 fn settled(count: usize, time: impl Fn(usize) -> f64, near: impl Fn(usize) -> bool) -> f64 {
     let first = (0..count)
         .rev()
         .find(|&sample| !near(sample))
         .map_or(0, |far| far + 1);
-    match count {
-        0 => 0.0,
-        _ => time(first.min(count - 1)),
-    }
+    time(first.min(count - 1))
 }
 
 /// Key of the instance whose liquid track `id`, of a layer of a liquid's surface, draws.
@@ -541,9 +538,7 @@ impl Compositor<'_> {
             .map(|(_, step)| ((step.start, step.end), Vec::new()))
             .collect();
         for &(id, first, _) in columns {
-            let Some(track) = timeline.tracks.get(id) else {
-                continue;
-            };
+            let track = &timeline.tracks[id];
             for channel in &track.channels {
                 if let Some(step) = channel.step {
                     let firsts = &mut telling[step].1;

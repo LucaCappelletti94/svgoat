@@ -201,14 +201,8 @@ impl Compositor<'_> {
         }
     }
 
-    /// Characters of the text `step`, driving the elements of `driven`, brings into view on what
-    /// it moves, among `nodes`.
-    fn shown_characters(
-        &self,
-        nodes: &[Node<'_>],
-        driven: &BTreeSet<(&str, Prop)>,
-        step: &StepSpec,
-    ) -> usize {
+    /// Characters of the text `step` brings into view on what it moves, among `nodes`.
+    fn shown_characters(&self, nodes: &[Node<'_>], step: &StepSpec) -> usize {
         let targeted = self.targeted(step);
         let moved = |mut index: usize| loop {
             let node = &nodes[index];
@@ -216,12 +210,6 @@ impl Compositor<'_> {
                 && targeted
                     .iter()
                     .any(|&target| target == instance || self.rides(target, instance))
-            {
-                return true;
-            }
-            if node
-                .track
-                .is_some_and(|(id, _)| driven.iter().any(|(element, _)| *element == id))
             {
                 return true;
             }
@@ -288,7 +276,7 @@ impl Compositor<'_> {
                     };
                     let characters = ended
                         .characters
-                        .unwrap_or_else(|| self.shown_characters(&nodes, &driven[before], ended));
+                        .unwrap_or_else(|| self.shown_characters(&nodes, ended));
                     let grace = reflex.as_secs_f64().max(reading(characters));
                     let gap = (step.start - ended.end).max(0.0);
                     (gap < grace - SLACK).then_some((before, gap, grace))
