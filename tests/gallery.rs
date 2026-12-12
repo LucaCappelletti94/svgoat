@@ -269,6 +269,7 @@ fn scene(name: &str) -> ReportScene {
         sediment: None,
         carries: None,
         extract: None,
+        mixed: Vec::new(),
         bodies: None,
         heap: None,
         piece: None,

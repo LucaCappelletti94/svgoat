@@ -7,9 +7,9 @@ use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 use svgoat_test_support::vessels::{DROPPER, FLASK, TUB};
 
 use svgoat::diagnostic::DiagnosticCode;
-use svgoat::liquid::Liquid;
+use svgoat::liquid::{Liquid, LiquidError, Mixed};
 use svgoat::render::Renderer;
-use svgoat::state::PartState;
+use svgoat::state::{DifferenceKind, PartState};
 use svgoat::{
     BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Point, Rect, Registry, RenderCtx,
     Scene, SceneBuilder, StandardScene, SvgAsset,
@@ -26,6 +26,14 @@ const WIDTH: u32 = 960;
 
 const THEME: ThemeFixture = ThemeFixture {
     roles: &[("liquid", "#7039D0", None)],
+    ..MECHANICS
+};
+
+const RED: [f64; 3] = [208.0, 57.0, 57.0];
+const BLUE: [f64; 3] = [57.0, 85.0, 208.0];
+
+const PAINTS: ThemeFixture = ThemeFixture {
+    roles: &[("red", "#D03939", None), ("blue", "#3955D0", None)],
     ..MECHANICS
 };
 
@@ -156,6 +164,17 @@ fn coverage(renderer: &Renderer, scene: &StandardScene, time: f64) -> f64 {
 
 /// Square units of `region` of the scene painted in the colour of the liquid at `time`.
 fn coverage_in(renderer: &Renderer, scene: &StandardScene, time: f64, region: Rect) -> f64 {
+    painted_in(renderer, scene, time, region, LIQUID.map(f64::from))
+}
+
+/// Square units of `region` of the scene painted in `paint` at `time`.
+fn painted_in(
+    renderer: &Renderer,
+    scene: &StandardScene,
+    time: f64,
+    region: Rect,
+    paint: [f64; 3],
+) -> f64 {
     let frame = svgoat::compile::frame(scene.timeline(), time, &RenderCtx::default());
     let pixels = renderer
         .rasterise(&frame, WIDTH)
@@ -176,8 +195,8 @@ fn coverage_in(renderer: &Renderer, scene: &StandardScene, time: f64, region: Re
             let color = pixel.demultiply();
             [color.red(), color.green(), color.blue()]
                 .iter()
-                .zip(LIQUID)
-                .all(|(channel, liquid)| channel.abs_diff(liquid) < 12)
+                .zip(paint)
+                .all(|(&channel, wanted)| (f64::from(channel) - wanted).abs() < 12.0)
                 .then(|| f64::from(color.alpha()) / 255.0)
         })
         .sum();
@@ -1070,6 +1089,329 @@ fn a_pour_lets_out_all_but_what_it_keeps_into_the_destination() {
         let inside = Rect::new(tub - 29.0, 199.0, 58.0, 13.0);
         let falling = coverage_in(&Renderer::new(), &built.output, 3.6, inside);
         assert!(falling > 5.0, "{falling}");
+    }
+}
+
+/// A scene of 9 seconds in which a flask 0.6 full of a liquid painted `role` holding `liquid`
+/// pours until it keeps 0.2 into a tub holding `held` of a `blue` liquid.
+fn decanted_paints(role: &str, liquid: Liquid, held: f64) -> Built<StandardScene> {
+    let registry = registry();
+    let theme = PAINTS.build();
+    SceneBuilder::new(
+        "paints",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(9),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("flask", "flask", [60.0, 120.0])
+            .slot("liquid", role)
+            .liquid(liquid)
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [170.0, 235.0])
+            .slot("liquid", "blue")
+            .part("liquid", full(held)),
+    )
+    .step(
+        "pour",
+        &["flask", "tub"],
+        0.3,
+        8.3,
+        Params::new().with("keep", 0.2),
+    )
+    .build()
+    .expect("The scene builds.")
+}
+
+/// The liquid inside the tub of [`decanted_paints`] filled to `full`, clear of its walls and
+/// surface.
+fn inside_tub(full: f64) -> Rect {
+    Rect::new(143.0, 235.0 - 38.0 * full + 3.0, 54.0, 38.0 * full - 5.0)
+}
+
+#[test]
+fn liquid_poured_into_an_empty_tub_keeps_its_paint() {
+    let built = decanted_paints("red", Liquid::default(), 0.0);
+    let renderer = Renderer::new();
+    let view = built.output.view_box();
+    for time in [3.6, 9.0] {
+        let blue = painted_in(&renderer, &built.output, time, view, BLUE);
+        assert!(blue < 1.0, "{blue} at {time}");
+    }
+    let full = ends(&built, "tub");
+    let inside = inside_tub(full);
+    let red = painted_in(&renderer, &built.output, 9.0, inside, RED);
+    assert!(
+        red > 0.95 * inside.width * inside.height,
+        "{red} of {inside:?}"
+    );
+}
+
+/// `share` of `paint` mixed with the rest of `base`.
+fn mixed_colour(base: [f64; 3], paint: [f64; 3], share: f64) -> [f64; 3] {
+    [0, 1, 2].map(|channel| base[channel] + (paint[channel] - base[channel]) * share)
+}
+
+#[test]
+fn liquid_poured_onto_another_shows_both_mixed_by_amount() {
+    let built = decanted_paints("red", Liquid::default(), 0.3);
+    let full = ends(&built, "tub");
+    let share = (full - 0.3) / full;
+    assert!(share > 0.3, "{share}");
+    let mixed = &built.output.exit_state().instances["tub"].mixed;
+    assert_eq!(mixed.len(), 1, "{mixed:?}");
+    assert_eq!(mixed[0].paint, "role:red");
+    assert!((mixed[0].share - share).abs() < 0.01, "{mixed:?} {share}");
+    let inside = inside_tub(full);
+    let painted = painted_in(
+        &Renderer::new(),
+        &built.output,
+        9.0,
+        inside,
+        mixed_colour(BLUE, RED, share),
+    );
+    assert!(
+        painted > 0.95 * inside.width * inside.height,
+        "{painted} of {inside:?}"
+    );
+}
+
+#[test]
+fn a_continued_scene_starts_with_the_poured_paints() {
+    let first = decanted_paints("red", Liquid::default(), 0.3).output;
+    let registry = registry();
+    let theme = PAINTS.build();
+    let next = SceneBuilder::new(
+        "next",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .continues(&first)
+    .build()
+    .expect("The continued scene builds.")
+    .output;
+    assert_eq!(first.exit_state().diff(next.entry_state(), 1e-9), []);
+    let full = first.exit_state().instances["tub"].parts["liquid"].scale_y;
+    let share = first.exit_state().instances["tub"].mixed[0].share;
+    let inside = inside_tub(full);
+    let painted = painted_in(
+        &Renderer::new(),
+        &next,
+        0.0,
+        inside,
+        mixed_colour(BLUE, RED, share),
+    );
+    assert!(
+        painted > 0.95 * inside.width * inside.height,
+        "{painted} of {inside:?}"
+    );
+}
+
+#[test]
+fn a_mixed_liquid_falls_and_lands_in_its_mix() {
+    let half = Liquid {
+        mixed: vec![Mixed {
+            paint: "role:red".to_owned(),
+            share: 0.5,
+        }],
+        ..Liquid::default()
+    };
+    let built = decanted_paints("blue", half, 0.0);
+    let renderer = Renderer::new();
+    let mix = mixed_colour(BLUE, RED, 0.5);
+    let view = built.output.view_box();
+    for paint in [RED, BLUE] {
+        let pure = painted_in(&renderer, &built.output, 3.6, view, paint);
+        assert!(pure < 1.0, "{pure} of {paint:?}");
+    }
+    let falling = painted_in(
+        &renderer,
+        &built.output,
+        3.6,
+        Rect::new(141.0, 199.0, 58.0, 13.0),
+        mix,
+    );
+    assert!(falling > 5.0, "{falling}");
+    let inside = inside_tub(ends(&built, "tub"));
+    let landed = painted_in(&renderer, &built.output, 9.0, inside, mix);
+    assert!(
+        landed > 0.95 * inside.width * inside.height,
+        "{landed} of {inside:?}"
+    );
+}
+
+/// A scene of 2 seconds in which a lone tub 0.3 full of a `blue` liquid half `red` steps by
+/// `step` from 0.3 to `to`.
+fn keyed_mix(step: &str, to: f64) -> Built<StandardScene> {
+    let registry = registry();
+    let theme = PAINTS.build();
+    SceneBuilder::new(
+        "keyed",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [170.0, 235.0])
+            .slot("liquid", "blue")
+            .liquid(Liquid {
+                mixed: vec![Mixed {
+                    paint: "role:red".to_owned(),
+                    share: 0.5,
+                }],
+                ..Liquid::default()
+            })
+            .part("liquid", full(0.3)),
+    )
+    .step(
+        step,
+        &["tub"],
+        0.0,
+        1.0,
+        Params::new().with("from", 0.3).with("to", to),
+    )
+    .build()
+    .expect("The scene builds.")
+}
+
+#[test]
+fn a_keyed_rise_comes_in_the_paint_of_the_container() {
+    let built = keyed_mix("fill", 0.6);
+    let mixed = &built.output.exit_state().instances["tub"].mixed;
+    assert_eq!(mixed.len(), 1, "{mixed:?}");
+    assert!((mixed[0].share - 0.25).abs() < 0.01, "{mixed:?}");
+    let inside = inside_tub(0.6);
+    let painted = painted_in(
+        &Renderer::new(),
+        &built.output,
+        2.0,
+        inside,
+        mixed_colour(BLUE, RED, 0.25),
+    );
+    assert!(
+        painted > 0.95 * inside.width * inside.height,
+        "{painted} of {inside:?}"
+    );
+}
+
+#[test]
+fn a_drained_liquid_ends_holding_no_mix() {
+    let built = keyed_mix("drain", 0.0);
+    assert_eq!(built.output.exit_state().instances["tub"].mixed, []);
+}
+
+#[test]
+fn a_tub_released_after_a_pour_keeps_the_poured_paint() {
+    let registry = registry();
+    let theme = PAINTS.build();
+    let built = SceneBuilder::new(
+        "released",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("holder", "holder", [70.0, 60.0]))
+    .instance_spec(
+        InstanceSpec::new("flask", "flask", [0.0, 70.0])
+            .attach("holder", "grip")
+            .slot("liquid", "red")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(InstanceSpec::new("stand", "holder", [140.0, 240.0]))
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [0.0, 5.0])
+            .attach("stand", "grip")
+            .slot("liquid", "blue")
+            .part("liquid", full(0.0)),
+    )
+    .step(
+        "tween",
+        &["flask"],
+        0.2,
+        0.8,
+        Params::new().with("rotate", 120.0),
+    )
+    .step("release", &["tub"], 2.0, 2.0, Params::new())
+    .build()
+    .expect("The scene builds.");
+    let mixed = &built.output.exit_state().instances["tub"].mixed;
+    assert_eq!(mixed.len(), 1, "{mixed:?}");
+    assert_eq!(mixed[0].paint, "role:red");
+    assert!((mixed[0].share - 1.0).abs() < 1e-6, "{mixed:?}");
+    let renderer = Renderer::new();
+    let view = built.output.view_box();
+    let blue = painted_in(&renderer, &built.output, 3.0, view, BLUE);
+    assert!(blue < 1.0, "{blue}");
+}
+
+#[test]
+fn a_continued_scene_reports_a_mix_it_does_not_start_with() {
+    let exit = decanted_paints("red", Liquid::default(), 0.3)
+        .output
+        .exit_state()
+        .clone();
+    let mut entry = exit.clone();
+    let share = &mut entry
+        .instances
+        .get_mut("tub")
+        .expect("The tub is on screen.")
+        .mixed[0]
+        .share;
+    *share += 0.2;
+    let expected = format!("mixed with {share:.2} of role:red");
+    let differences = exit.diff(&entry, 1e-9);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DifferenceKind::Liquid);
+    assert!(
+        differences[0].detail.contains(&expected),
+        "{expected} in {differences:?}"
+    );
+}
+
+#[test]
+fn liquids_mixed_in_beyond_all_of_it_do_not_build() {
+    let registry = registry();
+    let theme = PAINTS.build();
+    let mixing = |shares: &[f64]| Liquid {
+        mixed: shares
+            .iter()
+            .map(|&share| Mixed {
+                paint: "role:red".to_owned(),
+                share,
+            })
+            .collect(),
+        ..Liquid::default()
+    };
+    for (liquid, expected) in [
+        (mixing(&[1.5]), LiquidError::Mixed(1.5)),
+        (mixing(&[-0.25]), LiquidError::Mixed(-0.25)),
+        (mixing(&[0.75, 0.5]), LiquidError::Mixes(1.25)),
+    ] {
+        let built = SceneBuilder::new(
+            "wrong",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(1),
+            &registry,
+            &theme,
+        )
+        .instance_spec(
+            InstanceSpec::new("tub", "tub", [120.0, 235.0])
+                .slot("liquid", "blue")
+                .liquid(liquid),
+        )
+        .build();
+        let error = match &built {
+            Err(BuildError::Liquid { error, .. }) => error,
+            other => panic!("{:?}", other.as_ref().err()),
+        };
+        assert_eq!(error, &expected);
     }
 }
 

@@ -65,6 +65,10 @@ pub struct Liquid {
     /// What the solid it took up gave it, tinting all of it, none for a liquid in its own paint.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extract: Option<Extract>,
+    /// Liquids of other paints than its container's it holds when the scene starts, none when
+    /// all of it is in its container's paint.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mixed: Vec<Mixed>,
 }
 
 impl Default for Liquid {
@@ -81,6 +85,7 @@ impl Default for Liquid {
             carries: None,
             takes_up: None,
             extract: None,
+            mixed: Vec::new(),
         }
     }
 }
@@ -93,7 +98,8 @@ impl Liquid {
     /// Returns [`LiquidError`] for a nonfinite or out-of-range setting, a share of the solid
     /// outside 0 up to but not including 1, a negative or nonfinite sedimentation coefficient, a
     /// mass taken up while it carries no solid, a negative or nonfinite setting of what it takes
-    /// up, or a share of its extract outside 0 up to but not including 1.
+    /// up, a share of its extract outside 0 up to but not including 1, or a share of a liquid
+    /// mixed in outside 0 to 1 or shares of those adding up to more than 1.
     pub fn check(&self) -> Result<(), LiquidError> {
         for (setting, value, in_range) in [
             ("gravity", self.gravity, true),
@@ -134,6 +140,16 @@ impl Liquid {
             && !(0.0..1.0).contains(&extract.share)
         {
             return Err(LiquidError::Extract(extract.share));
+        }
+        let mut total = 0.0;
+        for mixed in &self.mixed {
+            if !(0.0..=1.0).contains(&mixed.share) {
+                return Err(LiquidError::Mixed(mixed.share));
+            }
+            total += mixed.share;
+        }
+        if total > 1.0 + 1e-9 {
+            return Err(LiquidError::Mixes(total));
         }
         Ok(())
     }
@@ -195,6 +211,16 @@ pub struct Extract {
     pub share: f64,
 }
 
+/// A liquid of another paint than its container's, mixed into the liquid it holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mixed {
+    /// Paint of that liquid, such as `role:solvent`.
+    pub paint: String,
+    /// Share of all of the liquid it takes, from 0 to 1.
+    pub share: f64,
+}
+
 /// Why a liquid's settings are invalid, or it cannot carry its solid, take up its mass or take
 /// its tint.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -230,6 +256,12 @@ pub enum LiquidError {
     /// The extract takes a share outside 0 up to but not including 1.
     #[error("its liquid holds an extract of share {0} outside 0 up to but not including 1")]
     Extract(f64),
+    /// A liquid mixed in takes a share outside 0 to 1.
+    #[error("its liquid mixes in a share {0} outside 0 to 1")]
+    Mixed(f64),
+    /// The liquids mixed in take shares adding up to more than all of it.
+    #[error("its liquid mixes in shares adding up to {0}, more than 1")]
+    Mixes(f64),
 }
 
 /// Where the solid a liquid carries lies at one instant, by default none of it packed or afloat
@@ -1037,7 +1069,17 @@ pub(crate) struct Sloshing {
     /// Share of the extract at the instant of each of `surfaces`, none when it holds the share
     /// of `extract` throughout.
     pub(crate) tints: Vec<f64>,
+    /// Paints of the liquids moved at once.
+    pub(crate) paints: std::rc::Rc<[String]>,
+    /// Index among `paints` of the paint of its container.
+    pub(crate) paint: usize,
+    /// Share of each of `paints` in the liquid at the instant of each of `surfaces`, none when
+    /// it is all in the paint of its container throughout.
+    pub(crate) mixes: Vec<Mix>,
 }
+
+/// Share of each paint of the liquids moved at once in one liquid.
+pub(crate) type Mix = std::rc::Rc<[f64]>;
 
 impl Sloshing {
     /// The surface and where the solid lies at each instant of `instants`, each instant without
@@ -1079,7 +1121,31 @@ impl Sloshing {
             short: None,
             extract,
             tints: Vec::new(),
+            paints: std::rc::Rc::new([]),
+            paint: 0,
+            mixes: Vec::new(),
         }
+    }
+
+    /// The liquids of other paints than its container's the liquid holds at the instant `at`
+    /// of `surfaces`, none when it holds only its container's paint or no liquid.
+    pub(crate) fn mixed(&self, at: usize) -> Vec<Mixed> {
+        let (Some(mix), Some(&amount)) = (self.mixes.get(at), self.amounts.get(at)) else {
+            return Vec::new();
+        };
+        if amount <= 0.0 {
+            return Vec::new();
+        }
+        self.paints
+            .iter()
+            .zip(mix.iter())
+            .enumerate()
+            .filter(|&(paint, (_, &share))| paint != self.paint && share > 0.0)
+            .map(|(_, (paint, &share))| Mixed {
+                paint: paint.clone(),
+                share,
+            })
+            .collect()
     }
 }
 
@@ -1221,6 +1287,10 @@ pub(crate) struct Sloshed<'a> {
     pub(crate) tool: Option<&'a Tool>,
     pub(crate) present: core::ops::Range<f64>,
     pub(crate) succeeds: Option<usize>,
+    /// Paint of its liquid, and of what its keyed amount adds.
+    pub(crate) paint: &'a str,
+    /// Liquids of other paints it holds at the first instant.
+    pub(crate) mixed: &'a [Mixed],
 }
 
 /// Geometry of the liquid under a surface across one direction.
@@ -2122,6 +2192,8 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
+                paint: "role:liquid",
+                mixed: &[],
                 tool: None,
             },
             &instants(until),
@@ -2305,6 +2377,8 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
+                paint: "role:liquid",
+                mixed: &[],
                 tool: None,
             },
             &instants(2.0),
@@ -2370,6 +2444,8 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
+                paint: "role:liquid",
+                mixed: &[],
                 tool: None,
             },
             times,
@@ -2671,6 +2747,8 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
+                    paint: "role:liquid",
+                    mixed: &[],
                     tool: None,
                 },
                 times,
@@ -2736,6 +2814,8 @@ mod tests {
             closed: &|_| false,
             present: f64::NEG_INFINITY..f64::INFINITY,
             succeeds: None,
+            paint: "role:liquid",
+            mixed: &[],
             tool: None,
         }
     }
@@ -2785,6 +2865,8 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
+                    paint: "role:liquid",
+                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],
@@ -2831,6 +2913,8 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
+                    paint: "role:liquid",
+                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],
@@ -2871,6 +2955,8 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
+                paint: "role:liquid",
+                mixed: &[],
                 tool: Some(&tool),
             }],
             &instants(2.0),
@@ -2897,6 +2983,8 @@ mod tests {
                 closed: &|_| false,
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
+                paint: "role:liquid",
+                mixed: &[],
                 tool: None,
             },
             &(0..=30_u32)
@@ -2929,6 +3017,8 @@ mod tests {
             Sloshed {
                 present: 0.25..f64::INFINITY,
                 succeeds: Some(0),
+                paint: "role:liquid",
+                mixed: &[],
                 ..resting(&vessel, None)
             },
         ];
@@ -2976,6 +3066,8 @@ mod tests {
                 Sloshed {
                     present: start..f64::INFINITY,
                     succeeds: Some(0),
+                    paint: "role:liquid",
+                    mixed: &[],
                     ..resting(&vessel, None)
                 },
             ];
@@ -3217,6 +3309,8 @@ mod tests {
                     closed: &|_| false,
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
+                    paint: "role:liquid",
+                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],

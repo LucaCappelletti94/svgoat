@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use super::lights::LIGHT;
 use super::{
-    CAMERA, Compositor, Slot, StepSpec, extract_id, is_empty_params, shown_bounds, surface_id,
+    CAMERA, Compositor, Slot, StepSpec, extract_id, is_empty_params, mix_id, shown_bounds,
+    surface_id,
 };
 use crate::camera::CAMERA_ID;
 use crate::diagnostic::{BuildError, DiagnosticCode, Severity};
@@ -149,6 +150,11 @@ fn liquid_key(id: &str) -> Option<&str> {
     [surface_id(""), extract_id("")]
         .iter()
         .find_map(|suffix| id.strip_suffix(suffix.as_str()))
+        .or_else(|| {
+            let (key, layer) = id.rsplit_once("--mix-")?;
+            let layer = layer.split_once('-')?.0.parse().ok()?;
+            (mix_id(key, layer) == id).then_some(key)
+        })
 }
 
 /// An element of the timeline's tree, after the element around it.
