@@ -380,10 +380,24 @@ fn outline_keyframes(
 /// Writes keyframes `name`, each a time, a declaration and the timing function towards the next,
 /// leaving out the linear timing every animation already has.
 fn write_keyframes(name: &str, frames: &[(f64, String, &str)], duration: f64, css: &mut String) {
+    let percents: Vec<f64> = frames
+        .iter()
+        .map(|(time, ..)| time / duration * 100.0)
+        .collect();
+    // A browser keeps only the last of two keyframes at one percentage. The decimals grow
+    // until every percentage of the block names one keyframe, so a jump an instant wide
+    // stays two keyframes.
+    let mut decimals = minimize::EXACT;
+    while decimals < minimize::PERCENT_DECIMALS
+        && percents
+            .windows(2)
+            .any(|pair| number(pair[0], decimals) == number(pair[1], decimals))
+    {
+        decimals += 1;
+    }
     let _ = write!(css, "@keyframes {name}{{");
-    for (time, declaration, timing) in frames {
-        let percent = time / duration * 100.0;
-        let _ = write!(css, "{}%{{{declaration}", number(percent, minimize::EXACT));
+    for ((_, declaration, timing), percent) in frames.iter().zip(&percents) {
+        let _ = write!(css, "{}%{{{declaration}", number(*percent, decimals));
         if *timing != "linear" {
             let _ = write!(css, ";animation-timing-function:{timing}");
         }
@@ -569,10 +583,22 @@ fn frames_of(track: &Track, prop: Prop, duration: f64, sample_rate: f64) -> Opti
             .flat_map(|channel| channel.keys.iter().map(|key| key.time.clamp(0.0, duration))),
     );
     times.sort_by(f64::total_cmp);
-    times.dedup_by(|first, second| (*first - *second).abs() < 1e-6);
     let pose = |time: f64| track.pose_at(time);
+    // Two keys at one instant merge only while the property holds one value across them,
+    // so keys apart in value stay a jump at that instant.
+    let mut merged: Vec<f64> = Vec::with_capacity(times.len());
+    for time in times {
+        let joins = merged.last().is_some_and(|last| {
+            (time - *last).abs() < 1e-6
+                && (written(prop, &pose(*last), track) - written(prop, &pose(time), track)).abs()
+                    < 1e-9
+        });
+        if !joins {
+            merged.push(time);
+        }
+    }
     let mut frames = Vec::new();
-    for pair in times.windows(2) {
+    for pair in merged.windows(2) {
         let (start, end) = (pair[0], pair[1]);
         let moving: Vec<(Prop, &Easing, f64, f64)> = varying
             .iter()
