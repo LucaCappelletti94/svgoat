@@ -40,6 +40,11 @@ pub(super) const FRAGMENT: &str = "fragment";
 /// World frames between two keys written.
 const FRAMES_PER_KEY: usize = 10;
 
+/// Instants a second the liquid of every moving container is read at, before its outline keys
+/// are thinned, often enough for the straight move between two of them to follow a thin layer
+/// a fast turn carries round the inside.
+const LIQUID_READS_PER_SECOND: f64 = 300.0;
+
 /// Speed in scene units per second, and turning rate in degrees per second, over the last
 /// stretch between keys, under which a body counts as at rest when the scene ends.
 pub(super) const AT_REST: f64 = 1.0;
@@ -1379,7 +1384,7 @@ impl<'a> Compositor<'a> {
                 })
             })
             .collect();
-        let keys = self.sample_times(30.0);
+        let keys = self.sample_times(LIQUID_READS_PER_SECOND);
         let mut flow = Flow::new(&sloshed, 0.0, keys.len());
         let mut liquid_states: Vec<Vec<Moment>> = (0..sloshed.len())
             .map(|_| Vec::with_capacity(keys.len()))

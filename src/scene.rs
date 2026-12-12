@@ -2004,14 +2004,14 @@ fn settled(carried: &Carried, vessel: &Vessel, times: &[f64], sloshing: &Sloshin
                 time,
                 corners: surface.turbid(vessel, bed),
             }),
-            OUTLINE_TOLERANCE,
+            LIQUID_TOLERANCE,
         ),
         pellet: thinned(
             instants().map(|(&time, (_, bed))| Outline {
                 time,
                 corners: bed.pellet(vessel),
             }),
-            OUTLINE_TOLERANCE,
+            LIQUID_TOLERANCE,
         ),
     }
 }
@@ -2029,8 +2029,13 @@ fn tinted(extract: &Extract, times: &[f64], sloshing: &Sloshing) -> Tint {
     }
 }
 
-/// Distance in asset units within which two corners of a liquid's outline look alike.
+/// Distance in asset units within which two corners of the outline of a bent body or of a light
+/// mark look alike.
 const OUTLINE_TOLERANCE: f64 = 0.01;
+
+/// Distance in asset units within which two corners of the outline of a liquid, of its turbid
+/// part, of its pellet or of the stream it pours look alike.
+const LIQUID_TOLERANCE: f64 = 0.25;
 
 /// `outlines` without those the straight move between the outlines kept around them reproduces
 /// within `tolerance`, the first and the last kept.
@@ -5262,7 +5267,7 @@ impl<'a> Compositor<'a> {
                         time,
                         corners: surface.outline(&container.vessel),
                     }),
-                OUTLINE_TOLERANCE,
+                LIQUID_TOLERANCE,
             );
             if sloshing.end.is_some() {
                 let location = self.location(Some(&id), Some((self.duration, self.duration)));
@@ -5330,7 +5335,7 @@ impl<'a> Compositor<'a> {
                     .iter()
                     .zip(sloshing.stream)
                     .map(|(&time, corners)| Outline { time, corners }),
-                OUTLINE_TOLERANCE,
+                LIQUID_TOLERANCE,
             )
         });
         Flowed {
