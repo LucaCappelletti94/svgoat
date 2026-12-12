@@ -448,3 +448,66 @@ fn the_default_tolerance_writes_a_much_smaller_animation() {
         "{minimized} bytes within the default tolerance and {exact} exact"
     );
 }
+
+/// The keyframes of the `jump` track sliding through `values`, at the default tolerance.
+fn jump_keyframes(values: Vec<Key>) -> Keyframes {
+    let timeline = Timeline {
+        view_box: Rect::new(0.0, 0.0, 200.0, 100.0),
+        duration: DURATION,
+        defs: Vec::new(),
+        root: Element::new("g").child(Element::new("rect").with("id", "jump").with("width", "40")),
+        tracks: BTreeMap::from([(
+            "jump".into(),
+            Track {
+                pivot: Point::new(0.0, 0.0),
+                channels: vec![Channel::new(Prop::TranslateX, Basis::Relative, values)],
+                ..Track::default()
+            },
+        )]),
+    };
+    let svg = compile::animated(&timeline, &options(RenderCtx::default().tolerance));
+    keyframes(svg.as_str(), "jump")
+        .into_values()
+        .next()
+        .unwrap()
+}
+
+#[test]
+fn keys_an_instant_apart_with_two_values_keep_both_keyframes() {
+    let frames = jump_keyframes(vec![
+        Key::new(0.0, 0.0),
+        Key::new(1.0, 30.0),
+        Key::new(1.0 + 1e-9, -30.0),
+        Key::new(1.5, 1.0),
+        Key::new(DURATION, 1.0),
+    ]);
+    let leave = frames
+        .windows(2)
+        .position(|pair| {
+            pair[0].1.values().any(|value| value == "30px")
+                && pair[1].1.values().any(|value| value == "-30px")
+        })
+        .expect("the keyframes of the jump are written beside each other");
+    let span = frames[leave + 1].0 - frames[leave].0;
+    assert!(
+        span > 0.0,
+        "the two keyframes of the jump state distinct instants"
+    );
+    assert!(
+        span / 100.0 * DURATION < 1e-6,
+        "the jump lasts {span} percent of the scene"
+    );
+}
+
+#[test]
+fn keys_an_instant_apart_with_one_value_keep_one_keyframe() {
+    let frames = jump_keyframes(vec![
+        Key::new(0.0, 0.0),
+        Key::new(1.0, 5.0),
+        Key::new(1.0 + 1e-9, 5.0),
+        Key::new(DURATION, 20.0),
+    ]);
+    let instants: Vec<f64> = frames.iter().map(|(percent, _)| *percent).collect();
+    assert_eq!(instants, vec![0.0, 50.0, 100.0]);
+    assert!(frames[1].1.values().any(|value| value == "5px"));
+}

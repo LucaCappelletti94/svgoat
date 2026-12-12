@@ -12,6 +12,10 @@ const FRACTION: f64 = 1.0 / 256.0;
 /// Decimals of every number when the output may not stray at all, and of keyframe percentages.
 pub(super) const EXACT: usize = 4;
 
+/// Keyframes at one instant write one percentage at any number of decimals, so the decimals
+/// telling distinct percentages apart stop growing at this many.
+pub(super) const PERCENT_DECIMALS: usize = 17;
+
 /// Most decimals any tolerance asks for.
 const FINEST: usize = 6;
 
