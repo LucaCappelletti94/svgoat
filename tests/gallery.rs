@@ -267,7 +267,7 @@ fn scene(name: &str) -> ReportScene {
         )]),
         swing: None,
         sediment: None,
-        carries: None,
+        carries: Vec::new(),
         extracts: Vec::new(),
         mixed: Vec::new(),
         bodies: None,

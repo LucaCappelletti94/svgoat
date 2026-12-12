@@ -5,7 +5,7 @@ use core::time::Duration;
 use svgoat_test_support::mechanics::disc;
 use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 
-use svgoat::liquid::{Carried, Liquid, LiquidError, Sediment, Swing};
+use svgoat::liquid::{Carried, Deposit, Liquid, LiquidError, Sediment, Swing};
 use svgoat::state::PartState;
 use svgoat::timeline::Track;
 use svgoat::{
@@ -378,11 +378,12 @@ fn a_disc_rises_slower_through_a_liquid_a_falling_container_holds_down_than_thro
 /// A liquid carrying a fifth of its amount, sinking at `sedimentation`.
 fn suspension(sedimentation: f64) -> Liquid {
     Liquid {
-        carries: Some(Carried {
+        carries: vec![Carried {
             share: 0.2,
             sedimentation,
             paint: "role:ink".to_owned(),
-        }),
+            takes_up: None,
+        }],
         ..Liquid::default()
     }
 }
@@ -391,32 +392,39 @@ fn suspension(sedimentation: f64) -> Liquid {
 /// clear liquid.
 fn settled() -> Sediment {
     Sediment {
-        pellet: 0.12,
-        afloat: 0.0,
+        layers: vec![Deposit {
+            pellet: 0.12,
+            afloat: 0.0,
+        }],
         towards: FRAC_PI_2,
     }
 }
 
-/// Where the solid the liquid of instance `id` carries lies when `scene` ends.
-fn sediment(scene: &StandardScene, id: &str) -> Sediment {
-    scene.exit_state().instances[id]
+/// Where the one solid the liquid of instance `id` carries lies when `scene` ends, with the
+/// direction it packed towards.
+fn sediment(scene: &StandardScene, id: &str) -> (Deposit, f64) {
+    let sediment = scene.exit_state().instances[id]
         .sediment
         .clone()
-        .expect("The liquid carries a solid.")
+        .expect("The liquid carries a solid.");
+    let [layer] = sediment.layers.as_slice() else {
+        panic!("The liquid carries one solid: {sediment:?}");
+    };
+    (layer.clone(), sediment.towards)
 }
 
 #[test]
 fn a_modelled_beaker_packs_what_its_liquid_carries_beside_the_disc_sunk_in_it() {
     let scene = dropped(beaker(0.6, suspension(0.05)), Some(20.0), 197.0, 2.0).output;
-    let sediment = sediment(&scene, "beaker");
+    let (sediment, towards) = sediment(&scene, "beaker");
     assert!((sediment.pellet - 0.12).abs() < 0.002, "{sediment:?}");
     assert!(sediment.afloat < 1e-6, "{sediment:?}");
-    assert!((sediment.towards - FRAC_PI_2).abs() < 0.01, "{sediment:?}");
+    assert!((towards - FRAC_PI_2).abs() < 0.01, "{towards}");
     assert!(
         scene
             .timeline()
             .tracks
-            .contains_key("beaker--pellet-liquid")
+            .contains_key("beaker--pellet-0-liquid")
     );
 }
 
@@ -429,7 +437,7 @@ fn a_modelled_beaker_that_starts_settled_keeps_its_pellet() {
     let scene = scene(settled_beaker, None, 1.0)
         .expect("The scene builds.")
         .output;
-    let sediment = sediment(&scene, "beaker");
+    let (sediment, _) = sediment(&scene, "beaker");
     assert!((sediment.pellet - 0.12).abs() < 1e-9, "{sediment:?}");
     assert!(sediment.afloat < 1e-9, "{sediment:?}");
 }
@@ -469,7 +477,10 @@ fn a_settled_vial_dropped_into_a_beaker_keeps_its_pellet() {
         scene.exit_state().instances["vial"].inside.as_deref(),
         Some("beaker")
     );
-    let sediment = sediment(&scene, "vial");
+    let sediment = scene.exit_state().instances["vial"]
+        .sediment
+        .clone()
+        .expect("The liquid carries a solid.");
     assert!(sediment.close(&settled()), "{sediment:?}");
 }
 

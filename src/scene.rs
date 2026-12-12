@@ -1265,10 +1265,10 @@ struct Compositor<'a> {
 struct Liquids {
     /// How it moves at the start and at the end.
     swings: BTreeMap<usize, (Option<Swing>, Option<Swing>)>,
-    /// Where the solid it carries lies at the start and at the end.
+    /// Where the solids it carries lie at the start and at the end.
     sediments: BTreeMap<usize, (Option<Sediment>, Option<Sediment>)>,
-    /// The solid it carries at the start and at the end.
-    solids: BTreeMap<usize, (Option<Carried>, Option<Carried>)>,
+    /// The solids it carries at the start and at the end.
+    solids: BTreeMap<usize, (Vec<Carried>, Vec<Carried>)>,
     /// The extracts it holds at the start and at the end.
     extracts: BTreeMap<usize, (Vec<Extract>, Vec<Extract>)>,
     /// The liquids of other paints it holds at the end.
@@ -1695,12 +1695,12 @@ fn surface_id(instance: &str) -> String {
     format!("{instance}--surface-{LIQUID_PART}")
 }
 
-fn turbid_id(instance: &str) -> String {
-    format!("{instance}--turbid-{LIQUID_PART}")
+fn turbid_id(instance: &str, solid: usize) -> String {
+    format!("{instance}--turbid-{solid}-{LIQUID_PART}")
 }
 
-fn pellet_id(instance: &str) -> String {
-    format!("{instance}--pellet-{LIQUID_PART}")
+fn pellet_id(instance: &str, solid: usize) -> String {
+    format!("{instance}--pellet-{solid}-{LIQUID_PART}")
 }
 
 /// Outlines through the scene of what the liquid of a container draws.
@@ -1709,8 +1709,8 @@ struct Poured {
     /// A layer over the liquid in each paint mixed into it, none while it is all in its
     /// container's paint. Each layer's opacity is the share of its paint in the liquid under it.
     mixed: Vec<Tint>,
-    /// What the solid the liquid carries draws, absent when it carries none.
-    settled: Option<Settled>,
+    /// What each solid the liquid carries draws, in the order it carries them.
+    settled: Vec<Settled>,
     /// A layer over the liquid in the paint of each extract it holds, over the layers of the
     /// paints mixed into it.
     tints: Vec<Tint>,
@@ -1806,15 +1806,23 @@ fn slotted(paint: &str, slots: &BTreeMap<String, String>) -> String {
     )
 }
 
-/// `liquid` with the paints of the solid it carries, of its extracts, of the extract its grains
-/// deepen and of the liquids mixed into it resolved in `slots`, so they keep them in whatever
+/// `liquid` with the paints of the solids it carries, of the extracts their grains deepen, of its
+/// extracts and of the liquids mixed into it resolved in `slots`, so they keep them in whatever
 /// container they land in.
 fn painted(liquid: Liquid, slots: &BTreeMap<String, String>) -> Liquid {
     Liquid {
-        carries: liquid.carries.map(|carried| Carried {
-            paint: slotted(&carried.paint, slots),
-            ..carried
-        }),
+        carries: liquid
+            .carries
+            .into_iter()
+            .map(|carried| Carried {
+                paint: slotted(&carried.paint, slots),
+                takes_up: carried.takes_up.map(|uptake| Uptake {
+                    tint: uptake.tint.map(|tint| slotted(&tint, slots)),
+                    ..uptake
+                }),
+                ..carried
+            })
+            .collect(),
         extracts: liquid
             .extracts
             .into_iter()
@@ -1823,10 +1831,6 @@ fn painted(liquid: Liquid, slots: &BTreeMap<String, String>) -> Liquid {
                 ..extract
             })
             .collect(),
-        takes_up: liquid.takes_up.map(|uptake| Uptake {
-            tint: uptake.tint.map(|tint| slotted(&tint, slots)),
-            ..uptake
-        }),
         mixed: liquid
             .mixed
             .into_iter()
@@ -1896,14 +1900,16 @@ fn pour(drawing: &mut Element, key: &str, poured: &Poured) {
             steady(&tint.shade).unwrap_or(1.0),
         );
     }
-    if let Some(settled) = &poured.settled {
+    for (solid, settled) in poured.settled.iter().enumerate() {
         layer(
-            turbid_id(key),
+            turbid_id(key, solid),
             &settled.paint,
             &settled.turbid,
             steady(&settled.veil).unwrap_or(1.0),
         );
-        layer(pellet_id(key), &settled.paint, &settled.pellet, 1.0);
+    }
+    for (solid, settled) in poured.settled.iter().enumerate() {
+        layer(pellet_id(key, solid), &settled.paint, &settled.pellet, 1.0);
     }
     wrapper.children = vec![outlined(surface, &poured.surface)];
     wrapper.children.extend(layers);
@@ -1951,9 +1957,12 @@ fn add_surface_tracks(poured: Vec<(String, Poured)>, tracks: &mut BTreeMap<Strin
             tracks.insert(id, shaded_track(poured.surface.clone(), tint.shade.clone()));
         }
         tracks.insert(surface_id(&key), outline_track(poured.surface));
-        if let Some(settled) = poured.settled {
-            tracks.insert(turbid_id(&key), shaded_track(settled.turbid, settled.veil));
-            tracks.insert(pellet_id(&key), outline_track(settled.pellet));
+        for (solid, settled) in poured.settled.into_iter().enumerate() {
+            tracks.insert(
+                turbid_id(&key, solid),
+                shaded_track(settled.turbid, settled.veil),
+            );
+            tracks.insert(pellet_id(&key, solid), outline_track(settled.pellet));
         }
     }
 }
@@ -2100,28 +2109,35 @@ impl Level {
     }
 }
 
-/// Outlines in `vessel` of the turbid liquid and of the pellet of what `carried` describes, with
-/// the opacity of its veil, at each of `times` that `sloshing` gives a bed for.
-fn settled(carried: &Carried, vessel: &Vessel, times: &[f64], sloshing: &Sloshing) -> Settled {
+/// Outlines in `vessel` of the liquid turbid with the `solid`th solid the liquid carries and of
+/// its layer of the pellet, which `carried` describes, with the opacity of its veil, at each of
+/// `times` that `sloshing` gives a bed for.
+fn settled(
+    (solid, carried): (usize, &Carried),
+    vessel: &Vessel,
+    times: &[f64],
+    sloshing: &Sloshing,
+) -> Settled {
     let instants = || {
         times
             .iter()
             .zip(sloshing.surfaces.iter().zip(&sloshing.beds))
+            .map(move |(time, (surface, bed))| (time, (surface, bed, &bed.strata[solid])))
     };
     Settled {
         paint: carried.paint.clone(),
-        veil: shade(instants().map(|(&time, (_, bed))| (time, bed.veil()))),
+        veil: shade(instants().map(|(&time, (.., stratum))| (time, stratum.veil()))),
         turbid: thinned(
-            instants().map(|(&time, (surface, bed))| Outline {
+            instants().map(|(&time, (surface, bed, stratum))| Outline {
                 time,
-                corners: surface.turbid(vessel, bed),
+                corners: surface.turbid(vessel, bed, stratum),
             }),
             LIQUID_TOLERANCE,
         ),
         pellet: thinned(
-            instants().map(|(&time, (_, bed))| Outline {
+            instants().map(|(&time, (_, bed, stratum))| Outline {
                 time,
-                corners: bed.pellet(vessel),
+                corners: bed.pellet(vessel, stratum),
             }),
             LIQUID_TOLERANCE,
         ),
@@ -2514,7 +2530,7 @@ impl<'a> Compositor<'a> {
         }
         Self::check_cycles(&scene, &instances)?;
         for (index, placed) in instances.iter().enumerate() {
-            uptake_mass(&instances, index).map_err(|error| BuildError::Liquid {
+            uptake_masses(&instances, index).map_err(|error| BuildError::Liquid {
                 scene: scene.clone(),
                 instance: placed.spec.id.clone(),
                 error,
@@ -2638,34 +2654,65 @@ impl<'a> Compositor<'a> {
     }
 }
 
-/// Index among `instances` of the mass of grains the liquid of instance `index` takes up, absent
-/// when it takes up none.
+/// The liquid of an instance stating `stated` as a scene continuing from `state` takes it,
+/// holding the solids, extracts and liquids mixed in `state` gives, the solids `stated` carries
+/// when `state` gives none, and `stated` with neither extracts nor liquids mixed in when `state`
+/// gives nothing.
+fn continued_liquid(stated: Option<&Liquid>, state: &InstanceState) -> Option<Liquid> {
+    if state.carries.is_empty() && state.extracts.is_empty() && state.mixed.is_empty() {
+        return stated.map(|liquid| Liquid {
+            extracts: Vec::new(),
+            mixed: Vec::new(),
+            ..liquid.clone()
+        });
+    }
+    let stated = stated.cloned().unwrap_or_default();
+    Some(Liquid {
+        carries: if state.carries.is_empty() {
+            stated.carries
+        } else {
+            state.carries.clone()
+        },
+        extracts: state.extracts.clone(),
+        mixed: state.mixed.clone(),
+        ..stated
+    })
+}
+
+/// Each solid the liquid of instance `index` carries that takes up a mass of grains, by its
+/// index among the solids, with the index among `instances` of that mass.
 ///
 /// # Errors
 ///
-/// Returns [`LiquidError::Mass`] when the instance it names is no mass of grains lying inside
+/// Returns [`LiquidError::Mass`] when an instance one names is no mass of grains lying inside
 /// instance `index`.
-fn uptake_mass(instances: &[Placed<'_>], index: usize) -> Result<Option<usize>, LiquidError> {
-    let Some(uptake) = instances[index]
-        .spec
-        .liquid
-        .as_ref()
-        .and_then(|liquid| liquid.takes_up.as_ref())
-    else {
-        return Ok(None);
+fn uptake_masses(
+    instances: &[Placed<'_>],
+    index: usize,
+) -> Result<Vec<(usize, usize)>, LiquidError> {
+    let Some(liquid) = &instances[index].spec.liquid else {
+        return Ok(Vec::new());
     };
-    instances
+    liquid
+        .carries
         .iter()
-        .position(|placed| {
-            placed.spec.id == uptake.mass
-                && placed.spec.grains.is_some()
-                && placed
-                    .mount
-                    .as_ref()
-                    .is_some_and(|mount| mount.contained && mount.parent == index)
+        .enumerate()
+        .filter_map(|(solid, carried)| Some((solid, carried.takes_up.as_ref()?)))
+        .map(|(solid, uptake)| {
+            instances
+                .iter()
+                .position(|placed| {
+                    placed.spec.id == uptake.mass
+                        && placed.spec.grains.is_some()
+                        && placed
+                            .mount
+                            .as_ref()
+                            .is_some_and(|mount| mount.contained && mount.parent == index)
+                })
+                .map(|mass| (solid, mass))
+                .ok_or_else(|| LiquidError::Mass(uptake.mass.clone()))
         })
-        .map(Some)
-        .ok_or_else(|| LiquidError::Mass(uptake.mass.clone()))
+        .collect()
 }
 
 impl<'a> Compositor<'a> {
@@ -3007,24 +3054,7 @@ impl<'a> Compositor<'a> {
                     released,
                     swing: state.swing.clone(),
                     sediment: state.sediment.clone(),
-                    liquid: if state.carries.is_none()
-                        && state.extracts.is_empty()
-                        && state.mixed.is_empty()
-                    {
-                        placed.spec.liquid.clone().map(|liquid| Liquid {
-                            extracts: Vec::new(),
-                            mixed: Vec::new(),
-                            ..liquid
-                        })
-                    } else {
-                        let stated = placed.spec.liquid.clone().unwrap_or_default();
-                        Some(Liquid {
-                            carries: state.carries.clone().or(stated.carries),
-                            extracts: state.extracts.clone(),
-                            mixed: state.mixed.clone(),
-                            ..stated
-                        })
-                    },
+                    liquid: continued_liquid(placed.spec.liquid.as_ref(), state),
                     mechanics: placed
                         .spec
                         .mechanics
@@ -5034,7 +5064,9 @@ impl<'a> Compositor<'a> {
         let [_, sideways, _, down, ..] = first.matrix();
         placed.spec.swing.is_some()
             || placed.spec.liquid.as_ref().is_some_and(|liquid| {
-                liquid.carries.is_some() || !liquid.extracts.is_empty() || !liquid.mixed.is_empty()
+                !liquid.carries.is_empty()
+                    || !liquid.extracts.is_empty()
+                    || !liquid.mixed.is_empty()
             })
             || sideways.abs() > 1e-9
             || down <= 0.0
@@ -5398,7 +5430,7 @@ impl<'a> Compositor<'a> {
                 Moment {
                     swing: placed.spec.swing.clone(),
                     sediment: placed.spec.sediment.clone(),
-                    carries: liquid.and_then(|liquid| liquid.carries.clone()),
+                    carries: liquid.map_or_else(Vec::new, |liquid| liquid.carries.clone()),
                     extracts: liquid.map_or_else(Vec::new, |liquid| liquid.extracts.clone()),
                 }
             })
@@ -5493,8 +5525,10 @@ impl<'a> Compositor<'a> {
                 .insert(index, (start, sloshing.end.clone()));
             let settled = sloshing
                 .carried
-                .as_ref()
-                .map(|carried| settled(carried, &container.vessel, times, &sloshing));
+                .iter()
+                .enumerate()
+                .map(|carried| settled(carried, &container.vessel, times, &sloshing))
+                .collect();
             Some(Poured {
                 surface: outlines,
                 mixed: mixed_layers(times, &sloshing),
@@ -5543,10 +5577,11 @@ impl<'a> Compositor<'a> {
                 .sediments
                 .insert(index, (sloshing.initial.take(), Some(end)));
         }
-        if start.carries.is_some() || sloshing.carried.is_some() {
-            self.liquids
-                .solids
-                .insert(index, (start.carries, sloshing.carried.take()));
+        if !start.carries.is_empty() || !sloshing.carried.is_empty() {
+            self.liquids.solids.insert(
+                index,
+                (start.carries, std::mem::take(&mut sloshing.carried)),
+            );
         }
         let extracts = sloshing.extracts(sloshing.amounts.len().saturating_sub(1));
         if !start.extracts.is_empty() || !extracts.is_empty() {
@@ -5958,11 +5993,17 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// The solid the liquid of instance `index` carries at the start while `playing` and at the
-    /// end otherwise, absent while it has no sediment.
-    fn carried_at(&self, index: usize, playing: bool) -> Option<Carried> {
-        end_state(self.liquids.sediments.get(&index), playing)
-            .and(end_state(self.liquids.solids.get(&index), playing))
+    /// The solids the liquid of instance `index` carries at the start while `playing` and at the
+    /// end otherwise, none while it has no sediment.
+    fn carried_at(&self, index: usize, playing: bool) -> Vec<Carried> {
+        if end_state(self.liquids.sediments.get(&index), playing).is_none() {
+            return Vec::new();
+        }
+        self.liquids
+            .solids
+            .get(&index)
+            .map(|(start, end)| if playing { start } else { end }.clone())
+            .unwrap_or_default()
     }
 
     fn state_at(&self, timeline: &Timeline, time: f64, camera: CameraState) -> SceneState {

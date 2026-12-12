@@ -140,12 +140,12 @@ pub struct InstanceState {
     /// How the liquid of its `liquid` part moves, absent when it lies still.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swing: Option<Swing>,
-    /// Where the solid the liquid of its `liquid` part carries lies, absent when it carries none.
+    /// Where the solids the liquid of its `liquid` part carries lie, absent when it carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sediment: Option<Sediment>,
-    /// The solid the liquid of its `liquid` part carries, absent when it carries none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub carries: Option<Carried>,
+    /// The solids the liquid of its `liquid` part carries, none for a clear liquid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carries: Vec<Carried>,
     /// The tints over the liquid of its `liquid` part, none while it is in its own paint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extracts: Vec<Extract>,
@@ -419,12 +419,18 @@ fn liquid_difference(
             || "at rest".to_owned(),
             |swing| format!("tilted {:.1}°", swing.tilt.to_degrees()),
         );
-        let carrying = state.carries.as_ref().map_or_else(String::new, |carried| {
-            format!(
-                " carrying {} of {} sinking at {}",
-                carried.share, carried.paint, carried.sedimentation
-            )
-        });
+        let carrying = state
+            .carries
+            .iter()
+            .fold(String::new(), |mut text, carried| {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    text,
+                    " carrying {} of {} sinking at {}",
+                    carried.share, carried.paint, carried.sedimentation
+                );
+                text
+            });
         let tinted = state
             .extracts
             .iter()
@@ -438,13 +444,20 @@ fn liquid_difference(
             let _ = write!(text, " mixed with {:.2} of {}", mixed.share, mixed.paint);
             text
         });
-        match &state.sediment {
-            Some(sediment) => format!(
-                "{moving} over a pellet of {:.2} under {:.2} turbid{carrying}{tinted}{mixing}",
-                sediment.pellet, sediment.afloat
-            ),
-            None => format!("{moving}{carrying}{tinted}{mixing}"),
-        }
+        let layers = state
+            .sediment
+            .iter()
+            .flat_map(|sediment| &sediment.layers)
+            .fold(String::new(), |mut text, layer| {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    text,
+                    " over a layer of {:.2} under {:.2} turbid",
+                    layer.pellet, layer.afloat
+                );
+                text
+            });
+        format!("{moving}{layers}{carrying}{tinted}{mixing}")
     };
     (!(moves && lies)).then(|| format!("liquid {} → {}", text(before), text(after)))
 }
@@ -773,7 +786,7 @@ mod tests {
             parts: BTreeMap::new(),
             swing: None,
             sediment: None,
-            carries: None,
+            carries: Vec::new(),
             extracts: Vec::new(),
             mixed: Vec::new(),
             bodies: None,
