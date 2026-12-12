@@ -671,6 +671,9 @@ pub(crate) struct Surface {
     /// Position along the surface and height above the straight surface of each point the
     /// tension curves it through from one wall to the other, none for a liquid of no tension.
     meniscus: Vec<(f64, f64)>,
+    /// Whether the liquid is too shallow to swing, every corner of its outline then lying on one
+    /// point, so a straight move between two such outlines encloses nothing.
+    dry: bool,
 }
 
 impl Surface {
@@ -764,7 +767,8 @@ impl Surface {
     }
 
     /// Corners of a polygon whose overlap with `vessel` is the liquid, the surface drawn through
-    /// as many of them as `waves` asks for, the same count at every instant.
+    /// as many of them as `waves` asks for, the same count at every instant, all on the corner of
+    /// `vessel` deepest along the normal while the liquid is too shallow to swing.
     pub(crate) fn outline(&self, vessel: &Vessel) -> Vec<Point> {
         self.sunk(vessel, 0.0)
     }
@@ -793,6 +797,7 @@ impl Surface {
                 .iter()
                 .map(|&(position, height)| (position, height * kept))
                 .collect(),
+            dry: self.dry,
         }
         .sunk(vessel, bed.front)
     }
@@ -828,6 +833,14 @@ impl Surface {
             placed(normal, last + pad, deepest + pad),
             placed(normal, first - pad, deepest + pad),
         ]);
+        if self.dry
+            && let Some(&bottom) = vessel
+                .outline
+                .iter()
+                .max_by(|one, other| dot(**one, normal).total_cmp(&dot(**other, normal)))
+        {
+            corners.fill(bottom);
+        }
         corners
     }
 
@@ -1683,6 +1696,7 @@ impl Motion {
                 .map(|(height, _)| height / shape.across)
                 .collect(),
             meniscus: shape.meniscus(liquid.contact, pull.strength),
+            dry: !shape.swings(),
         }
         .holding(vessel)
     }
@@ -2217,6 +2231,39 @@ mod tests {
         for surface in surfaces {
             for corner in surface.outline(&vessel) {
                 assert!(corner.y >= HEIGHT - 1e-9, "{corner:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_container_shaken_across_draws_nothing_between_instants() {
+        let vessel = tank();
+        let across = |time: f64| {
+            Affine::translate(
+                5.0 * libm::sin(TAU * 8.0 * libm::fminimum_num(time, 1.0)),
+                0.0,
+            )
+        };
+        let outlines: Vec<Vec<Point>> = holding(&Liquid::default(), &across, 2.0, 0.0)
+            .surfaces
+            .iter()
+            .step_by(10)
+            .map(|surface| surface.outline(&vessel))
+            .collect();
+        for pair in outlines.windows(2) {
+            for progress in [0.25, 0.5, 0.75] {
+                let between: Vec<Point> = pair[0]
+                    .iter()
+                    .zip(&pair[1])
+                    .map(|(from, to)| {
+                        Point::new(
+                            from.x + (to.x - from.x) * progress,
+                            from.y + (to.y - from.y) * progress,
+                        )
+                    })
+                    .collect();
+                let drawn = area(&clip_convex(&between, &vessel.outline));
+                assert!(drawn < 1e-9, "{drawn}");
             }
         }
     }
