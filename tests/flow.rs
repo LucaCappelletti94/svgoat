@@ -9,7 +9,7 @@ use svgoat_test_support::vessels::{DROPPER, FLASK, TUB};
 use svgoat::diagnostic::DiagnosticCode;
 use svgoat::liquid::{Liquid, LiquidError, Mixed};
 use svgoat::render::Renderer;
-use svgoat::state::PartState;
+use svgoat::state::{DifferenceKind, PartState};
 use svgoat::{
     BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Point, Rect, Registry, RenderCtx,
     Scene, SceneBuilder, StandardScene, SvgAsset,
@@ -1242,6 +1242,136 @@ fn a_mixed_liquid_falls_and_lands_in_its_mix() {
     assert!(
         landed > 0.95 * inside.width * inside.height,
         "{landed} of {inside:?}"
+    );
+}
+
+/// A scene of 2 seconds in which a lone tub 0.3 full of a `blue` liquid half `red` steps by
+/// `step` from 0.3 to `to`.
+fn keyed_mix(step: &str, to: f64) -> Built<StandardScene> {
+    let registry = registry();
+    let theme = PAINTS.build();
+    SceneBuilder::new(
+        "keyed",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(2),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [170.0, 235.0])
+            .slot("liquid", "blue")
+            .liquid(Liquid {
+                mixed: vec![Mixed {
+                    paint: "role:red".to_owned(),
+                    share: 0.5,
+                }],
+                ..Liquid::default()
+            })
+            .part("liquid", full(0.3)),
+    )
+    .step(
+        step,
+        &["tub"],
+        0.0,
+        1.0,
+        Params::new().with("from", 0.3).with("to", to),
+    )
+    .build()
+    .expect("The scene builds.")
+}
+
+#[test]
+fn a_keyed_rise_comes_in_the_paint_of_the_container() {
+    let built = keyed_mix("fill", 0.6);
+    let mixed = &built.output.exit_state().instances["tub"].mixed;
+    assert_eq!(mixed.len(), 1, "{mixed:?}");
+    assert!((mixed[0].share - 0.25).abs() < 0.01, "{mixed:?}");
+    let inside = inside_tub(0.6);
+    let painted = painted_in(
+        &Renderer::new(),
+        &built.output,
+        2.0,
+        inside,
+        mixed_colour(BLUE, RED, 0.25),
+    );
+    assert!(
+        painted > 0.95 * inside.width * inside.height,
+        "{painted} of {inside:?}"
+    );
+}
+
+#[test]
+fn a_drained_liquid_ends_holding_no_mix() {
+    let built = keyed_mix("drain", 0.0);
+    assert_eq!(built.output.exit_state().instances["tub"].mixed, []);
+}
+
+#[test]
+fn a_tub_released_after_a_pour_keeps_the_poured_paint() {
+    let registry = registry();
+    let theme = PAINTS.build();
+    let built = SceneBuilder::new(
+        "released",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(InstanceSpec::new("holder", "holder", [70.0, 60.0]))
+    .instance_spec(
+        InstanceSpec::new("flask", "flask", [0.0, 70.0])
+            .attach("holder", "grip")
+            .slot("liquid", "red")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(InstanceSpec::new("stand", "holder", [140.0, 240.0]))
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [0.0, 5.0])
+            .attach("stand", "grip")
+            .slot("liquid", "blue")
+            .part("liquid", full(0.0)),
+    )
+    .step(
+        "tween",
+        &["flask"],
+        0.2,
+        0.8,
+        Params::new().with("rotate", 120.0),
+    )
+    .step("release", &["tub"], 2.0, 2.0, Params::new())
+    .build()
+    .expect("The scene builds.");
+    let mixed = &built.output.exit_state().instances["tub"].mixed;
+    assert_eq!(mixed.len(), 1, "{mixed:?}");
+    assert_eq!(mixed[0].paint, "role:red");
+    assert!((mixed[0].share - 1.0).abs() < 1e-6, "{mixed:?}");
+    let renderer = Renderer::new();
+    let view = built.output.view_box();
+    let blue = painted_in(&renderer, &built.output, 3.0, view, BLUE);
+    assert!(blue < 1.0, "{blue}");
+}
+
+#[test]
+fn a_continued_scene_reports_a_mix_it_does_not_start_with() {
+    let exit = decanted_paints("red", Liquid::default(), 0.3)
+        .output
+        .exit_state()
+        .clone();
+    let mut entry = exit.clone();
+    let share = &mut entry
+        .instances
+        .get_mut("tub")
+        .expect("The tub is on screen.")
+        .mixed[0]
+        .share;
+    *share += 0.2;
+    let expected = format!("mixed with {share:.2} of role:red");
+    let differences = exit.diff(&entry, 1e-9);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DifferenceKind::Liquid);
+    assert!(
+        differences[0].detail.contains(&expected),
+        "{expected} in {differences:?}"
     );
 }
 

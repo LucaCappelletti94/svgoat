@@ -242,13 +242,9 @@ impl Held {
         }
     }
 
-    /// Takes the share of each paint from the areas held, keeping the shares while it holds
-    /// none.
+    /// Takes the share of each paint from the areas held, of which it holds some.
     fn remix(&mut self) {
         let held: f64 = self.paints.iter().sum();
-        if held <= 0.0 {
-            return;
-        }
         let shares = self.paints.iter().map(|area| area / held);
         match Mix::get_mut(&mut self.mix) {
             Some(mix) => {

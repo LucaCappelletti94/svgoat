@@ -5340,25 +5340,10 @@ impl<'a> Compositor<'a> {
     fn liquid_copied(&self, index: usize) -> (Moment, Option<Liquid>) {
         let start = self.liquid_start(index);
         let placed = &self.instances[index];
-        let copied = placed.from.map(|(source, at)| {
-            let stated = placed.spec.liquid.clone().unwrap_or_default();
-            Liquid {
-                carries: start.carries.clone(),
-                extract: start.extract.clone(),
-                mixed: self
-                    .model
-                    .liquids
-                    .get(&source)
-                    .map_or(stated.mixed, |modelled| {
-                        let key = modelled
-                            .times
-                            .iter()
-                            .rposition(|&time| time <= at + 1e-9)
-                            .unwrap_or(0);
-                        modelled.sloshing.mixed(key)
-                    }),
-                ..stated
-            }
+        let copied = placed.from.map(|_| Liquid {
+            carries: start.carries.clone(),
+            extract: start.extract.clone(),
+            ..placed.spec.liquid.clone().unwrap_or_default()
         });
         (start, copied)
     }
