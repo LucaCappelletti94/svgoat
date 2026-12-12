@@ -2597,10 +2597,11 @@ mod tests {
             ..carried
         };
         assert!(!packing.join(&came, HALF / 2.0, HALF * 1.5));
-        let [solid] = packing.solids.as_slice() else {
-            panic!("The paint joins its solid: {:?}", packing.solids);
-        };
-        assert_eq!(solid.carried.sedimentation.to_bits(), 2.0_f64.to_bits());
+        assert_eq!(packing.solids.len(), 1, "{:?}", packing.solids);
+        assert_eq!(
+            packing.solids[0].carried.sedimentation.to_bits(),
+            2.0_f64.to_bits()
+        );
     }
 
     #[test]
@@ -2609,9 +2610,8 @@ mod tests {
         let sediment = suspended(&|time: f64| Affine::translate(0.0, falling * time * time / 2.0))
             .sediment
             .expect("The liquid carries a solid.");
-        let [layer] = sediment.layers.as_slice() else {
-            panic!("The liquid carries one solid: {sediment:?}");
-        };
+        assert_eq!(sediment.layers.len(), 1, "{sediment:?}");
+        let layer = &sediment.layers[0];
         assert!(layer.pellet.abs() < 1e-9, "{sediment:?}");
         assert!((layer.afloat - 0.5).abs() < 1e-9, "{sediment:?}");
         let rested = suspended(&|time: f64| {
