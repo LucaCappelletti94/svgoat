@@ -59,8 +59,9 @@ const TOUCHING_SHARE: f64 = 0.25;
 /// touches lies below it for the inside to bear it.
 const BEARING_SLOPE: f64 = 0.1;
 
-/// Fewest grains of a powder touching one another, none borne by the inside of their container,
-/// that are drawn as powder in flight rather than each alone.
+/// Fewest grains of a powder touching one another, none borne by the inside of their container
+/// or lying over other grains it bears, that are drawn as powder in flight rather than each
+/// alone.
 const CLUMP_GRAINS: usize = 6;
 
 /// Grains an `add-grains` step adds to a mass.
@@ -92,7 +93,7 @@ struct Scatter {
 }
 
 /// The grains a mass holds in its container, drawn as a band lying on its inside and a band
-/// flying clear of it.
+/// flying over that one or clear of the inside.
 struct Powder {
     /// Instance whose inside clips it.
     container: usize,
@@ -111,7 +112,7 @@ enum Held {
     Alone,
     /// In the band of the powder lying on the inside of its container.
     Lying,
-    /// In the band of the powder flying clear of that inside.
+    /// In the band of the powder flying over the lying band or clear of that inside.
     Flying,
 }
 
@@ -416,6 +417,29 @@ fn columns_across(corners: &[Point], radius: f64) -> usize {
         .clamp(*COLUMNS.start(), *COLUMNS.end())
 }
 
+/// Leftmost and rightmost point of the polygon `inside` across, the width of each of `columns`
+/// columns spanning it and the middle of each.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "column counts lie within the range of columns"
+)]
+fn columns_of(inside: &[Point], columns: usize) -> ((f64, f64), f64, Vec<f64>) {
+    let (left, right) = inside.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(left, right), corner| {
+            (
+                libm::fminimum_num(left, corner.x),
+                libm::fmaximum_num(right, corner.x),
+            )
+        },
+    );
+    let width = (right - left) / columns as f64;
+    let middles = (0..columns)
+        .map(|column| left + (column as f64 + 0.5) * width)
+        .collect();
+    ((left, right), width, middles)
+}
+
 /// Highest and lowest point of the polygon `inside` across each of `middles`, each lying strictly
 /// between its leftmost and rightmost corners.
 fn column_spans(inside: &[Point], middles: &[f64]) -> Vec<(f64, f64)> {
@@ -435,34 +459,48 @@ fn column_spans(inside: &[Point], middles: &[f64]) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Top, or bottom when `bottom`, of the discs `grains` across each column of `width` about
-/// `middles`, with the disc reaching it, absent across a column no disc reaches.
+/// Columns of `width` about `middles` a disc of `radius` about `centre` reaches, each with half
+/// the height of the disc across its middle.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "column counts and indices lie within the range of columns"
 )]
+fn chords(
+    centre: Point,
+    radius: f64,
+    middles: &[f64],
+    width: f64,
+) -> impl Iterator<Item = (usize, f64)> {
+    debug_assert!(centre.x.is_finite(), "a grain lies at {centre:?}");
+    let left = middles[0] - width / 2.0;
+    let reach = libm::fmaximum_num(radius, width / 2.0);
+    let first = libm::fmaximum_num(((centre.x - reach - left) / width - 0.5).ceil(), 0.0);
+    let last = libm::fminimum_num(
+        ((centre.x + reach - left) / width - 0.5).floor(),
+        middles.len() as f64 - 1.0,
+    );
+    (first as usize..=last as usize).map(move |column| {
+        let across = middles[column] - centre.x;
+        (
+            column,
+            libm::fmaximum_num(radius * radius - across * across, 0.0).sqrt(),
+        )
+    })
+}
+
+/// Top, or bottom when `bottom`, of the discs `grains` across each column of `width` about
+/// `middles`, with the disc reaching it, absent across a column no disc reaches.
 fn reaches(
     grains: &[(Point, f64)],
     middles: &[f64],
     width: f64,
     bottom: bool,
 ) -> Vec<Option<(f64, usize)>> {
-    let columns = middles.len();
-    let left = middles[0] - width / 2.0;
-    let mut edges: Vec<Option<(f64, usize)>> = vec![None; columns];
+    let mut edges: Vec<Option<(f64, usize)>> = vec![None; middles.len()];
     for (disc, &(centre, radius)) in grains.iter().enumerate() {
-        debug_assert!(centre.x.is_finite(), "a grain lies at {centre:?}");
-        let reach = libm::fmaximum_num(radius, width / 2.0);
-        let first = libm::fmaximum_num(((centre.x - reach - left) / width - 0.5).ceil(), 0.0);
-        let last = libm::fminimum_num(
-            ((centre.x + reach - left) / width - 0.5).floor(),
-            columns as f64 - 1.0,
-        );
-        for column in first as usize..=last as usize {
-            let across = middles[column] - centre.x;
-            let half = libm::fmaximum_num(radius * radius - across * across, 0.0).sqrt();
+        for (column, half) in chords(centre, radius, middles, width) {
             let edge = if bottom {
                 centre.y + half
             } else {
@@ -538,10 +576,9 @@ fn floors(
 /// each held at its middle and the outer two out to the edges, then back along the bottom
 /// [`floors`] gives it, gravity pointing down the scene.
 #[expect(
-    clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "column counts and indices lie within the range of columns"
+    reason = "the column of the highest grain is clamped to the range of columns"
 )]
 fn powder_outline(
     (inside, opening): (&[Point], usize),
@@ -549,19 +586,7 @@ fn powder_outline(
     area: f64,
     columns: usize,
 ) -> Vec<Point> {
-    let (left, right) = inside.iter().fold(
-        (f64::INFINITY, f64::NEG_INFINITY),
-        |(left, right), corner| {
-            (
-                libm::fminimum_num(left, corner.x),
-                libm::fmaximum_num(right, corner.x),
-            )
-        },
-    );
-    let width = (right - left) / columns as f64;
-    let middles: Vec<f64> = (0..columns)
-        .map(|column| left + (column as f64 + 0.5) * width)
-        .collect();
+    let ((left, right), width, middles) = columns_of(inside, columns);
     let spans = column_spans(inside, &middles);
     let tops: Vec<f64> = smoothed(&reaches(grains, &middles, width, false))
         .into_iter()
@@ -661,10 +686,12 @@ fn borne(inside: &[Point], opening: usize, centre: Point, radius: f64) -> bool {
 }
 
 /// How each of the discs `grains` in the polygon `inside`, whose side `opening` things enter
-/// through, is drawn, gravity pointing down the scene. Discs touching one another form a clump,
-/// which lies in the powder when the inside bears one of its discs, flies in it when it holds at
-/// least [`CLUMP_GRAINS`] discs, and is drawn disc by disc otherwise.
-fn held(inside: &[Point], opening: usize, grains: &[(Point, f64)]) -> Vec<Held> {
+/// through, is drawn across `columns` columns spanning it, gravity pointing down the scene.
+/// Discs touching one another form a clump, which lies in the powder when the inside bears one
+/// of its discs and, across every column it shares with another clump the inside bears, it does
+/// not lie wholly above that one. Otherwise it flies in the powder when it holds at least
+/// [`CLUMP_GRAINS`] discs, and is drawn disc by disc when it holds fewer.
+fn held(inside: &[Point], opening: usize, grains: &[(Point, f64)], columns: usize) -> Vec<Held> {
     let root = |parents: &mut Vec<usize>, mut index: usize| {
         while parents[index] != index {
             parents[index] = parents[parents[index]];
@@ -697,6 +724,34 @@ fn held(inside: &[Point], opening: usize, grains: &[(Point, f64)]) -> Vec<Held> 
         let clump = &mut clumps[root(&mut parents, index)];
         clump.0 += 1;
         clump.1 |= borne(inside, opening, centre, radius);
+    }
+    let (_, width, middles) = columns_of(inside, columns);
+    let mut reached: Vec<Vec<(usize, f64, f64)>> = vec![Vec::new(); columns];
+    for (index, &(centre, radius)) in grains.iter().enumerate() {
+        let clump = root(&mut parents, index);
+        if !clumps[clump].1 {
+            continue;
+        }
+        for (column, half) in chords(centre, radius, &middles, width) {
+            let (top, bottom) = (centre.y - half, centre.y + half);
+            match reached[column]
+                .iter_mut()
+                .find(|(other, ..)| *other == clump)
+            {
+                Some((_, high, low)) => {
+                    *high = libm::fminimum_num(*high, top);
+                    *low = libm::fmaximum_num(*low, bottom);
+                }
+                None => reached[column].push((clump, top, bottom)),
+            }
+        }
+    }
+    for column in &reached {
+        for &(clump, _, low) in column {
+            if column.iter().any(|&(_, high, _)| low < high) {
+                clumps[clump].1 = false;
+            }
+        }
     }
     (0..grains.len())
         .map(|index| match clumps[root(&mut parents, index)] {
@@ -944,9 +999,9 @@ impl Seeded {
         snapshots: &[(f64, Vec<Placing>)],
         grains: &[Vec<(Point, Option<usize>)>],
     ) -> Vec<Vec<Held>> {
-        if self.powder.is_none() {
+        let Some(columns) = self.powder else {
             return Vec::new();
-        }
+        };
         snapshots
             .iter()
             .zip(grains)
@@ -967,7 +1022,10 @@ impl Seeded {
                     })
                     .collect();
                 let mut holds = vec![Held::Alone; self.grains.len()];
-                for (order, hold) in contained.into_iter().zip(held(&inside, opening, &discs)) {
+                for (order, hold) in contained
+                    .into_iter()
+                    .zip(held(&inside, opening, &discs, columns))
+                {
                     holds[order] = hold;
                 }
                 Some(holds)
@@ -1665,7 +1723,7 @@ mod tests {
             .map(|index| (Point::new(1.0 + 2.0 * f64::from(index), 19.0), 1.0))
             .collect();
         grains.push((Point::new(12.0, 5.0), 1.0));
-        let holds = held(&BOX, 0, &grains);
+        let holds = held(&BOX, 0, &grains, 12);
         assert_eq!(holds[12], Held::Alone);
         assert!(
             holds[..12].iter().all(|hold| *hold == Held::Lying),
@@ -1676,7 +1734,7 @@ mod tests {
     #[test]
     fn a_grain_touching_only_a_side_wall_is_drawn_alone() {
         assert_eq!(
-            held(&BOX, 0, &[(Point::new(1.0, 10.0), 1.0)]),
+            held(&BOX, 0, &[(Point::new(1.0, 10.0), 1.0)], 12),
             [Held::Alone]
         );
     }
@@ -1685,7 +1743,7 @@ mod tests {
     fn a_clump_clear_of_the_floor_flies_where_it_is() {
         let grains = clump(Point::new(12.0, 8.0));
         assert!(
-            held(&BOX, 0, &grains)
+            held(&BOX, 0, &grains, 12)
                 .iter()
                 .all(|hold| *hold == Held::Flying)
         );
@@ -1717,7 +1775,7 @@ mod tests {
             .map(|index| (Point::new(5.2 + 13.6 * f64::from(index) / 6.0, 8.0), 1.0))
             .collect();
         assert!(
-            held(&funnel, 0, &grains)
+            held(&funnel, 0, &grains, 12)
                 .iter()
                 .all(|hold| *hold == Held::Lying)
         );
@@ -1729,6 +1787,55 @@ mod tests {
         assert!(
             lowest < 14.0,
             "the band reaches {lowest} under grains at 8 in a funnel 24 deep"
+        );
+    }
+
+    const VESSEL: [Point; 5] = [
+        Point::new(0.0, 0.0),
+        Point::new(40.0, 0.0),
+        Point::new(40.0, 10.0),
+        Point::new(30.0, 40.0),
+        Point::new(0.0, 40.0),
+    ];
+
+    /// Grains of radius 1 packed in six rows on the floor of [`VESSEL`], each row clear of its
+    /// sloping wall, then [`clump`] about `centre`.
+    fn heap_under(centre: Point) -> Vec<(Point, f64)> {
+        let mut grains = Vec::new();
+        for row in 0..6_u32 {
+            let y = 39.0 - f64::from(row) * 3.0_f64.sqrt();
+            let mut x = 1.0 + f64::from(row % 2);
+            while x <= 40.0 - (y - 10.0) / 3.0 - 1.3 {
+                grains.push((Point::new(x, y), 1.0));
+                x += 2.0;
+            }
+        }
+        grains.extend(clump(centre));
+        grains
+    }
+
+    #[test]
+    fn a_clump_a_sloping_wall_bears_over_a_heap_is_held_as_one_clear_of_the_wall() {
+        let touching = heap_under(Point::new((104.0 - 10.0_f64.sqrt()) / 3.0, 20.0));
+        let (heap, wall_clump) = touching.split_at(touching.len() - 7);
+        assert!(
+            wall_clump
+                .iter()
+                .any(|&(centre, radius)| borne(&VESSEL, 0, centre, radius)),
+            "the wall bears the clump"
+        );
+        let holds = held(&VESSEL, 0, &touching, 12);
+        assert!(
+            holds[..heap.len()].iter().all(|hold| *hold == Held::Lying),
+            "{holds:?}"
+        );
+        assert!(
+            holds[heap.len()..].iter().all(|hold| *hold == Held::Flying),
+            "{holds:?}"
+        );
+        assert_eq!(
+            holds,
+            held(&VESSEL, 0, &heap_under(Point::new(29.6, 20.0)), 12)
         );
     }
 }
