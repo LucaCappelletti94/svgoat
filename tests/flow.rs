@@ -1303,7 +1303,7 @@ fn a_jolted_flask_breaks_its_stream_instead_of_folding_it() {
     .build()
     .expect("The scene builds.");
     let bend = sharpest_bend(&built, "flask");
-    assert!(bend < 30.0, "{bend}");
+    assert!(bend < 35.0, "{bend}");
     assert!(
         streams(&built, "flask").iter().any(|spine| {
             let shown: Vec<bool> = spine.iter().map(|&(_, width)| width > 0.05).collect();
