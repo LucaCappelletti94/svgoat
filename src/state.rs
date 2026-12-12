@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::geom::Rect;
 use crate::grains::Heap;
 use crate::light::LightState;
-use crate::liquid::{Carried, Extract, Sediment, Swing};
+use crate::liquid::{Carried, Extract, Mixed, Sediment, Swing};
 use crate::mechanics::Bodies;
 use crate::timeline::{Basis, Channel, Pose, Prop};
 
@@ -149,6 +149,10 @@ pub struct InstanceState {
     /// What the solid the liquid of its `liquid` part took up gave it, absent when nothing did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract: Option<Extract>,
+    /// Liquids of other paints than its container's the liquid of its `liquid` part holds, none
+    /// when all of it is in its container's paint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mixed: Vec<Mixed>,
     /// How its bodies move, absent when it states no mechanics or rests in its drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Bodies>,
@@ -397,6 +401,14 @@ fn liquid_difference(
     };
     let lies = before.carries == after.carries
         && before.extract == after.extract
+        && before.mixed.len() == after.mixed.len()
+        && before
+            .mixed
+            .iter()
+            .zip(&after.mixed)
+            .all(|(before, after)| {
+                before.paint == after.paint && (before.share - after.share).abs() <= 0.01
+            })
         && match (&before.sediment, &after.sediment) {
             (None, None) => true,
             (Some(before), Some(after)) => before.close(after),
@@ -416,12 +428,17 @@ fn liquid_difference(
         let tinted = state.extract.as_ref().map_or_else(String::new, |extract| {
             format!(" tinted {} of {}", extract.share, extract.paint)
         });
+        let mixing = state.mixed.iter().fold(String::new(), |mut text, mixed| {
+            use std::fmt::Write as _;
+            let _ = write!(text, " mixed with {:.2} of {}", mixed.share, mixed.paint);
+            text
+        });
         match &state.sediment {
             Some(sediment) => format!(
-                "{moving} over a pellet of {:.2} under {:.2} turbid{carrying}{tinted}",
+                "{moving} over a pellet of {:.2} under {:.2} turbid{carrying}{tinted}{mixing}",
                 sediment.pellet, sediment.afloat
             ),
-            None => format!("{moving}{carrying}{tinted}"),
+            None => format!("{moving}{carrying}{tinted}{mixing}"),
         }
     };
     (!(moves && lies)).then(|| format!("liquid {} → {}", text(before), text(after)))
@@ -753,6 +770,7 @@ mod tests {
             sediment: None,
             carries: None,
             extract: None,
+            mixed: Vec::new(),
             bodies: None,
             heap: None,
             piece: None,
