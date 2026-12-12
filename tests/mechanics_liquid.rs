@@ -262,6 +262,32 @@ fn the_surface_rises_by_the_area_the_sunken_disc_takes_and_the_liquid_keeps_its_
 }
 
 #[test]
+fn a_disc_let_go_where_it_rests_holds_the_surface_where_it_ends_from_the_first_instant() {
+    let fallen = dropped(beaker(0.6, Liquid::default()), Some(20.0), 197.0, 3.0).output;
+    let rests = &fallen.exit_state().instances["disc"];
+    let standing = scene(
+        beaker(0.6, Liquid::default()),
+        Some((20.0, [rests.x, rests.y])),
+        3.0,
+    )
+    .expect("The scene builds.")
+    .output;
+    let raised = level(&fallen, 3.0);
+    for time in [0.0, 1.0 / 60.0, 0.1, 3.0] {
+        let at = level(&standing, time);
+        assert!(
+            (at - raised).abs() < 0.05,
+            "the surface stands at {at} at {time} s and at {raised} beside the fallen disc"
+        );
+    }
+    assert_eq!(
+        standing.entry_state().instances["disc"].inside.as_deref(),
+        Some("beaker")
+    );
+    assert_eq!(standing.exit_state().instances["beaker"].swing, None);
+}
+
+#[test]
 fn a_disc_dropped_in_the_middle_stirs_the_surface_and_the_end_holds_how_it_moves() {
     let scene = dropped(beaker(0.6, Liquid::default()), Some(20.0), 197.0, 0.6).output;
     let bent = (1..=60_u32)
