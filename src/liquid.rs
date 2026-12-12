@@ -62,9 +62,10 @@ pub struct Liquid {
     /// when it takes up nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub takes_up: Option<Uptake>,
-    /// What the solid it took up gave it, tinting all of it, none for a liquid in its own paint.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extract: Option<Extract>,
+    /// Tints over all of it, each in its own paint, given by the solids it or the liquids poured
+    /// into it took up, none for a liquid in its own paint.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<Extract>,
     /// Liquids of other paints than its container's it holds when the scene starts, none when
     /// all of it is in its container's paint.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -84,22 +85,22 @@ impl Default for Liquid {
             contact: 0.0,
             carries: None,
             takes_up: None,
-            extract: None,
+            extracts: Vec::new(),
             mixed: Vec::new(),
         }
     }
 }
 
 impl Liquid {
-    /// Checks the liquid's settings, the solid it carries, what it takes up and its extract.
+    /// Checks the liquid's settings, the solid it carries, what it takes up and its extracts.
     ///
     /// # Errors
     ///
     /// Returns [`LiquidError`] for a nonfinite or out-of-range setting, a share of the solid
     /// outside 0 up to but not including 1, a negative or nonfinite sedimentation coefficient, a
     /// mass taken up while it carries no solid, a negative or nonfinite setting of what it takes
-    /// up, a share of its extract outside 0 up to but not including 1, or a share of a liquid
-    /// mixed in outside 0 to 1 or shares of those adding up to more than 1.
+    /// up, a share of an extract outside 0 up to but not including 1, two extracts in one paint,
+    /// or a share of a liquid mixed in outside 0 to 1 or shares of those adding up to more than 1.
     pub fn check(&self) -> Result<(), LiquidError> {
         for (setting, value, in_range) in [
             ("gravity", self.gravity, true),
@@ -136,10 +137,16 @@ impl Liquid {
                 }
             }
         }
-        if let Some(extract) = &self.extract
-            && !(0.0..1.0).contains(&extract.share)
-        {
-            return Err(LiquidError::Extract(extract.share));
+        for (index, extract) in self.extracts.iter().enumerate() {
+            if !(0.0..1.0).contains(&extract.share) {
+                return Err(LiquidError::Extract(extract.share));
+            }
+            if self.extracts[..index]
+                .iter()
+                .any(|earlier| earlier.paint == extract.paint)
+            {
+                return Err(LiquidError::Extracts(extract.paint.clone()));
+            }
         }
         let mut total = 0.0;
         for mixed in &self.mixed {
@@ -198,9 +205,14 @@ pub struct Uptake {
     /// Speed in scene units per second past which a body whose centre lies under the surface,
     /// moving through the liquid against its container, stirs it.
     pub stirring: f64,
+    /// Paint of the extract each grain taken up deepens, which the liquid gains at share 0 when
+    /// it holds none in that paint, none when the grains tint nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
 }
 
-/// What a solid a liquid took up gave it, tinting all of it in one paint.
+/// What a solid a liquid took up gave it, tinting all of it in one paint. Liquid coming in
+/// thins it and brings its own, each by its amount.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Extract {
@@ -256,6 +268,9 @@ pub enum LiquidError {
     /// The extract takes a share outside 0 up to but not including 1.
     #[error("its liquid holds an extract of share {0} outside 0 up to but not including 1")]
     Extract(f64),
+    /// Two extracts are in the paint it names.
+    #[error("its liquid holds two extracts painted `{0}`")]
+    Extracts(String),
     /// A liquid mixed in takes a share outside 0 to 1.
     #[error("its liquid mixes in a share {0} outside 0 to 1")]
     Mixed(f64),
@@ -1025,8 +1040,8 @@ pub(crate) struct Moment {
     pub(crate) sediment: Option<Sediment>,
     /// The solid it carries, absent when it carries none.
     pub(crate) carries: Option<Carried>,
-    /// What the solid it took up gave it, absent when nothing did.
-    pub(crate) extract: Option<Extract>,
+    /// The tints over it, none while it is in its own paint.
+    pub(crate) extracts: Vec<Extract>,
 }
 
 /// What the liquid of one vessel does at the instants asked for.
@@ -1063,12 +1078,11 @@ pub(crate) struct Sloshing {
     /// When the tool first and last drew up or let out less than its amount asks, absent when
     /// it never did or is no tool.
     pub(crate) short: Option<(f64, f64)>,
-    /// What the solid the liquid took up gave it after the last instant, absent when nothing
-    /// did.
-    pub(crate) extract: Option<Extract>,
-    /// Share of the extract at the instant of each of `surfaces`, none when it holds the share
-    /// of `extract` throughout.
-    pub(crate) tints: Vec<f64>,
+    /// Paints of the extracts of the liquids moved at once.
+    pub(crate) tinted: std::rc::Rc<[String]>,
+    /// Share of each of `tinted` in the liquid at the instant of each of `surfaces`, none when
+    /// it is in no tint throughout.
+    pub(crate) tints: Vec<Mix>,
     /// Paints of the liquids moved at once.
     pub(crate) paints: std::rc::Rc<[String]>,
     /// Index among `paints` of the paint of its container.
@@ -1085,11 +1099,11 @@ impl Sloshing {
     /// The surface and where the solid lies at each instant of `instants`, each instant without
     /// them taking the one before, or the first present, with how the liquid moves after the
     /// last, `end`, the solid it `carried` and where that lies at the first instant and after the
-    /// last, and what gave it its unchanging `extract`, with nothing coming in or leaving.
+    /// last, with nothing coming in or leaving and no tint.
     pub(crate) fn new(
         instants: Vec<Option<Instant>>,
         end: Option<Swing>,
-        (carried, extract): (Option<Carried>, Option<Extract>),
+        carried: Option<Carried>,
         (initial, sediment): (Option<Sediment>, Option<Sediment>),
     ) -> Self {
         let mut held = instants.iter().flatten().next().cloned();
@@ -1119,7 +1133,7 @@ impl Sloshing {
             spilled: None,
             falling: false,
             short: None,
-            extract,
+            tinted: std::rc::Rc::new([]),
             tints: Vec::new(),
             paints: std::rc::Rc::new([]),
             paint: 0,
@@ -1147,6 +1161,31 @@ impl Sloshing {
             })
             .collect()
     }
+
+    /// The tints over the liquid at the instant `at` of `surfaces`, none while it holds no
+    /// liquid.
+    pub(crate) fn extracts(&self, at: usize) -> Vec<Extract> {
+        let (Some(shares), Some(&amount)) = (self.tints.get(at), self.amounts.get(at)) else {
+            return Vec::new();
+        };
+        if amount <= 0.0 {
+            return Vec::new();
+        }
+        tinting(&self.tinted, shares)
+    }
+}
+
+/// An extract in each of `paints` that `shares` gives a share above 0.
+pub(crate) fn tinting(paints: &[String], shares: &[f64]) -> Vec<Extract> {
+    paints
+        .iter()
+        .zip(shares)
+        .filter(|&(_, &share)| share > 0.0)
+        .map(|(paint, &share)| Extract {
+            paint: paint.clone(),
+            share,
+        })
+        .collect()
 }
 
 /// What the container does to its liquid at one instant.
@@ -1935,24 +1974,18 @@ impl Packing {
     }
 
     /// Stirs `solid` of solid into the liquid holding `amount`, turning all of it over the pellet
-    /// turbid and deepening `extract` by the share the solid takes of that, unless the solid or
-    /// the extract would then take all of it, giving whether the solid went in.
-    pub(crate) fn take_in(
-        &mut self,
-        amount: f64,
-        solid: f64,
-        extract: Option<&mut Extract>,
-    ) -> bool {
+    /// turbid and deepening the share `tint` of an extract by the share the solid takes of that,
+    /// unless the solid or the extract would then take all of it, giving whether the solid went
+    /// in.
+    pub(crate) fn take_in(&mut self, amount: f64, solid: f64, tint: Option<&mut f64>) -> bool {
         let turbid = amount - self.pellet;
         let share = (self.share * self.afloat + solid) / turbid;
-        let tinted = extract
-            .as_ref()
-            .map_or(0.0, |extract| extract.share + solid / turbid);
+        let tinted = tint.as_ref().map_or(0.0, |tint| **tint + solid / turbid);
         if !(turbid > 0.0 && share < 1.0 && tinted < 1.0) {
             return false;
         }
-        if let Some(extract) = extract {
-            extract.share = tinted;
+        if let Some(tint) = tint {
+            *tint = tinted;
         }
         self.share = share;
         self.afloat = turbid;

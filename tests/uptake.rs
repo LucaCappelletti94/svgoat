@@ -90,10 +90,7 @@ fn extracting(seconds: f64) -> Liquid {
             seconds,
             shaking: SHAKING,
             stirring: STIRRING,
-        }),
-        extract: Some(Extract {
-            paint: "role:extract".to_owned(),
-            share: 0.0,
+            tint: Some("role:extract".to_owned()),
         }),
         ..Liquid::default()
     }
@@ -361,6 +358,7 @@ fn a_body_falling_through_a_still_liquid_stirs_it_as_hard_as_it_states() {
                 seconds: 0.045,
                 shaking: SHAKING,
                 stirring,
+                tint: None,
             }),
             ..extracting(0.045)
         };
@@ -378,6 +376,7 @@ fn a_shake_short_of_the_stated_shaking_keeps_the_powder() {
             seconds: STIRRED_SECONDS,
             shaking: 100.0,
             stirring: STIRRING,
+            tint: None,
         }),
         ..extracting(STIRRED_SECONDS)
     };
@@ -398,7 +397,7 @@ fn a_liquid_under_the_top_of_its_powder_takes_up_what_it_covers() {
 fn the_veil_and_the_tint_deepen_as_the_liquid_takes_up_the_powder() {
     let built = scene(extracting(STIRRED_SECONDS), true);
     let tracks = &built.output.timeline().tracks;
-    for layer in ["tube--turbid-liquid", "tube--extract-liquid"] {
+    for layer in ["tube--turbid-liquid", "tube--extract-0-liquid"] {
         let track = &tracks[layer];
         let (start, end) = (track.pose_at(0.0).opacity, track.pose_at(4.0).opacity);
         assert!(start.abs() < 1e-9, "{layer} {start}");
@@ -409,7 +408,7 @@ fn the_veil_and_the_tint_deepen_as_the_liquid_takes_up_the_powder() {
         .find("tube--part-liquid")
         .expect("The tube draws its liquid.");
     let tint = liquid
-        .find("tube--extract-liquid")
+        .find("tube--extract-0-liquid")
         .expect("The liquid draws its tint.");
     assert!(
         tint.get("fill")
@@ -420,9 +419,13 @@ fn the_veil_and_the_tint_deepen_as_the_liquid_takes_up_the_powder() {
 
 #[test]
 fn a_liquid_takes_up_no_more_powder_than_it_can_hold() {
+    let liquid = extracting(0.03);
     let clear = Liquid {
-        extract: None,
-        ..extracting(0.03)
+        takes_up: liquid.takes_up.clone().map(|uptake| Uptake {
+            tint: None,
+            ..uptake
+        }),
+        ..liquid
     };
     let built = filled(clear, 0.2, 160, Move::Shaken, &DISCS);
     let left = grains_left(&built);
@@ -430,7 +433,7 @@ fn a_liquid_takes_up_no_more_powder_than_it_can_hold() {
     let tube = &built.output.exit_state().instances["tube"];
     let carried = tube.carries.as_ref().expect("The liquid carries a solid.");
     assert!(0.9 < carried.share && carried.share < 1.0, "{carried:?}");
-    assert_eq!(tube.extract, None);
+    assert_eq!(tube.extracts, []);
 }
 
 #[test]
@@ -446,10 +449,10 @@ fn a_still_liquid_stating_an_extract_is_drawn_in_its_tint() {
     )
     .instance_spec(
         InstanceSpec::new("tube", "tube", [120.0, 206.0]).liquid(Liquid {
-            extract: Some(Extract {
+            extracts: vec![Extract {
                 paint: "role:extract".to_owned(),
                 share: 0.25,
-            }),
+            }],
             ..Liquid::default()
         }),
     )
@@ -459,7 +462,7 @@ fn a_still_liquid_stating_an_extract_is_drawn_in_its_tint() {
         .output
         .timeline()
         .root
-        .find("tube--extract-liquid")
+        .find("tube--extract-0-liquid")
         .expect("The liquid draws its tint.");
     assert_eq!(tint.get("fill-opacity"), Some("0.5"), "{tint:?}");
 }
@@ -475,8 +478,8 @@ fn tints_apart_at_a_join_are_a_difference_that_names_them() {
         .instances
         .get_mut("tube")
         .expect("The tube is on screen.")
-        .extract
-        .as_mut()
+        .extracts
+        .first_mut()
         .expect("The liquid is tinted.")
         .share = 0.5;
     let differences = exit.diff(&entry, 0.5);
@@ -509,12 +512,9 @@ fn a_scene_continuing_the_wet_grind_starts_with_what_the_liquid_took_up() {
         &next.entry_state().instances["tube"],
     );
     assert_eq!(started.carries, ended.carries);
-    assert_eq!(started.extract, ended.extract);
+    assert_eq!(started.extracts, ended.extracts);
     assert!(
-        started
-            .extract
-            .as_ref()
-            .is_some_and(|extract| extract.share > 0.0),
+        started.extracts.iter().any(|extract| extract.share > 0.0),
         "{started:?}"
     );
     let carried_on = first.exit_state().diff(next.entry_state(), 1e-6);
@@ -541,14 +541,20 @@ fn a_liquid_that_cannot_take_up_its_mass_does_not_build() {
             seconds: 1.0,
             shaking,
             stirring,
+            tint: None,
         }),
         ..extracting(1.0)
     };
+    let tinted = |share| Extract {
+        paint: "role:extract".to_owned(),
+        share,
+    };
     let tinted_whole = Liquid {
-        extract: Some(Extract {
-            paint: "role:extract".to_owned(),
-            share: 1.0,
-        }),
+        extracts: vec![tinted(1.0)],
+        ..extracting(1.0)
+    };
+    let tinted_twice = Liquid {
+        extracts: vec![tinted(0.1), tinted(0.2)],
         ..extracting(1.0)
     };
     for (liquid, expected) in [
@@ -586,6 +592,10 @@ fn a_liquid_that_cannot_take_up_its_mass_does_not_build() {
             LiquidError::Mass("lid".to_owned()),
         ),
         (tinted_whole, LiquidError::Extract(1.0)),
+        (
+            tinted_twice,
+            LiquidError::Extracts("role:extract".to_owned()),
+        ),
     ] {
         let built = SceneBuilder::new(
             "wrong",

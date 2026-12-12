@@ -268,7 +268,7 @@ fn scene(name: &str) -> ReportScene {
         swing: None,
         sediment: None,
         carries: None,
-        extract: None,
+        extracts: Vec::new(),
         mixed: Vec::new(),
         bodies: None,
         heap: None,

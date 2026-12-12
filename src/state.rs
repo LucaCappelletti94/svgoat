@@ -146,9 +146,9 @@ pub struct InstanceState {
     /// The solid the liquid of its `liquid` part carries, absent when it carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carries: Option<Carried>,
-    /// What the solid the liquid of its `liquid` part took up gave it, absent when nothing did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extract: Option<Extract>,
+    /// The tints over the liquid of its `liquid` part, none while it is in its own paint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<Extract>,
     /// Liquids of other paints than its container's the liquid of its `liquid` part holds, none
     /// when all of it is in its container's paint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -400,7 +400,7 @@ fn liquid_difference(
         _ => false,
     };
     let lies = before.carries == after.carries
-        && before.extract == after.extract
+        && before.extracts == after.extracts
         && before.mixed.len() == after.mixed.len()
         && before
             .mixed
@@ -425,9 +425,14 @@ fn liquid_difference(
                 carried.share, carried.paint, carried.sedimentation
             )
         });
-        let tinted = state.extract.as_ref().map_or_else(String::new, |extract| {
-            format!(" tinted {} of {}", extract.share, extract.paint)
-        });
+        let tinted = state
+            .extracts
+            .iter()
+            .fold(String::new(), |mut text, extract| {
+                use std::fmt::Write as _;
+                let _ = write!(text, " tinted {} of {}", extract.share, extract.paint);
+                text
+            });
         let mixing = state.mixed.iter().fold(String::new(), |mut text, mixed| {
             use std::fmt::Write as _;
             let _ = write!(text, " mixed with {:.2} of {}", mixed.share, mixed.paint);
@@ -769,7 +774,7 @@ mod tests {
             swing: None,
             sediment: None,
             carries: None,
-            extract: None,
+            extracts: Vec::new(),
             mixed: Vec::new(),
             bodies: None,
             heap: None,
