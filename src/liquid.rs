@@ -2090,10 +2090,8 @@ impl Packing {
             solid.carried.sedimentation +=
                 (carried.sedimentation - solid.carried.sedimentation) * came / (held + came);
         }
-        if solid.afloat + turbid > 0.0 {
-            solid.carried.share +=
-                (carried.share - solid.carried.share) * turbid / (solid.afloat + turbid);
-        }
+        solid.carried.share +=
+            (carried.share - solid.carried.share) * turbid / (solid.afloat + turbid);
         solid.afloat = libm::fminimum_num(solid.afloat + turbid, free);
         false
     }
@@ -2575,6 +2573,34 @@ mod tests {
             },
             &instants(2.0),
         )
+    }
+
+    #[test]
+    fn a_solid_of_no_share_joining_its_paint_of_no_share_keeps_its_sedimentation() {
+        let carried = Carried {
+            share: 0.0,
+            sedimentation: 2.0,
+            paint: "role:solid".into(),
+            takes_up: None,
+        };
+        let pull = Pull::new(STILL.gravity, Point::default(), 0.0);
+        let mut packing = Packing::new(
+            core::slice::from_ref(&carried),
+            &tank(),
+            HALF * 2.0,
+            None,
+            HALF,
+            (&Affine::default(), &pull),
+        );
+        let came = Carried {
+            sedimentation: 5.0,
+            ..carried
+        };
+        assert!(!packing.join(&came, HALF / 2.0, HALF * 1.5));
+        let [solid] = packing.solids.as_slice() else {
+            panic!("The paint joins its solid: {:?}", packing.solids);
+        };
+        assert_eq!(solid.carried.sedimentation.to_bits(), 2.0_f64.to_bits());
     }
 
     #[test]

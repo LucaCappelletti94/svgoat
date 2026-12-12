@@ -1720,7 +1720,7 @@ impl<'a> Compositor<'a> {
                                 .expect("a solid with an uptake mass states its uptake");
                             let moving = world.moving_in(holder.container, uptake.stirring);
                             let Some((covering, down)) =
-                                flow.uptake(&sloshed, (position, solid), &moving)
+                                flow.uptake(&sloshed, position, uptake, &moving)
                             else {
                                 continue;
                             };

@@ -2,8 +2,8 @@
 
 use super::{
     Bed, Carried, Instant, Mix, Moment, Motion, Opening, Packing, Pull, Push, STEP, Sediment,
-    Shape, Sloshed, Sloshing, Surface, Vessel, area, between, clip, dot, encloses, minus, plus,
-    scaled, tinting, unit,
+    Shape, Sloshed, Sloshing, Surface, Uptake, Vessel, area, between, clip, dot, encloses, minus,
+    plus, scaled, tinting, unit,
 };
 use core::f64::consts::TAU;
 
@@ -1017,13 +1017,13 @@ impl Flow {
     /// Corners in the scene of a polygon whose overlap with the inside is the liquid of
     /// `vessels[index]` now, with the unit vector in the scene from its straight surface into it,
     /// absent unless its container speeds up, other than by whirling, by more than the share of
-    /// the pull of gravity the uptake of its `solid`th solid states, or one of the centres
-    /// `moving` in the scene of the bodies moving through it faster than that uptake states lies
-    /// in it.
+    /// the pull of gravity `uptake` states, or one of the centres `moving` in the scene of the
+    /// bodies moving through it faster than that uptake states lies in it.
     pub(crate) fn uptake(
         &mut self,
         vessels: &[Sloshed<'_>],
-        (index, solid): (usize, usize),
+        index: usize,
+        uptake: &Uptake,
         moving: &[Point],
     ) -> Option<(Vec<Point>, Point)> {
         let (sloshed, held, time) = (&vessels[index], &mut self.held[index], self.time);
@@ -1031,15 +1031,7 @@ impl Flow {
             return None;
         }
         let speeding = sloshed.speeding(time);
-        let shaken = libm::hypot(speeding.x, speeding.y)
-            > sloshed
-                .liquid
-                .carries
-                .get(solid)?
-                .takes_up
-                .as_ref()?
-                .shaking
-                * sloshed.liquid.gravity;
+        let shaken = libm::hypot(speeding.x, speeding.y) > uptake.shaking * sloshed.liquid.gravity;
         if !shaken && moving.is_empty() {
             return None;
         }
