@@ -1554,8 +1554,12 @@ impl Motion {
         step: f64,
     ) {
         let Some(shape) = shape.filter(|shape| shape.swings()) else {
-            self.angle = pull.angle;
-            self.spin = pull.turn;
+            if self.lifted(pull.angle, pull) {
+                self.angle += self.spin * step;
+            } else {
+                self.angle = pull.angle;
+                self.spin = pull.turn;
+            }
             if shape.is_some() {
                 self.waves.fill((0.0, 0.0));
                 self.ripples.fill((0.0, 0.0));
@@ -1596,7 +1600,7 @@ impl Motion {
         let lean = 12.0 * held.moment / (stiffness * shape.width * shape.width);
         let swing = shape.frequency(strength, 1.0);
         let offset = wrapped(self.angle - aim);
-        let lifted = offset.abs() > FRAC_PI_2 && libm::sin(pull.angle) < 0.0;
+        let lifted = self.lifted(aim, pull);
         let bearing = if lifted { 0.0 } else { strength };
         let spun = if lifted {
             self.spin
@@ -1647,6 +1651,12 @@ impl Motion {
             self.angle = aim + FRAC_PI_2.copysign(overturned);
             self.spin = pull.turn;
         }
+    }
+
+    /// Whether the air over it holds it where it lies, `pull` turned against gravity and the
+    /// liquid's normal more than a quarter turn off `aim`.
+    fn lifted(&self, aim: f64, pull: &Pull) -> bool {
+        wrapped(self.angle - aim).abs() > FRAC_PI_2 && libm::sin(pull.angle) < 0.0
     }
 
     /// The surface it gives `liquid` under `pull` where `shape` gives it in `vessel`.
@@ -2073,12 +2083,22 @@ mod tests {
     }
 
     fn run(liquid: &Liquid, frame: &dyn Fn(f64) -> Affine, until: f64) -> Sloshing {
+        holding(liquid, frame, until, HALF)
+    }
+
+    /// What `amount` of `liquid` in the tank moved by `frame` does until `until`.
+    fn holding(
+        liquid: &Liquid,
+        frame: &dyn Fn(f64) -> Affine,
+        until: f64,
+        amount: f64,
+    ) -> Sloshing {
         alone(
             &Sloshed {
                 liquid,
                 vessel: &tank(),
                 frame,
-                amount: &|_| HALF,
+                amount: &|_| amount,
                 whirled: &|_| Point::default(),
                 full: HALF * 2.0,
                 sediment: None,
@@ -2175,14 +2195,30 @@ mod tests {
         }
     }
 
+    /// A shake of 5 units up and down 8 times a second for the first second, speeding the
+    /// container down faster than gravity.
+    fn shaken(time: f64) -> Affine {
+        Affine::translate(
+            0.0,
+            5.0 * libm::sin(TAU * 8.0 * libm::fminimum_num(time, 1.0)),
+        )
+    }
+
     #[test]
     fn a_container_shaken_along_gravity_keeps_its_liquid_level() {
-        lies_level(&|time: f64| {
-            Affine::translate(
-                0.0,
-                5.0 * libm::sin(TAU * 8.0 * libm::fminimum_num(time, 1.0)),
-            )
-        });
+        lies_level(&shaken);
+    }
+
+    #[test]
+    fn an_empty_container_shaken_along_gravity_keeps_its_outline_under_its_floor() {
+        let vessel = tank();
+        let surfaces = holding(&Liquid::default(), &shaken, 2.0, 0.0).surfaces;
+        assert_eq!(surfaces.len(), instants(2.0).len());
+        for surface in surfaces {
+            for corner in surface.outline(&vessel) {
+                assert!(corner.y >= HEIGHT - 1e-9, "{corner:?}");
+            }
+        }
     }
 
     #[test]
