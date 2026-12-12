@@ -2,10 +2,12 @@
 
 use core::f64::consts::FRAC_PI_2;
 use core::time::Duration;
+use svgoat_test_support::raster::{mixed_colour, painted_in};
 use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 use svgoat_test_support::vessels::{DROPPER, FLASK, TUB};
 
 use svgoat::liquid::{Carried, Liquid, LiquidError, Sediment};
+use svgoat::render::Renderer;
 use svgoat::state::{DifferenceKind, PartState};
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
@@ -49,6 +51,9 @@ const FLASK_FULL: f64 = 40.0 * 54.0 + 26.0 * 6.0 + 12.0 * 18.0;
 
 /// Area of the inside of [`TUB`].
 const TUB_FULL: f64 = 60.0 * 38.0;
+
+const LIQUID: [f64; 3] = [112.0, 57.0, 208.0];
+const DEBRIS: [f64; 3] = [138.0, 106.0, 42.0];
 
 const THEME: ThemeFixture = ThemeFixture {
     roles: &[("liquid", "#7039D0", None), ("debris", "#8A6A2A", None)],
@@ -943,7 +948,13 @@ fn decanted(liquid: Liquid, sediment: Option<Sediment>, keep: f64) -> Built<Stan
 fn a_suspension_poured_into_a_clear_tub_carries_its_solid_into_it() {
     let built = decanted(suspension(), None, 0.2);
     let (sediment, solid) = carried(&built, "tub").expect("The tub received the solid.");
-    assert_eq!(Some(solid), suspension().carries);
+    assert_eq!(
+        solid,
+        Carried {
+            paint: "role:debris".to_owned(),
+            ..suspension().carries.expect("It carries.")
+        }
+    );
     near(sediment.pellet, 0.0, 0.01);
     near(sediment.afloat, ends(&built, "tub"), 0.02);
     let (left, _) = carried(&built, "flask").expect("The flask keeps its solid.");
@@ -972,6 +983,33 @@ fn a_suspension_poured_into_a_clear_tub_carries_its_solid_into_it() {
     .output;
     assert_eq!(built.output.exit_state().diff(next.entry_state(), 1e-9), []);
     assert!(next.exit_state().instances["tub"].carries.is_some());
+}
+
+#[test]
+fn a_solid_poured_into_a_tub_binding_its_slot_elsewhere_keeps_its_paint() {
+    let flask = holding("flask", "flask", [60.0, 120.0], 0.6).liquid(still());
+    let tub = holding("tub", "tub", [170.0, 235.0], 0.0).slot("debris", "liquid");
+    let built = scene(
+        9,
+        [flask, tub],
+        &[(
+            "pour",
+            &["flask", "tub"],
+            0.3,
+            8.3,
+            Params::new().with("keep", 0.2),
+        )],
+    );
+    let (_, solid) = carried(&built, "tub").expect("The tub received the solid.");
+    assert_eq!(solid.paint, "role:debris");
+    let full = ends(&built, "tub");
+    let inside = Rect::new(143.0, 235.0 - 38.0 * full + 3.0, 54.0, 38.0 * full - 5.0);
+    let veiled = mixed_colour(LIQUID, DEBRIS, solid.share.sqrt());
+    let painted = painted_in(&Renderer::new(), &built.output, (9.0, 960), inside, veiled);
+    assert!(
+        painted > 0.95 * inside.width * inside.height,
+        "{painted} of {inside:?}"
+    );
 }
 
 #[test]

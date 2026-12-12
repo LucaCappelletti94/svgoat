@@ -120,11 +120,16 @@ impl Held {
         };
         let paint = index(sloshed.paint);
         let mut mix = vec![0.0; paints.len()];
-        for mixed in sloshed.mixed {
+        for mixed in &sloshed.liquid.mixed {
             mix[index(&mixed.paint)] += mixed.share;
         }
         mix[paint] += libm::fmaximum_num(
-            1.0 - sloshed.mixed.iter().map(|mixed| mixed.share).sum::<f64>(),
+            1.0 - sloshed
+                .liquid
+                .mixed
+                .iter()
+                .map(|mixed| mixed.share)
+                .sum::<f64>(),
             0.0,
         );
         let amount = (sloshed.amount)(first);
@@ -804,8 +809,13 @@ impl Flow {
     pub(crate) fn new(vessels: &[Sloshed<'_>], first: f64, instants: usize) -> Self {
         let mut paints: Vec<String> = Vec::new();
         for paint in vessels.iter().flat_map(|sloshed| {
-            core::iter::once(sloshed.paint)
-                .chain(sloshed.mixed.iter().map(|mixed| mixed.paint.as_str()))
+            core::iter::once(sloshed.paint).chain(
+                sloshed
+                    .liquid
+                    .mixed
+                    .iter()
+                    .map(|mixed| mixed.paint.as_str()),
+            )
         }) {
             if !paints.iter().any(|known| known == paint) {
                 paints.push(paint.to_owned());

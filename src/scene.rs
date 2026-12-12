@@ -1787,6 +1787,30 @@ fn slotted(paint: &str, slots: &BTreeMap<String, String>) -> String {
     )
 }
 
+/// `liquid` with the paints of the solid it carries, of its extract and of the liquids mixed
+/// into it resolved in `slots`, so they keep them in whatever container they land in.
+fn painted(liquid: Liquid, slots: &BTreeMap<String, String>) -> Liquid {
+    Liquid {
+        carries: liquid.carries.map(|carried| Carried {
+            paint: slotted(&carried.paint, slots),
+            ..carried
+        }),
+        extract: liquid.extract.map(|extract| Extract {
+            paint: slotted(&extract.paint, slots),
+            ..extract
+        }),
+        mixed: liquid
+            .mixed
+            .into_iter()
+            .map(|mixed| Mixed {
+                paint: slotted(&mixed.paint, slots),
+                ..mixed
+            })
+            .collect(),
+        ..liquid
+    }
+}
+
 /// `<path>` `id` painted as the first shape `drawing` holds, keeping none of its geometry.
 fn painted_like(drawing: &Element, id: String) -> Element {
     let mut surface = Element::new("path").with("id", id);
@@ -2018,11 +2042,11 @@ struct Vessels<'s> {
     amounts: Vec<Box<dyn Fn(f64) -> f64 + 's>>,
     whirled: Vec<Box<dyn Fn(f64) -> Point + 's>>,
     closed: Vec<Box<dyn Fn(f64) -> bool + 's>>,
-    started: Vec<(Moment, Option<Liquid>)>,
-    /// Paint of the liquid of each, with the liquids of other paints it holds at the start.
-    paints: Vec<(String, Vec<Mixed>)>,
-    /// The liquid of a container stating none.
-    still: Liquid,
+    /// How the liquid of each starts, with that liquid, every paint it names resolved in its
+    /// container's slots.
+    started: Vec<(Moment, Liquid)>,
+    /// Paint of the liquid of each.
+    paints: Vec<String>,
 }
 
 const MOUTH: &str = "mouth";
@@ -5048,30 +5072,20 @@ impl<'a> Compositor<'a> {
         containers: &'s [Container<'a>],
         pose: &'s dyn Fn(&Slot, f64) -> Pose,
     ) -> Vessels<'s> {
-        let started: Vec<(Moment, Option<Liquid>)> = containers
+        let started = containers
             .iter()
-            .map(|container| self.liquid_copied(container.index))
+            .map(|container| {
+                let (start, copied) = self.liquid_copied(container.index);
+                let placed = &self.instances[container.index];
+                let liquid = copied
+                    .or_else(|| placed.spec.liquid.clone())
+                    .unwrap_or_default();
+                (start, painted(liquid, &placed.spec.slots))
+            })
             .collect();
         let paints = containers
             .iter()
-            .zip(&started)
-            .map(|(container, (_, copied))| {
-                let slots = &self.instances[container.index].spec.slots;
-                let mixed = copied
-                    .as_ref()
-                    .or(self.instances[container.index].spec.liquid.as_ref())
-                    .map_or_else(Vec::new, |liquid| {
-                        liquid
-                            .mixed
-                            .iter()
-                            .map(|mixed| Mixed {
-                                paint: slotted(&mixed.paint, slots),
-                                share: mixed.share,
-                            })
-                            .collect()
-                    });
-                (self.liquid_paint(container.index), mixed)
-            })
+            .map(|container| self.liquid_paint(container.index))
             .collect();
         Vessels {
             frames: containers
@@ -5117,7 +5131,6 @@ impl<'a> Compositor<'a> {
                 .collect(),
             started,
             paints,
-            still: Liquid::default(),
         }
     }
 
@@ -5155,12 +5168,9 @@ impl<'a> Compositor<'a> {
             .enumerate()
             .map(|(position, container)| {
                 let placed = &self.instances[container.index];
-                let (start, copied) = &vessels.started[position];
+                let (start, liquid) = &vessels.started[position];
                 Sloshed {
-                    liquid: copied
-                        .as_ref()
-                        .or(placed.spec.liquid.as_ref())
-                        .unwrap_or(&vessels.still),
+                    liquid,
                     vessel: &container.vessel,
                     frame: &vessels.frames[position],
                     amount: &vessels.amounts[position],
@@ -5178,8 +5188,7 @@ impl<'a> Compositor<'a> {
                     succeeds: placed.from.and_then(|(source, _)| {
                         containers.iter().position(|other| other.index == source)
                     }),
-                    paint: &vessels.paints[position].0,
-                    mixed: &vessels.paints[position].1,
+                    paint: &vessels.paints[position],
                 }
             })
             .collect()

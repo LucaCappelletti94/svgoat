@@ -1289,8 +1289,6 @@ pub(crate) struct Sloshed<'a> {
     pub(crate) succeeds: Option<usize>,
     /// Paint of its liquid, and of what its keyed amount adds.
     pub(crate) paint: &'a str,
-    /// Liquids of other paints it holds at the first instant.
-    pub(crate) mixed: &'a [Mixed],
 }
 
 /// Geometry of the liquid under a surface across one direction.
@@ -2193,7 +2191,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: None,
             },
             &instants(until),
@@ -2378,7 +2375,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: None,
             },
             &instants(2.0),
@@ -2445,7 +2441,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: None,
             },
             times,
@@ -2748,7 +2743,6 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
-                    mixed: &[],
                     tool: None,
                 },
                 times,
@@ -2815,7 +2809,6 @@ mod tests {
             present: f64::NEG_INFINITY..f64::INFINITY,
             succeeds: None,
             paint: "role:liquid",
-            mixed: &[],
             tool: None,
         }
     }
@@ -2866,7 +2859,6 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
-                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],
@@ -2914,7 +2906,6 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
-                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],
@@ -2956,7 +2947,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: Some(&tool),
             }],
             &instants(2.0),
@@ -2984,7 +2974,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: None,
             },
             &(0..=30_u32)
@@ -3018,7 +3007,6 @@ mod tests {
                 present: 0.25..f64::INFINITY,
                 succeeds: Some(0),
                 paint: "role:liquid",
-                mixed: &[],
                 ..resting(&vessel, None)
             },
         ];
@@ -3067,7 +3055,6 @@ mod tests {
                     present: start..f64::INFINITY,
                     succeeds: Some(0),
                     paint: "role:liquid",
-                    mixed: &[],
                     ..resting(&vessel, None)
                 },
             ];
@@ -3310,7 +3297,6 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
-                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],

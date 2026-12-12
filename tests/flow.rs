@@ -3,6 +3,7 @@
 
 use core::time::Duration;
 use svgoat_test_support::mechanics::disc;
+use svgoat_test_support::raster::{self, mixed_colour};
 use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 use svgoat_test_support::vessels::{DROPPER, FLASK, TUB};
 
@@ -11,8 +12,8 @@ use svgoat::liquid::{Liquid, LiquidError, Mixed};
 use svgoat::render::Renderer;
 use svgoat::state::{DifferenceKind, PartState};
 use svgoat::{
-    BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Point, Rect, Registry, RenderCtx,
-    Scene, SceneBuilder, StandardScene, SvgAsset,
+    BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Point, Rect, Registry, Scene,
+    SceneBuilder, StandardScene, SvgAsset,
 };
 
 /// A holder a flask hangs from by its `grip`.
@@ -175,32 +176,7 @@ fn painted_in(
     region: Rect,
     paint: [f64; 3],
 ) -> f64 {
-    let frame = svgoat::compile::frame(scene.timeline(), time, &RenderCtx::default());
-    let pixels = renderer
-        .rasterise(&frame, WIDTH)
-        .expect("The frame rasterises.");
-    let view = scene.view_box();
-    let per = f64::from(WIDTH) / view.width;
-    let across = pixels.width();
-    let painted: f64 = pixels
-        .pixels()
-        .iter()
-        .zip(0_u32..)
-        .filter(|&(_, index)| {
-            let x = view.x + (f64::from(index % across) + 0.5) / per;
-            let y = view.y + (f64::from(index / across) + 0.5) / per;
-            (region.x..region.right()).contains(&x) && (region.y..region.bottom()).contains(&y)
-        })
-        .filter_map(|(pixel, _)| {
-            let color = pixel.demultiply();
-            [color.red(), color.green(), color.blue()]
-                .iter()
-                .zip(paint)
-                .all(|(&channel, wanted)| (f64::from(channel) - wanted).abs() < 12.0)
-                .then(|| f64::from(color.alpha()) / 255.0)
-        })
-        .sum();
-    painted / (per * per)
+    raster::painted_in(renderer, scene, (time, WIDTH), region, paint)
 }
 
 #[test]
@@ -1148,11 +1124,6 @@ fn liquid_poured_into_an_empty_tub_keeps_its_paint() {
         red > 0.95 * inside.width * inside.height,
         "{red} of {inside:?}"
     );
-}
-
-/// `share` of `paint` mixed with the rest of `base`.
-fn mixed_colour(base: [f64; 3], paint: [f64; 3], share: f64) -> [f64; 3] {
-    [0, 1, 2].map(|channel| base[channel] + (paint[channel] - base[channel]) * share)
 }
 
 #[test]
