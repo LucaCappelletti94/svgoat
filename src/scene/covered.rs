@@ -386,7 +386,7 @@ impl Compositor<'_> {
                         runs,
                         reshaped,
                         fill,
-                        half: paint.width.max(0.0) / 2.0,
+                        half: libm::fmaximum_num(paint.width, 0.0) / 2.0,
                         stroke,
                         clips: Rc::clone(&regions),
                         reading: Rc::clone(&spans),
@@ -544,7 +544,7 @@ impl Compositor<'_> {
                 match stretches.last_mut() {
                     Some((_, end, most)) if *end + 1 == sample => {
                         *end = sample;
-                        *most = most.max(hidden);
+                        *most = libm::fmaximum_num(*most, hidden);
                     }
                     _ => stretches.push((sample, sample, hidden)),
                 }
