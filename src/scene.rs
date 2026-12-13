@@ -26,8 +26,8 @@ use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hul
 use crate::grains::{Grains, Heap};
 use crate::light::Light;
 use crate::liquid::{
-    Carried, Extract, LIQUID_PART, Liquid, LiquidError, Mixed, Moment, Opening, Sediment, Sloshed,
-    Sloshing, Swing, Tool, Uptake, Vessel, asked, covered, covering, veil, vessel_of,
+    Carried, Deposit, Extract, LIQUID_PART, Liquid, LiquidError, Mixed, Moment, Opening, Sediment,
+    Sloshed, Sloshing, Swing, Tool, Uptake, Vessel, asked, covered, covering, veil, vessel_of,
 };
 use crate::mechanics::{Bodies, Mechanics};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
@@ -2512,16 +2512,9 @@ impl<'a> Compositor<'a> {
                 instances.len(),
             )?);
             Self::check_roles(&scene, instance, asset, theme)?;
-            if let Some(liquid) = &instance.liquid {
-                liquid.check().map_err(|error| BuildError::Liquid {
-                    scene: scene.clone(),
-                    instance: instance.id.clone(),
-                    error,
-                })?;
-            }
             instances.push(Placed {
                 key: instance.id.clone(),
-                spec: instance.clone(),
+                spec: Self::slotted_liquid(&scene, instance)?,
                 asset,
                 placement,
                 mount,
@@ -2741,6 +2734,26 @@ impl<'a> Compositor<'a> {
             });
         }
         Ok(())
+    }
+
+    /// `instance` with the paints its liquid states resolved in its slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Liquid`] when that liquid is invalid, two of its solids or two of
+    /// its extracts resolving to one paint included.
+    fn slotted_liquid(scene: &str, instance: &InstanceSpec) -> Result<InstanceSpec, BuildError> {
+        let mut placed = instance.clone();
+        let liquid = placed.liquid.take();
+        placed.liquid = liquid.map(|liquid| painted(liquid, &placed.slots));
+        if let Some(liquid) = &placed.liquid {
+            liquid.check().map_err(|error| BuildError::Liquid {
+                scene: scene.to_owned(),
+                instance: instance.id.clone(),
+                error,
+            })?;
+        }
+        Ok(placed)
     }
 
     /// Fails when `instance` binds a part its asset lacks or a role the theme lacks.
@@ -5132,7 +5145,7 @@ impl<'a> Compositor<'a> {
                 let liquid = copied
                     .or_else(|| placed.spec.liquid.clone())
                     .unwrap_or_default();
-                (start, painted(liquid, &placed.spec.slots))
+                (start, liquid)
             })
             .collect();
         let paints = containers
@@ -5564,18 +5577,26 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Keeps for the exit state where the solid the liquid of instance `index` carries lies,
-    /// what it carries, its extract and the liquids of other paints it holds, as `sloshing` ends
-    /// them.
+    /// Keeps for the exit state where the solids the liquid of instance `index` carries lie,
+    /// what it carries, its extracts and the liquids of other paints it holds, as `sloshing`
+    /// ends them, leaving out each solid it ends with none of, packed or afloat.
     fn keep_carried(&mut self, index: usize, start: Moment, sloshing: &mut Sloshing) {
         self.liquids.mixes.insert(
             index,
             sloshing.mixed(sloshing.amounts.len().saturating_sub(1)),
         );
-        if let Some(end) = sloshing.sediment.take() {
-            self.liquids
-                .sediments
-                .insert(index, (sloshing.initial.take(), Some(end)));
+        if let Some(mut end) = sloshing.sediment.take() {
+            let held = |layer: &Deposit| layer.pellet > 0.0 || layer.afloat > 0.0;
+            let mut layers = end.layers.iter();
+            sloshing.carried.retain(|_| layers.next().is_some_and(held));
+            end.layers.retain(held);
+            self.liquids.sediments.insert(
+                index,
+                (
+                    sloshing.initial.take(),
+                    (!end.layers.is_empty()).then_some(end),
+                ),
+            );
         }
         if !start.carries.is_empty() || !sloshing.carried.is_empty() {
             self.liquids.solids.insert(
