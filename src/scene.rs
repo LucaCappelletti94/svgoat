@@ -2512,16 +2512,9 @@ impl<'a> Compositor<'a> {
                 instances.len(),
             )?);
             Self::check_roles(&scene, instance, asset, theme)?;
-            if let Some(liquid) = &instance.liquid {
-                liquid.check().map_err(|error| BuildError::Liquid {
-                    scene: scene.clone(),
-                    instance: instance.id.clone(),
-                    error,
-                })?;
-            }
             instances.push(Placed {
                 key: instance.id.clone(),
-                spec: instance.clone(),
+                spec: Self::slotted_liquid(&scene, instance)?,
                 asset,
                 placement,
                 mount,
@@ -2741,6 +2734,26 @@ impl<'a> Compositor<'a> {
             });
         }
         Ok(())
+    }
+
+    /// `instance` with the paints its liquid states resolved in its slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Liquid`] when that liquid is invalid, two of its solids or two of
+    /// its extracts resolving to one paint included.
+    fn slotted_liquid(scene: &str, instance: &InstanceSpec) -> Result<InstanceSpec, BuildError> {
+        let mut placed = instance.clone();
+        let liquid = placed.liquid.take();
+        placed.liquid = liquid.map(|liquid| painted(liquid, &placed.slots));
+        if let Some(liquid) = &placed.liquid {
+            liquid.check().map_err(|error| BuildError::Liquid {
+                scene: scene.to_owned(),
+                instance: instance.id.clone(),
+                error,
+            })?;
+        }
+        Ok(placed)
     }
 
     /// Fails when `instance` binds a part its asset lacks or a role the theme lacks.
@@ -5132,7 +5145,7 @@ impl<'a> Compositor<'a> {
                 let liquid = copied
                     .or_else(|| placed.spec.liquid.clone())
                     .unwrap_or_default();
-                (start, painted(liquid, &placed.spec.slots))
+                (start, liquid)
             })
             .collect();
         let paints = containers

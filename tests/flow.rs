@@ -8,7 +8,7 @@ use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 use svgoat_test_support::vessels::{DROPPER, FLASK, TUB};
 
 use svgoat::diagnostic::DiagnosticCode;
-use svgoat::liquid::{Extract, Liquid, LiquidError, Mixed};
+use svgoat::liquid::{Carried, Extract, Liquid, LiquidError, Mixed};
 use svgoat::render::Renderer;
 use svgoat::state::{DifferenceKind, PartState};
 use svgoat::{
@@ -1458,6 +1458,107 @@ fn a_tub_released_after_a_pour_keeps_the_poured_paint() {
     let view = built.output.view_box();
     let blue = painted_in(&renderer, &built.output, 3.0, view, BLUE);
     assert!(blue < 1.0, "{blue}");
+}
+
+/// A scene of a second in which a lone tub 0.3 full of a `blue` liquid holding `liquid` stands
+/// still, its slot `ink` and its slot `rust` bound to `red`.
+fn standing(liquid: Liquid) -> Result<Built<StandardScene>, BuildError> {
+    let registry = registry();
+    let theme = PAINTS.build();
+    SceneBuilder::new(
+        "standing",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::new("tub", "tub", [170.0, 235.0])
+            .slot("liquid", "blue")
+            .slot("ink", "red")
+            .slot("rust", "red")
+            .liquid(liquid)
+            .part("liquid", full(0.3)),
+    )
+    .build()
+}
+
+/// A solid in `paint` taking a fifth of the liquid, sinking at no speed.
+fn lying_in(paint: &str) -> Carried {
+    Carried {
+        share: 0.2,
+        sedimentation: 0.0,
+        paint: paint.to_owned(),
+        takes_up: None,
+    }
+}
+
+#[test]
+fn a_still_tub_starts_holding_what_its_slots_paint_as_it_ends() {
+    let liquid = Liquid {
+        carries: vec![lying_in("slot:ink")],
+        extracts: vec![Extract {
+            paint: "slot:ink".to_owned(),
+            share: 0.25,
+        }],
+        mixed: vec![Mixed {
+            paint: "slot:ink".to_owned(),
+            share: 0.5,
+        }],
+        ..Liquid::default()
+    };
+    let built = standing(liquid).expect("The scene builds.");
+    let entry = &built.output.entry_state().instances["tub"];
+    assert_eq!(entry.carries, [lying_in("role:red")]);
+    assert_eq!(
+        entry.extracts,
+        [Extract {
+            paint: "role:red".to_owned(),
+            share: 0.25,
+        }]
+    );
+    assert_eq!(
+        entry.mixed,
+        [Mixed {
+            paint: "role:red".to_owned(),
+            share: 0.5,
+        }]
+    );
+    assert_eq!(
+        built
+            .output
+            .entry_state()
+            .diff(built.output.exit_state(), 1e-9),
+        []
+    );
+}
+
+#[test]
+fn solids_or_tints_whose_slots_give_one_paint_do_not_build() {
+    let refused = |liquid| match standing(liquid) {
+        Err(BuildError::Liquid { error, .. }) => error,
+        other => panic!("{:?}", other.err()),
+    };
+    for second in ["slot:rust", "role:red"] {
+        assert_eq!(
+            refused(Liquid {
+                carries: vec![lying_in("slot:ink"), lying_in(second)],
+                ..Liquid::default()
+            }),
+            LiquidError::Solids("role:red".to_owned())
+        );
+        let tint = |paint: &str, share| Extract {
+            paint: paint.to_owned(),
+            share,
+        };
+        assert_eq!(
+            refused(Liquid {
+                extracts: vec![tint("slot:ink", 0.2), tint(second, 0.3)],
+                ..Liquid::default()
+            }),
+            LiquidError::Extracts("role:red".to_owned())
+        );
+    }
 }
 
 #[test]
