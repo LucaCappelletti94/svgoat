@@ -147,14 +147,18 @@ fn settled(count: usize, time: impl Fn(usize) -> f64, near: impl Fn(usize) -> bo
 
 /// Key of the instance whose liquid track `id`, of a layer of a liquid's surface, draws.
 fn liquid_key(id: &str) -> Option<&str> {
-    [surface_id(""), extract_id("")]
-        .iter()
-        .find_map(|suffix| id.strip_suffix(suffix.as_str()))
-        .or_else(|| {
-            let (key, layer) = id.rsplit_once("--mix-")?;
+    id.strip_suffix(surface_id("").as_str()).or_else(|| {
+        [
+            ("--mix-", mix_id as fn(&str, usize) -> String),
+            ("--extract-", extract_id),
+        ]
+        .into_iter()
+        .find_map(|(marker, layered)| {
+            let (key, layer) = id.rsplit_once(marker)?;
             let layer = layer.split_once('-')?.0.parse().ok()?;
-            (mix_id(key, layer) == id).then_some(key)
+            (layered(key, layer) == id).then_some(key)
         })
+    })
 }
 
 /// An element of the timeline's tree, after the element around it.

@@ -2,10 +2,12 @@
 
 use core::f64::consts::FRAC_PI_2;
 use core::time::Duration;
+use svgoat_test_support::raster::{mixed_colour, painted_in};
 use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 use svgoat_test_support::vessels::{DROPPER, FLASK, TUB};
 
-use svgoat::liquid::{Carried, Liquid, LiquidError, Sediment};
+use svgoat::liquid::{Carried, Deposit, Liquid, LiquidError, Sediment};
+use svgoat::render::Renderer;
 use svgoat::state::{DifferenceKind, PartState};
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
@@ -49,6 +51,9 @@ const FLASK_FULL: f64 = 40.0 * 54.0 + 26.0 * 6.0 + 12.0 * 18.0;
 
 /// Area of the inside of [`TUB`].
 const TUB_FULL: f64 = 60.0 * 38.0;
+
+const LIQUID: [f64; 3] = [112.0, 57.0, 208.0];
+const DEBRIS: [f64; 3] = [138.0, 106.0, 42.0];
 
 const THEME: ThemeFixture = ThemeFixture {
     roles: &[("liquid", "#7039D0", None), ("debris", "#8A6A2A", None)],
@@ -111,16 +116,40 @@ impl Animation for Whirl {
     }
 }
 
-/// A liquid carrying a fifth of its amount, sinking too slowly to show under gravity alone.
+/// A solid taking a fifth of the liquid it is afloat in, sinking too slowly to show under gravity
+/// alone.
+fn debris() -> Carried {
+    Carried {
+        share: 0.2,
+        sedimentation: 1e-5,
+        paint: "slot:debris".to_owned(),
+        takes_up: None,
+    }
+}
+
+/// A liquid carrying [`debris`].
 fn suspension() -> Liquid {
     Liquid {
-        carries: Some(Carried {
-            share: 0.2,
-            sedimentation: 1e-5,
-            paint: "slot:debris".to_owned(),
-        }),
+        carries: vec![debris()],
         ..Liquid::default()
     }
+}
+
+/// `pellet` of the one solid a liquid carries packed towards the floor under `afloat` of liquid
+/// turbid with it.
+fn lying(pellet: f64, afloat: f64) -> Sediment {
+    Sediment {
+        layers: vec![Deposit { pellet, afloat }],
+        towards: FRAC_PI_2,
+    }
+}
+
+/// Where the one solid `sediment` describes lies.
+fn deposit(sediment: &Sediment) -> Deposit {
+    let [layer] = sediment.layers.as_slice() else {
+        panic!("The liquid carries one solid: {sediment:?}");
+    };
+    layer.clone()
 }
 
 /// The jar 0.4 full of [`suspension`].
@@ -248,7 +277,7 @@ fn near(actual: f64, expected: f64, tolerance: f64) {
 #[test]
 fn a_jar_standing_still_keeps_what_its_liquid_carries_afloat() {
     let built = scene(3, [jar()], &[]);
-    let sediment = sediment(&built);
+    let sediment = deposit(&sediment(&built));
     assert!(sediment.pellet < 0.01 * 0.08, "{sediment:?}");
     near(sediment.afloat, 0.4, 0.004);
 }
@@ -257,10 +286,15 @@ fn a_jar_standing_still_keeps_what_its_liquid_carries_afloat() {
 fn a_spun_jar_packs_a_fifth_of_its_liquid_under_a_clear_layer_of_the_rest() {
     let built = scene(3, mounted(), &[spin()]);
     let sediment = sediment(&built);
-    near(sediment.pellet, 0.08, 0.0008);
-    near(sediment.afloat, 0.0, 1e-9);
+    let layer = deposit(&sediment);
+    near(layer.pellet, 0.08, 0.0008);
+    near(layer.afloat, 0.0, 1e-9);
     assert!(libm::cos(sediment.towards) > 0.5, "{sediment:?}");
-    near(area(&built, "jar--pellet-liquid", 3.0) / FULL, 0.08, 0.0008);
+    near(
+        area(&built, "jar--pellet-0-liquid", 3.0) / FULL,
+        0.08,
+        0.0008,
+    );
     let surface = &built.output.timeline().tracks["jar--surface-liquid"];
     for tenth in 0..=30 {
         let outline = surface
@@ -304,11 +338,7 @@ fn a_jar_taken_off_the_rotor_keeps_its_pellet() {
 /// The jar 0.4 full, its pellet packed at its floor and its liquid clear.
 fn settled() -> InstanceSpec {
     InstanceSpec {
-        sediment: Some(Sediment {
-            pellet: 0.08,
-            afloat: 0.0,
-            towards: FRAC_PI_2,
-        }),
+        sediment: Some(lying(0.08, 0.0)),
         ..jar()
     }
 }
@@ -327,10 +357,10 @@ fn a_settled_jar_turned_keeps_its_pellet_where_it_packed() {
         )],
     );
     let sediment = sediment(&built);
-    near(sediment.pellet, 0.08, 1e-9);
+    near(deposit(&sediment).pellet, 0.08, 1e-9);
     near(sediment.towards, FRAC_PI_2, 1e-9);
     let pellet = |time: f64| {
-        built.output.timeline().tracks["jar--pellet-liquid"]
+        built.output.timeline().tracks["jar--pellet-0-liquid"]
             .outline_at(time)
             .expect("The pellet has an outline.")
     };
@@ -350,7 +380,7 @@ fn a_drained_jar_gives_up_its_clear_layer_and_keeps_its_pellet() {
             Params::new().with("from", 0.4).with("to", 0.1),
         )],
     );
-    near(sediment(&built).pellet, 0.08, 1e-9);
+    near(deposit(&sediment(&built)).pellet, 0.08, 1e-9);
     for (time, liquid) in [(0.0, 0.4), (3.0, 0.1)] {
         near(
             area(&built, "jar--surface-liquid", time) / FULL,
@@ -358,7 +388,7 @@ fn a_drained_jar_gives_up_its_clear_layer_and_keeps_its_pellet() {
             0.01 * liquid,
         );
         near(
-            area(&built, "jar--pellet-liquid", time) / FULL,
+            area(&built, "jar--pellet-0-liquid", time) / FULL,
             0.08,
             0.0008,
         );
@@ -369,25 +399,15 @@ fn a_drained_jar_gives_up_its_clear_layer_and_keeps_its_pellet() {
 /// sinking at no speed.
 fn turbid(pellet: f64, afloat: f64) -> InstanceSpec {
     InstanceSpec {
-        sediment: Some(Sediment {
-            pellet,
-            afloat,
-            towards: FRAC_PI_2,
-        }),
-        ..jar().liquid(Liquid {
-            carries: Some(Carried {
-                sedimentation: 0.0,
-                ..suspension().carries.expect("It carries.")
-            }),
-            ..Liquid::default()
-        })
+        sediment: Some(lying(pellet, afloat)),
+        ..jar().liquid(still())
     }
 }
 
 #[test]
 fn a_jar_drained_past_its_clear_layer_gives_up_turbid_liquid_then_pellet() {
     let drained = |to: f64| {
-        sediment(&scene(
+        deposit(&sediment(&scene(
             2,
             [turbid(0.04, 0.2)],
             &[(
@@ -397,7 +417,7 @@ fn a_jar_drained_past_its_clear_layer_gives_up_turbid_liquid_then_pellet() {
                 1.5,
                 Params::new().with("from", 0.4).with("to", to),
             )],
-        ))
+        )))
     };
     let turbid_taken = drained(0.1);
     near(turbid_taken.pellet, 0.04, 1e-6);
@@ -431,6 +451,7 @@ fn pellets_apart_at_a_join_are_a_difference() {
     jar.sediment
         .as_mut()
         .expect("The jar carries a solid.")
+        .layers[0]
         .pellet += 0.02;
     let differences = exit.diff(&entry, 0.5);
     assert_eq!(differences.len(), 1, "{differences:?}");
@@ -453,9 +474,7 @@ fn solids_apart_at_a_join_are_a_difference_that_names_them() {
         .instances
         .get_mut("jar")
         .expect("The jar is on screen.")
-        .carries
-        .as_mut()
-        .expect("The jar carries a solid.")
+        .carries[0]
         .share = 0.3;
     let differences = exit.diff(&entry, 0.5);
     assert_eq!(differences.len(), 1, "{differences:?}");
@@ -470,15 +489,8 @@ fn solids_apart_at_a_join_are_a_difference_that_names_them() {
 #[test]
 fn a_sediment_stating_only_its_pellet_packs_it_towards_the_floor() {
     let sediment: Sediment =
-        serde_json::from_str(r#"{"pellet": 0.1}"#).expect("The sediment parses.");
-    assert_eq!(
-        sediment,
-        Sediment {
-            pellet: 0.1,
-            afloat: 0.0,
-            towards: FRAC_PI_2,
-        }
-    );
+        serde_json::from_str(r#"{"layers": [{"pellet": 0.1}]}"#).expect("The sediment parses.");
+    assert_eq!(sediment, lying(0.1, 0.0));
 }
 
 #[test]
@@ -489,7 +501,7 @@ fn a_jar_on_a_rotor_whirled_whole_packs_its_pellet_outward() {
         &[("whirl", &["rotor"], 0.5, 2.5, Params::new())],
     );
     let sediment = sediment(&built);
-    near(sediment.pellet, 0.08, 0.0008);
+    near(deposit(&sediment).pellet, 0.08, 0.0008);
     assert!(libm::cos(sediment.towards) > 0.5, "{sediment:?}");
 }
 
@@ -552,10 +564,12 @@ fn a_whirl_of_what_is_not_a_target_does_not_build() {
 #[test]
 fn a_scene_whose_jar_carries_a_solid_starts_with_it_afloat() {
     let built = scene(1, [jar()], &[]);
-    let entry = built.output.entry_state().instances["jar"]
-        .sediment
-        .clone()
-        .expect("The jar's liquid carries a solid.");
+    let entry = deposit(
+        built.output.entry_state().instances["jar"]
+            .sediment
+            .as_ref()
+            .expect("The jar's liquid carries a solid."),
+    );
     near(entry.pellet, 0.0, 1e-12);
     near(entry.afloat, 0.4, 1e-6);
 }
@@ -571,16 +585,16 @@ fn a_jar_drawn_wider_clears_its_liquid_as_fast() {
                     ..PartState::default()
                 },
                 ..jar().liquid(Liquid {
-                    carries: Some(Carried {
+                    carries: vec![Carried {
                         sedimentation: 1e-3,
-                        ..suspension().carries.expect("It carries.")
-                    }),
+                        ..debris()
+                    }],
                     ..Liquid::default()
                 })
             }],
             &[],
         );
-        sediment(&built).afloat
+        deposit(&sediment(&built)).afloat
     };
     let drawn = cleared(1.0);
     assert!(drawn < 0.35, "{drawn}");
@@ -626,16 +640,20 @@ fn the_front_descends_at_the_settling_speed_where_the_inside_narrows() {
         .slot("liquid", "liquid")
         .slot("debris", "debris")
         .liquid(Liquid {
-            carries: Some(Carried {
+            carries: vec![Carried {
                 share: 0.01,
                 sedimentation: half_the_depth_in_two_seconds / Liquid::default().gravity,
-                paint: "slot:debris".to_owned(),
-            }),
+                ..debris()
+            }],
             ..Liquid::default()
         });
     let built = scene(2, [cone], &[]);
     let turbid_below_half_way = 0.5 * 0.5;
-    near(sediment(&built).afloat, turbid_below_half_way, 0.02);
+    near(
+        deposit(&sediment(&built)).afloat,
+        turbid_below_half_way,
+        0.02,
+    );
 }
 
 #[test]
@@ -656,7 +674,7 @@ fn a_settled_jar_jolted_keeps_its_clear_liquid_clear() {
         let pellet_top = 56.0 - 0.08 * 52.0;
         let turbid = area_within(
             &built,
-            "jar--turbid-liquid",
+            "jar--turbid-0-liquid",
             time,
             [4.0, 4.0, 36.0, pellet_top],
         ) / FULL;
@@ -696,7 +714,7 @@ fn jolted(instance: InstanceSpec) -> Vec<[f64; 2]> {
         .flat_map(|tenth| (0..=8).map(move |step| (f64::from(tenth) / 10.0, step)))
         .map(|(time, step)| {
             let x = 4.0 + 4.0 * f64::from(step);
-            ["jar--surface-liquid", "jar--turbid-liquid"].map(|name| top(&built, name, time, x))
+            ["jar--surface-liquid", "jar--turbid-0-liquid"].map(|name| top(&built, name, time, x))
         })
         .collect()
 }
@@ -737,7 +755,7 @@ fn a_liquid_turbid_up_to_its_surface_veils_its_meniscus() {
     let tops: Vec<[f64; 2]> = (0..=8)
         .map(|step| {
             let x = 4.0 + 4.0 * f64::from(step);
-            ["jar--surface-liquid", "jar--turbid-liquid"].map(|name| top(&built, name, 0.5, x))
+            ["jar--surface-liquid", "jar--turbid-0-liquid"].map(|name| top(&built, name, 0.5, x))
         })
         .collect();
     assert!(tops[4][0] - tops[0][0] > 1.0, "{tops:?}");
@@ -808,7 +826,7 @@ fn a_continued_scene_starts_with_the_pellet_where_the_last_left_it() {
     );
     assert_eq!(first.exit_state().diff(next.entry_state(), 1e-9), []);
     let pellet = |scene: &StandardScene, time: f64| {
-        scene.timeline().tracks["jar--pellet-liquid"]
+        scene.timeline().tracks["jar--pellet-0-liquid"]
             .outline_at(time)
             .expect("The pellet has an outline.")
     };
@@ -824,7 +842,7 @@ fn the_layers_lie_in_the_liquid_under_what_the_jar_draws_in_front() {
     let liquid = root
         .find("jar--part-liquid")
         .expect("The jar draws its liquid.");
-    for layer in ["jar--turbid-liquid", "jar--pellet-liquid"] {
+    for layer in ["jar--turbid-0-liquid", "jar--pellet-0-liquid"] {
         assert!(liquid.find(layer).is_some(), "{layer}");
     }
     let svg = built.output.render(&RenderCtx::default()).into_string();
@@ -835,8 +853,8 @@ fn the_layers_lie_in_the_liquid_under_what_the_jar_draws_in_front() {
     let label = svg
         .find("M2 30H38V40H2Z")
         .expect("The drawing holds the label.");
-    assert!(at("jar--pellet-liquid") < label);
-    let pellet = &svg[at("jar--pellet-liquid")..];
+    assert!(at("jar--pellet-0-liquid") < label);
+    let pellet = &svg[at("jar--pellet-0-liquid")..];
     let pellet = &pellet[..pellet.find('>').expect("The pellet's tag closes.")];
     assert!(pellet.to_uppercase().contains("#8A6A2A"), "{pellet}");
 }
@@ -849,14 +867,14 @@ fn a_liquid_carrying_all_of_itself_or_sinking_upwards_does_not_build() {
         (
             Carried {
                 share: 1.0,
-                ..suspension().carries.expect("It carries.")
+                ..debris()
             },
             LiquidError::Share(1.0),
         ),
         (
             Carried {
                 sedimentation: -1.0,
-                ..suspension().carries.expect("It carries.")
+                ..debris()
             },
             LiquidError::Sedimentation(-1.0),
         ),
@@ -869,7 +887,7 @@ fn a_liquid_carrying_all_of_itself_or_sinking_upwards_does_not_build() {
             &theme,
         )
         .instance_spec(jar().liquid(Liquid {
-            carries: Some(carried),
+            carries: vec![carried],
             ..Liquid::default()
         }))
         .build();
@@ -884,10 +902,10 @@ fn a_liquid_carrying_all_of_itself_or_sinking_upwards_does_not_build() {
 /// [`suspension`] sinking at no speed.
 fn still() -> Liquid {
     Liquid {
-        carries: Some(Carried {
+        carries: vec![Carried {
             sedimentation: 0.0,
-            ..suspension().carries.expect("It carries.")
-        }),
+            ..debris()
+        }],
         ..Liquid::default()
     }
 }
@@ -907,11 +925,15 @@ fn holding(id: &str, asset: &str, at: [f64; 2], amount: f64) -> InstanceSpec {
         )
 }
 
-/// Where what the liquid of `id` carries lies when the scene ends, with what it carries, both
+/// Where the one solid the liquid of `id` carries lies when the scene ends, with that solid, both
 /// absent when it carries nothing.
-fn carried(built: &Built<StandardScene>, id: &str) -> Option<(Sediment, Carried)> {
+fn carried(built: &Built<StandardScene>, id: &str) -> Option<(Deposit, Carried)> {
     let state = &built.output.exit_state().instances[id];
-    state.sediment.clone().zip(state.carries.clone())
+    let sediment = state.sediment.as_ref()?;
+    let [solid] = state.carries.as_slice() else {
+        panic!("The liquid carries one solid: {state:?}");
+    };
+    Some((deposit(sediment), solid.clone()))
 }
 
 /// How full `id` ends.
@@ -943,20 +965,28 @@ fn decanted(liquid: Liquid, sediment: Option<Sediment>, keep: f64) -> Built<Stan
 fn a_suspension_poured_into_a_clear_tub_carries_its_solid_into_it() {
     let built = decanted(suspension(), None, 0.2);
     let (sediment, solid) = carried(&built, "tub").expect("The tub received the solid.");
-    assert_eq!(Some(solid), suspension().carries);
+    assert_eq!(
+        solid,
+        Carried {
+            paint: "role:debris".to_owned(),
+            ..debris()
+        }
+    );
     near(sediment.pellet, 0.0, 0.01);
     near(sediment.afloat, ends(&built, "tub"), 0.02);
     let (left, _) = carried(&built, "flask").expect("The flask keeps its solid.");
-    let entry = built.output.entry_state().instances["flask"]
-        .sediment
-        .clone()
-        .expect("The flask starts carrying its solid.");
+    let entry = deposit(
+        built.output.entry_state().instances["flask"]
+            .sediment
+            .as_ref()
+            .expect("The flask starts carrying its solid."),
+    );
     near(
         left.afloat * FLASK_FULL + sediment.afloat * TUB_FULL,
         entry.afloat * FLASK_FULL,
         0.03 * entry.afloat * FLASK_FULL,
     );
-    assert_eq!(built.output.entry_state().instances["tub"].carries, None);
+    assert_eq!(built.output.entry_state().instances["tub"].carries, []);
     let registry = registry();
     let theme = THEME.build();
     let next = SceneBuilder::new(
@@ -971,21 +1001,151 @@ fn a_suspension_poured_into_a_clear_tub_carries_its_solid_into_it() {
     .expect("The continued scene builds.")
     .output;
     assert_eq!(built.output.exit_state().diff(next.entry_state(), 1e-9), []);
-    assert!(next.exit_state().instances["tub"].carries.is_some());
+    assert_eq!(
+        next.exit_state().instances["tub"].carries,
+        built.output.exit_state().instances["tub"].carries
+    );
+}
+
+#[test]
+fn a_solid_poured_into_a_tub_binding_its_slot_elsewhere_keeps_its_paint() {
+    let flask = holding("flask", "flask", [60.0, 120.0], 0.6).liquid(still());
+    let tub = holding("tub", "tub", [170.0, 235.0], 0.0).slot("debris", "liquid");
+    let built = scene(
+        9,
+        [flask, tub],
+        &[(
+            "pour",
+            &["flask", "tub"],
+            0.3,
+            8.3,
+            Params::new().with("keep", 0.2),
+        )],
+    );
+    let (_, solid) = carried(&built, "tub").expect("The tub received the solid.");
+    assert_eq!(solid.paint, "role:debris");
+    let full = ends(&built, "tub");
+    let inside = Rect::new(143.0, 235.0 - 38.0 * full + 3.0, 54.0, 38.0 * full - 5.0);
+    let veiled = mixed_colour(LIQUID, DEBRIS, solid.share.sqrt());
+    let painted = painted_in(&Renderer::new(), &built.output, (9.0, 960), inside, veiled);
+    assert!(
+        painted > 0.95 * inside.width * inside.height,
+        "{painted} of {inside:?}"
+    );
+}
+
+/// A solid in the ink's paint taking a tenth of the liquid it is afloat in, sinking at
+/// `sedimentation`.
+fn grit(sedimentation: f64) -> Carried {
+    Carried {
+        share: 0.1,
+        sedimentation,
+        paint: "role:ink".to_owned(),
+        takes_up: None,
+    }
+}
+
+#[test]
+fn two_solids_settle_in_layers_of_the_pellet_the_faster_lowest() {
+    let gravity = Liquid::default().gravity;
+    let both = jar().liquid(Liquid {
+        carries: vec![
+            grit(20.0 / gravity),
+            Carried {
+                sedimentation: 40.0 / gravity,
+                ..debris()
+            },
+        ],
+        ..Liquid::default()
+    });
+    let built = scene(3, [both], &[]);
+    let sediment = sediment(&built);
+    let [slow, fast] = sediment.layers.as_slice() else {
+        panic!("The jar carries two solids: {sediment:?}");
+    };
+    near(slow.pellet, 0.04, 0.0008);
+    near(fast.pellet, 0.08, 0.0008);
+    near(slow.afloat + fast.afloat, 0.0, 1e-9);
+    let fast_top = 56.0 - 0.08 * 52.0;
+    let slow_top = fast_top - 0.04 * 52.0;
+    near(
+        area_within(
+            &built,
+            "jar--pellet-1-liquid",
+            3.0,
+            [4.0, fast_top, 36.0, 56.0],
+        ) / FULL,
+        0.08,
+        0.0016,
+    );
+    near(
+        area_within(
+            &built,
+            "jar--pellet-0-liquid",
+            3.0,
+            [4.0, slow_top, 36.0, fast_top],
+        ) / FULL,
+        0.04,
+        0.0016,
+    );
+}
+
+#[test]
+fn a_suspension_poured_into_a_tub_carrying_another_solid_adds_its_own() {
+    let flask = holding("flask", "flask", [60.0, 120.0], 0.6).liquid(still());
+    let tub = holding("tub", "tub", [170.0, 235.0], 0.2).liquid(Liquid {
+        carries: vec![grit(0.0)],
+        ..Liquid::default()
+    });
+    let built = scene(
+        9,
+        [flask, tub],
+        &[(
+            "pour",
+            &["flask", "tub"],
+            0.3,
+            8.3,
+            Params::new().with("keep", 0.2),
+        )],
+    );
+    let tub = &built.output.exit_state().instances["tub"];
+    assert_eq!(
+        tub.carries,
+        [
+            grit(0.0),
+            Carried {
+                sedimentation: 0.0,
+                paint: "role:debris".to_owned(),
+                ..debris()
+            }
+        ]
+    );
+    let sediment = tub
+        .sediment
+        .as_ref()
+        .expect("The tub's liquid carries solids.");
+    let [own, received] = sediment.layers.as_slice() else {
+        panic!("The tub carries two solids: {sediment:?}");
+    };
+    near(own.afloat, 0.2, 0.005);
+    near(received.afloat, ends(&built, "tub") - 0.2, 0.02);
+    let tracks = &built.output.timeline().tracks;
+    for layer in ["tub--turbid-0-liquid", "tub--turbid-1-liquid"] {
+        assert!(tracks.contains_key(layer), "{layer}");
+    }
 }
 
 #[test]
 fn a_settled_flask_pours_its_clear_layer_before_its_turbid_one() {
-    let settled = Sediment {
+    let settled = Deposit {
         pellet: 0.05,
         afloat: 0.1,
-        towards: FRAC_PI_2,
     };
-    let built = decanted(still(), Some(settled.clone()), 0.2);
+    let built = decanted(still(), Some(lying(settled.pellet, settled.afloat)), 0.2);
     assert_eq!(carried(&built, "tub"), None);
     let (left, _) = carried(&built, "flask").expect("The flask keeps its solid.");
     near(left.afloat, settled.afloat, 0.005);
-    let built = decanted(still(), Some(settled.clone()), 0.02);
+    let built = decanted(still(), Some(lying(settled.pellet, settled.afloat)), 0.02);
     let (received, _) = carried(&built, "tub").expect("The tub received turbid liquid.");
     let (left, _) = carried(&built, "flask").expect("The flask keeps its solid.");
     assert!(
@@ -1003,11 +1163,7 @@ fn a_settled_flask_pours_its_clear_layer_before_its_turbid_one() {
 /// moved over a clear cup and letting all of it out there.
 fn dropped(depth: f64) -> Built<StandardScene> {
     let source = InstanceSpec {
-        sediment: Some(Sediment {
-            pellet: 0.0,
-            afloat: 0.2,
-            towards: FRAC_PI_2,
-        }),
+        sediment: Some(lying(0.0, 0.2)),
         ..holding("source", "tub", [120.0, 235.0], 0.6).liquid(still())
     };
     scene(
@@ -1056,11 +1212,7 @@ fn a_dropper_draws_turbid_liquid_while_its_tip_lies_in_the_turbid_layer() {
 #[test]
 fn a_dropper_released_from_a_turbid_tub_shows_the_turbid_liquid_it_holds() {
     let source = InstanceSpec {
-        sediment: Some(Sediment {
-            pellet: 0.0,
-            afloat: 0.2,
-            towards: FRAC_PI_2,
-        }),
+        sediment: Some(lying(0.0, 0.2)),
         ..holding("source", "tub", [120.0, 235.0], 0.6).liquid(still())
     };
     let built = scene(
@@ -1097,8 +1249,8 @@ fn a_dropper_released_from_a_turbid_tub_shows_the_turbid_liquid_it_holds() {
         ],
     );
     let inside = [0.0, 0.0, 10.0, 60.0];
-    let lifted = area_within(&built, "dropper--held1--turbid-liquid", 1.4, inside);
+    let lifted = area_within(&built, "dropper--held1--turbid-0-liquid", 1.4, inside);
     assert!(lifted > 20.0, "{lifted}");
-    let released = area_within(&built, "dropper--turbid-liquid", 2.3, inside);
+    let released = area_within(&built, "dropper--turbid-0-liquid", 2.3, inside);
     near(released, lifted, 0.05 * lifted);
 }

@@ -245,7 +245,8 @@ struct Holder {
     liquid: usize,
     container: usize,
     carrier: usize,
-    mass: Option<usize>,
+    /// Each solid the liquid carries that takes up a mass of grains, with the index of that mass.
+    masses: Vec<(usize, usize)>,
 }
 
 /// The bodies, grains and liquids stepped together, with what happened to them.
@@ -1379,8 +1380,8 @@ impl<'a> Compositor<'a> {
                     liquid,
                     container,
                     carrier,
-                    mass: super::uptake_mass(&self.instances, source)
-                        .expect("the scene checks the mass a liquid takes up"),
+                    masses: super::uptake_masses(&self.instances, source)
+                        .expect("the scene checks the masses a liquid takes up"),
                 })
             })
             .collect();
@@ -1685,9 +1686,9 @@ impl<'a> Compositor<'a> {
                 flow.fall(&sloshed, step, self.view_box);
                 if flow.time() >= end - 1e-9 && !world.granular.grains.is_empty() {
                     for holder in &holders {
-                        let Some(mass) = holder.mass else {
+                        if holder.masses.is_empty() {
                             continue;
-                        };
+                        }
                         let position = holder.liquid;
                         flow.sink(
                             &sloshed,
@@ -1712,26 +1713,28 @@ impl<'a> Compositor<'a> {
                                 })
                                 .map(|(index, grain)| (index, grain.position, grain.radius)),
                         );
-                        let uptake = sloshed[position]
-                            .liquid
-                            .takes_up
-                            .as_ref()
-                            .expect("a liquid with an uptake mass states its uptake");
-                        let moving = world.moving_in(holder.container, uptake.stirring);
-                        let Some((covering, down)) = flow.uptake(&sloshed, position, &moving)
-                        else {
-                            continue;
-                        };
-                        let absorption = Absorption {
-                            container: holder.container,
-                            mass,
-                            seconds: uptake.seconds,
-                            covering,
-                            down,
-                        };
-                        world.take_up(end, length, &absorption, |area| {
-                            flow.take_in(&sloshed, position, area)
-                        });
+                        for &(solid, mass) in &holder.masses {
+                            let uptake = sloshed[position].liquid.carries[solid]
+                                .takes_up
+                                .as_ref()
+                                .expect("a solid with an uptake mass states its uptake");
+                            let moving = world.moving_in(holder.container, uptake.stirring);
+                            let Some((covering, down)) =
+                                flow.uptake(&sloshed, position, uptake, &moving)
+                            else {
+                                continue;
+                            };
+                            let absorption = Absorption {
+                                container: holder.container,
+                                mass,
+                                seconds: uptake.seconds,
+                                covering,
+                                down,
+                            };
+                            world.take_up(end, length, &absorption, |area| {
+                                flow.take_in(&sloshed, (position, solid), area)
+                            });
+                        }
                     }
                 }
                 while let Some(&at) = keys.get(key).filter(|&&at| at <= flow.time() + 1e-9) {

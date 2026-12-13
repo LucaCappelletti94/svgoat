@@ -1,9 +1,9 @@
 //! Liquid leaving a vessel through its opening, falling, and landing in the opening of another.
 
 use super::{
-    Bed, Carried, Extract, Instant, Mix, Moment, Motion, Opening, Packing, Pull, Push, STEP,
-    Sediment, Shape, Sloshed, Sloshing, Surface, Vessel, area, between, clip, dot, encloses, minus,
-    plus, scaled, unit,
+    Bed, Carried, Instant, Mix, Moment, Motion, Opening, Packing, Pull, Push, STEP, Sediment,
+    Shape, Sloshed, Sloshing, Surface, Uptake, Vessel, area, between, clip, dot, encloses, minus,
+    plus, scaled, tinting, unit,
 };
 use core::f64::consts::TAU;
 
@@ -87,10 +87,9 @@ struct Held {
     grains: Vec<(usize, Point, f64)>,
     /// What the liquid carries as it sinks, absent when it carries nothing.
     packing: Option<Packing>,
-    /// The solid the liquid carries, absent when it carries none.
-    carried: Option<Carried>,
-    extract: Option<Extract>,
-    tints: Vec<f64>,
+    /// Share of the liquid over the pellet each extract of the flow takes.
+    tinted: Mix,
+    tints: Vec<Mix>,
     /// Area of the liquid in each paint of the flow, in the vessel's units.
     paints: Vec<f64>,
     /// Share of each paint of the flow in the liquid, kept from when it last held any.
@@ -110,31 +109,52 @@ struct Held {
 
 impl Held {
     /// The liquid of `sloshed` as it starts at `first`, with room for `instants` instants, in
-    /// the shares of `paints` it starts with.
-    fn new(sloshed: &Sloshed<'_>, first: f64, instants: usize, paints: &[String]) -> Self {
+    /// the shares of `paints` it starts with and the shares of the extracts in `tinted` it holds.
+    fn new(
+        sloshed: &Sloshed<'_>,
+        first: f64,
+        instants: usize,
+        (paints, tinted): (&[String], &[String]),
+    ) -> Self {
         let index = |paint: &str| {
             paints
                 .iter()
                 .position(|known| known == paint)
                 .expect("the paints of the flow hold every paint of its vessels")
         };
+        let tint = tinted
+            .iter()
+            .map(|paint| {
+                sloshed
+                    .liquid
+                    .extracts
+                    .iter()
+                    .find(|extract| &extract.paint == paint)
+                    .map_or(0.0, |extract| extract.share)
+            })
+            .collect();
         let paint = index(sloshed.paint);
         let mut mix = vec![0.0; paints.len()];
-        for mixed in sloshed.mixed {
+        for mixed in &sloshed.liquid.mixed {
             mix[index(&mixed.paint)] += mixed.share;
         }
         mix[paint] += libm::fmaximum_num(
-            1.0 - sloshed.mixed.iter().map(|mixed| mixed.share).sum::<f64>(),
+            1.0 - sloshed
+                .liquid
+                .mixed
+                .iter()
+                .map(|mixed| mixed.share)
+                .sum::<f64>(),
             0.0,
         );
         let amount = (sloshed.amount)(first);
-        let packing = sloshed.liquid.carries.as_ref().map(|carried| {
+        let packing = (!sloshed.liquid.carries.is_empty()).then(|| {
             Packing::new(
-                carried,
+                &sloshed.liquid.carries,
                 sloshed.vessel,
                 sloshed.full,
                 sloshed.sediment,
-                (sloshed.amount)(first),
+                amount,
                 (&(sloshed.frame)(first), &sloshed.pull(first)),
             )
         });
@@ -155,8 +175,7 @@ impl Held {
                     .unwrap_or_else(|| packing.sediment())
             }),
             packing,
-            carried: sloshed.liquid.carries.clone(),
-            extract: sloshed.liquid.extract.clone(),
+            tinted: tint,
             tints: Vec::with_capacity(instants),
             paints: mix.iter().map(|share| share * amount).collect(),
             mix: mix.into(),
@@ -170,23 +189,24 @@ impl Held {
         }
     }
 
-    /// The solid carried at its current share.
-    fn carried(&self) -> Option<Carried> {
-        self.carried.as_ref().map(|carried| Carried {
-            share: self.packing.as_ref().map_or(carried.share, Packing::share),
-            ..carried.clone()
-        })
+    /// The solids carried at their current shares and sedimentations.
+    fn carried(&self) -> Vec<Carried> {
+        self.packing
+            .iter()
+            .flat_map(Packing::carried)
+            .cloned()
+            .collect()
     }
 
-    /// The motion and contents at `time`.
-    fn state(&mut self, sloshed: &Sloshed<'_>, time: f64) -> Moment {
+    /// The motion and contents at `time`, its extracts in the paints `tinted`.
+    fn state(&mut self, sloshed: &Sloshed<'_>, time: f64, tinted: &[String]) -> Moment {
         let amount = self.amount(sloshed, time);
         let shape = self.shape(sloshed, time, amount);
         Moment {
             swing: self.motion.swing(&sloshed.pull(time), shape.as_ref()),
             sediment: self.packing.as_ref().map(Packing::sediment),
             carries: self.carried(),
-            extract: self.extract.clone(),
+            extracts: tinting(tinted, &self.tinted),
         }
     }
 
@@ -218,22 +238,54 @@ impl Held {
     }
 
     /// Adds `area` in the vessel's units of liquid in the shares `mix` of the paints of the flow
-    /// to the liquid of `sloshed`, holding `amount` with it.
-    fn gain(&mut self, sloshed: &Sloshed<'_>, area: f64, mix: &[f64], amount: f64) {
+    /// and tinted by the shares `tinted` of its extracts to the liquid of `sloshed`, holding
+    /// `amount` with it.
+    fn gain(
+        &mut self,
+        sloshed: &Sloshed<'_>,
+        area: f64,
+        (mix, tinted): (&[f64], &[f64]),
+        amount: f64,
+    ) {
         self.settle(sloshed, amount - area);
         for (held, share) in self.paints.iter_mut().zip(mix) {
             *held += area * share;
         }
         self.remix();
+        if tinted
+            .iter()
+            .chain(self.tinted.iter())
+            .any(|&share| share > 0.0)
+        {
+            let free = self.free(sloshed, amount - area);
+            reshare(&mut self.tinted, |tint, held| {
+                (held * free + tinted[tint] * area) / (free + area)
+            });
+        }
+    }
+
+    /// Area of the liquid of `sloshed` over the pellet of what it carries while it holds
+    /// `amount`.
+    fn free(&self, sloshed: &Sloshed<'_>, amount: f64) -> f64 {
+        self.packing.as_ref().map_or_else(
+            || libm::fmaximum_num(amount, 0.0),
+            |packing| packing.over(sloshed.vessel, amount).1,
+        )
     }
 
     /// Matches the paints of the liquid of `sloshed` to `amount` it holds, what its keyed amount
-    /// adds coming in its own paint and what leaves taking every paint in its share.
+    /// adds coming in its own paint and thinning its extracts and what leaves taking every paint
+    /// in its share.
     fn settle(&mut self, sloshed: &Sloshed<'_>, amount: f64) {
         let held: f64 = self.paints.iter().sum();
         if amount > held + sloshed.vessel.capacity() * 1e-9 {
             self.paints[self.paint] += amount - held;
             self.remix();
+            let free = self.free(sloshed, amount);
+            if free > 0.0 && self.tinted.iter().any(|&share| share > 0.0) {
+                let thinned = self.free(sloshed, held) / free;
+                reshare(&mut self.tinted, |_, share| share * thinned);
+            }
         } else if held > 0.0 {
             let kept = libm::fmaximum_num(amount, 0.0) / held;
             for area in &mut self.paints {
@@ -245,15 +297,8 @@ impl Held {
     /// Takes the share of each paint from the areas held, of which it holds some.
     fn remix(&mut self) {
         let held: f64 = self.paints.iter().sum();
-        let shares = self.paints.iter().map(|area| area / held);
-        match Mix::get_mut(&mut self.mix) {
-            Some(mix) => {
-                for (share, value) in mix.iter_mut().zip(shares) {
-                    *share = value;
-                }
-            }
-            None => self.mix = shares.collect(),
-        }
+        let paints = &self.paints;
+        reshare(&mut self.mix, |paint, _| paints[paint] / held);
     }
 
     /// Area of the liquid at `time` in the vessel's units, more than the vessel holds while what it
@@ -379,68 +424,110 @@ impl Held {
         (surface, bed)
     }
 
-    /// Whether `at` lies in the turbid liquid of `vessel` as last solved.
-    fn turbid_at(&self, vessel: &Vessel, at: Point) -> bool {
-        let (Some(packing), Some(solved)) = (&self.packing, &self.solved) else {
-            return false;
-        };
-        solved
-            .shape
-            .is_some_and(|shape| packing.turbid_at(vessel, shape.normal, at, &solved.displaced))
+    /// Takes `taken` of the liquid holding `amount` in `vessel` out through `at`, giving the
+    /// area of the liquid turbid with each solid it carries taken, absent when it carries none.
+    /// Of each it takes the turbid liquid first when `at` lies in it as last solved and else the
+    /// clear liquid first.
+    fn take(&mut self, vessel: &Vessel, amount: f64, taken: f64, at: Point) -> Option<Mix> {
+        let solved = self.solved.as_ref();
+        let packing = self.packing.as_mut()?;
+        Some(packing.take((amount, taken), |packing, solid| {
+            solved.is_some_and(|solved| {
+                solved.shape.is_some_and(|shape| {
+                    packing.turbid_at(vessel, (shape.normal, at), &solved.displaced, solid)
+                })
+            })
+        }))
     }
 
-    /// Takes `taken` of the liquid holding `amount` in `vessel` out through `at`, the turbid
-    /// liquid first when `at` lies in it and else the clear liquid first, giving the area of
-    /// turbid liquid taken.
-    fn take(&mut self, vessel: &Vessel, amount: f64, taken: f64, at: Point) -> f64 {
-        let turbid = self.turbid_at(vessel, at);
-        self.packing
-            .as_mut()
-            .map_or(0.0, |packing| packing.take(amount, taken, turbid))
+    /// Takes up `packing`, every instant stored before it lying over a bed holding each of its
+    /// solids with nothing of it packed and nothing afloat.
+    fn take_up(&mut self, vessel: &Vessel, packing: Packing) {
+        self.packing = Some(packing);
+        self.pad(vessel);
     }
 
-    /// Takes up `packing` of the solid `carried` describes, every instant stored before it lying
-    /// over the bed of a liquid that carries nothing, giving the packing taken up.
-    fn take_up(
-        &mut self,
-        vessel: &Vessel,
-        packing: Packing,
-        carried: Option<Carried>,
-    ) -> &mut Packing {
-        self.carried = carried;
+    /// Lays each instant stored over a bed holding every solid the liquid carries in `vessel`,
+    /// those it did not hold then with nothing packed and nothing afloat.
+    fn pad(&mut self, vessel: &Vessel) {
+        let solids = self
+            .packing
+            .as_ref()
+            .map_or(0, |packing| packing.carried().count());
         for (surface, bed) in self.instants.iter_mut().flatten() {
-            bed.get_or_insert_with(|| Bed::clear(vessel, surface));
+            let bed = bed.get_or_insert_with(|| Bed::clear(vessel, surface));
+            while bed.strata.len() < solids {
+                bed.clear_stratum(vessel, surface);
+            }
         }
-        self.packing.insert(packing)
     }
 
-    /// Adds `turbid` of turbid liquid carrying `carried` that came into the liquid of `sloshed`,
-    /// now holding `amount`, at `time`. A liquid that carried nothing takes up that solid,
-    /// nothing of it packed and nothing afloat before.
+    /// Adds the liquid turbid with each solid `giver` carries that came into the liquid of
+    /// `sloshed`, now holding `amount`, at `time`, each by its share `turbid` gives times `scale`
+    /// in the vessel's units. A liquid that carried nothing of the paint of one takes up that
+    /// solid.
     fn join(
         &mut self,
         sloshed: &Sloshed<'_>,
-        carried: Option<&Carried>,
-        turbid: f64,
+        (giver, turbid, scale): (Option<&Packing>, Option<&Mix>, f64),
         (time, amount): (f64, f64),
     ) {
-        let Some(carried) = carried.filter(|_| turbid > 0.0) else {
-            return;
-        };
-        let packing = if let Some(packing) = &mut self.packing {
-            packing
-        } else {
-            let packing = Packing::new(
-                carried,
-                sloshed.vessel,
-                sloshed.full,
-                None,
-                0.0,
-                (&(sloshed.frame)(time), &sloshed.pull(time)),
-            );
-            self.take_up(sloshed.vessel, packing, Some(carried.clone()))
-        };
-        packing.join(turbid, amount);
+        for (carried, turbid) in clouded(giver, turbid, scale).filter(|&(_, turbid)| turbid > 0.0) {
+            let packing = self.packing.get_or_insert_with(|| {
+                Packing::new(
+                    &[],
+                    sloshed.vessel,
+                    sloshed.full,
+                    None,
+                    0.0,
+                    (&(sloshed.frame)(time), &sloshed.pull(time)),
+                )
+            });
+            if packing.join(carried, turbid, amount) {
+                self.pad(sloshed.vessel);
+            }
+        }
+    }
+}
+
+/// Each solid `packing` holds with the area of the liquid turbid with it, its share `turbid`
+/// gives times `area`, none when either is absent.
+fn clouded<'p>(
+    packing: Option<&'p Packing>,
+    turbid: Option<&'p Mix>,
+    area: f64,
+) -> impl Iterator<Item = (&'p Carried, f64)> {
+    packing
+        .into_iter()
+        .flat_map(Packing::carried)
+        .zip(turbid.into_iter().flat_map(|shares| shares.iter()))
+        .map(move |(carried, &share)| (carried, share * area))
+}
+
+/// `areas` as shares of `whole`, absent when `areas` is.
+fn shares(areas: Option<Mix>, whole: f64) -> Option<Mix> {
+    areas.map(|mut areas| {
+        reshare(&mut areas, |_, area| area / whole);
+        areas
+    })
+}
+
+/// Sets each share of `mix` to what `share` gives for its index and itself, in place unless
+/// another holds `mix`.
+fn reshare(mix: &mut Mix, share: impl Fn(usize, f64) -> f64) {
+    match Mix::get_mut(mix) {
+        Some(held) => {
+            for (index, value) in held.iter_mut().enumerate() {
+                *value = share(index, *value);
+            }
+        }
+        None => {
+            *mix = mix
+                .iter()
+                .enumerate()
+                .map(|(index, &value)| share(index, value))
+                .collect();
+        }
     }
 }
 
@@ -549,10 +636,13 @@ struct Parcel {
     velocity: Point,
     /// Area in scene units.
     amount: f64,
-    /// Share of it that is turbid with the solid the vessel it left carries.
-    turbid: f64,
+    /// Share of it turbid with each solid the vessel it left carries, absent when that carries
+    /// none.
+    turbid: Option<Mix>,
     /// Share of each paint of the flow in it.
     mix: Mix,
+    /// Share of it each extract of the flow takes.
+    tinted: Mix,
     /// Vessel whose opening it fell in through, which it joins once it reaches the liquid or a
     /// wall.
     inside: Option<usize>,
@@ -788,6 +878,9 @@ impl Sloshed<'_> {
 pub(crate) struct Flow {
     /// Each paint a liquid stepped on holds at the start, each once.
     paints: Vec<String>,
+    /// Each paint of an extract a liquid stepped on holds at the start or its grains deepen,
+    /// each once.
+    tinted: Vec<String>,
     held: Vec<Held>,
     parcels: Vec<Parcel>,
     falling: Falling,
@@ -804,16 +897,39 @@ impl Flow {
     pub(crate) fn new(vessels: &[Sloshed<'_>], first: f64, instants: usize) -> Self {
         let mut paints: Vec<String> = Vec::new();
         for paint in vessels.iter().flat_map(|sloshed| {
-            core::iter::once(sloshed.paint)
-                .chain(sloshed.mixed.iter().map(|mixed| mixed.paint.as_str()))
+            core::iter::once(sloshed.paint).chain(
+                sloshed
+                    .liquid
+                    .mixed
+                    .iter()
+                    .map(|mixed| mixed.paint.as_str()),
+            )
         }) {
             if !paints.iter().any(|known| known == paint) {
                 paints.push(paint.to_owned());
             }
         }
+        let mut tinted: Vec<String> = Vec::new();
+        for paint in vessels.iter().flat_map(|sloshed| {
+            let liquid = sloshed.liquid;
+            liquid
+                .extracts
+                .iter()
+                .map(|extract| extract.paint.as_str())
+                .chain(
+                    liquid
+                        .carries
+                        .iter()
+                        .filter_map(|carried| carried.takes_up.as_ref()?.tint.as_deref()),
+                )
+        }) {
+            if !tinted.iter().any(|known| known == paint) {
+                tinted.push(paint.to_owned());
+            }
+        }
         let mut held: Vec<Held> = vessels
             .iter()
-            .map(|sloshed| Held::new(sloshed, first, instants, &paints))
+            .map(|sloshed| Held::new(sloshed, first, instants, (&paints, &tinted)))
             .collect();
         let mut parcels = Vec::new();
         succeed(vessels, &mut held, &mut parcels, (f64::NEG_INFINITY, first));
@@ -823,6 +939,7 @@ impl Flow {
         }
         Self {
             paints,
+            tinted,
             held,
             parcels,
             falling: Falling::default(),
@@ -894,18 +1011,19 @@ impl Flow {
 
     /// How the liquid of `vessels[index]` moves and what it holds at `time`.
     pub(crate) fn state(&mut self, vessels: &[Sloshed<'_>], index: usize, time: f64) -> Moment {
-        self.held[index].state(&vessels[index], time)
+        self.held[index].state(&vessels[index], time, &self.tinted)
     }
 
     /// Corners in the scene of a polygon whose overlap with the inside is the liquid of
     /// `vessels[index]` now, with the unit vector in the scene from its straight surface into it,
     /// absent unless its container speeds up, other than by whirling, by more than the share of
-    /// the pull of gravity its uptake states, or one of the centres `moving` in the scene of the
-    /// bodies moving through it faster than its uptake states lies in it.
+    /// the pull of gravity `uptake` states, or one of the centres `moving` in the scene of the
+    /// bodies moving through it faster than that uptake states lies in it.
     pub(crate) fn uptake(
         &mut self,
         vessels: &[Sloshed<'_>],
         index: usize,
+        uptake: &Uptake,
         moving: &[Point],
     ) -> Option<(Vec<Point>, Point)> {
         let (sloshed, held, time) = (&vessels[index], &mut self.held[index], self.time);
@@ -913,8 +1031,7 @@ impl Flow {
             return None;
         }
         let speeding = sloshed.speeding(time);
-        let shaken = libm::hypot(speeding.x, speeding.y)
-            > sloshed.liquid.takes_up.as_ref()?.shaking * sloshed.liquid.gravity;
+        let shaken = libm::hypot(speeding.x, speeding.y) > uptake.shaking * sloshed.liquid.gravity;
         if !shaken && moving.is_empty() {
             return None;
         }
@@ -935,20 +1052,46 @@ impl Flow {
         Some((covering, Point::new(cos, sin)))
     }
 
-    /// Stirs `area` in the scene of a solid into the liquid of `vessels[index]` now, deepening
-    /// its extract, unless the solid or the extract would then take all of the liquid over the
-    /// pellet, giving whether the solid went in.
-    pub(crate) fn take_in(&mut self, vessels: &[Sloshed<'_>], index: usize, area: f64) -> bool {
+    /// Stirs `area` in the scene of its `solid`th solid into the liquid of `vessels[index]` now,
+    /// deepening the extract that solid's uptake tints, unless the solid or the extract would
+    /// then take all of the liquid over the pellet, giving whether the solid went in.
+    pub(crate) fn take_in(
+        &mut self,
+        vessels: &[Sloshed<'_>],
+        (index, solid): (usize, usize),
+        area: f64,
+    ) -> bool {
         let (sloshed, held) = (&vessels[index], &mut self.held[index]);
         let amount = held.amount(sloshed, self.time);
-        held.packing
+        let tint = sloshed.liquid.carries[solid]
+            .takes_up
+            .as_ref()
+            .and_then(|uptake| uptake.tint.as_ref())
+            .map(|paint| {
+                self.tinted
+                    .iter()
+                    .position(|known| known == paint)
+                    .expect("the extracts of the flow hold the tint of every uptake")
+            });
+        let mut share = tint.map(|tint| held.tinted[tint]);
+        let took = held
+            .packing
             .as_mut()
             .expect("a liquid that takes up grains carries a solid")
             .take_in(
                 amount,
-                area / (sloshed.frame)(self.time).determinant().abs(),
-                held.extract.as_mut(),
-            )
+                (solid, area / (sloshed.frame)(self.time).determinant().abs()),
+                share.as_mut(),
+            );
+        if let (true, Some(tint), Some(share)) = (took, tint, share) {
+            reshare(
+                &mut held.tinted,
+                |index, held| {
+                    if index == tint { share } else { held }
+                },
+            );
+        }
+        took
     }
 
     /// Area the liquid of `vessels[index]` and the bodies last noted lying in it take now, in
@@ -1037,8 +1180,7 @@ impl Flow {
                 .push(shape.map(|shape| held.instant(sloshed, &shape, until)));
             held.amounts
                 .push(libm::fminimum_num(amount, sloshed.vessel.capacity()));
-            held.tints
-                .push(held.extract.as_ref().map_or(0.0, |extract| extract.share));
+            held.tints.push(held.tinted.clone());
             held.settle(sloshed, amount);
             held.mixes.push(held.mix.clone());
             held.streams.push(spine(
@@ -1055,12 +1197,14 @@ impl Flow {
     pub(crate) fn finish(self, vessels: &[Sloshed<'_>]) -> Vec<Sloshing> {
         let Self {
             paints,
+            tinted,
             held,
             parcels,
             time,
             ..
         } = self;
         let paints: std::rc::Rc<[String]> = paints.into();
+        let tinted: std::rc::Rc<[String]> = tinted.into();
         vessels
             .iter()
             .zip(held)
@@ -1081,11 +1225,17 @@ impl Flow {
                     spilled: held.spilled,
                     falling: parcels.iter().any(|parcel| parcel.source == source),
                     short: held.short,
-                    tints: if held.extract.is_some() {
+                    tints: if held
+                        .tints
+                        .iter()
+                        .flat_map(|tint| tint.iter())
+                        .any(|&share| share > 0.0)
+                    {
                         held.tints
                     } else {
                         Vec::new()
                     },
+                    tinted: std::rc::Rc::clone(&tinted),
                     paints: std::rc::Rc::clone(&paints),
                     paint: held.paint,
                     mixes: if held.mixes.iter().any(|mix| mix[held.paint] < 1.0 - 1e-9) {
@@ -1093,12 +1243,7 @@ impl Flow {
                     } else {
                         Vec::new()
                     },
-                    ..Sloshing::new(
-                        held.instants,
-                        end,
-                        (carried, held.extract),
-                        (held.initial, sediment),
-                    )
+                    ..Sloshing::new(held.instants, end, carried, (held.initial, sediment))
                 }
             })
             .collect()
@@ -1156,8 +1301,9 @@ fn slosh(
                 position: outflow.position,
                 velocity: outflow.velocity,
                 amount: outflow.amount,
-                turbid: turbid / outflow.taken,
+                turbid: shares(turbid, outflow.taken),
                 mix: held.mix.clone(),
+                tinted: held.tinted.clone(),
                 inside: None,
             });
         }
@@ -1201,12 +1347,12 @@ fn succeed(
         later.motion = earlier.motion.clone();
         later.flowed = earlier.amount(&vessels[previous], time) - (sloshed.amount)(time);
         later.moved |= earlier.moved;
-        later.extract = earlier.extract.clone();
+        later.tinted = earlier.tinted.clone();
         later.paints.clone_from(&earlier.paints);
         later.mix = earlier.mix.clone();
         if let Some(packing) = &earlier.packing {
             later.initial = Some(packing.sediment());
-            later.take_up(sloshed.vessel, packing.clone(), earlier.carried.clone());
+            later.take_up(sloshed.vessel, packing.clone());
         }
         for parcel in parcels.iter_mut() {
             if parcel.source == previous {
@@ -1255,13 +1401,13 @@ fn exchange(
                 giver.moved = true;
                 taker.flowed -= (want - got) / scale;
                 let amount = taker.amount(sloshed, time + step);
-                taker.gain(sloshed, got / scale, &giver.mix, amount);
-                taker.join(
-                    sloshed,
-                    giver.carried.as_ref(),
-                    turbid * source_scale / scale,
-                    (time, amount),
+                taker.gain(sloshed, got / scale, (&giver.mix, &giver.tinted), amount);
+                let came = (
+                    giver.packing.as_ref(),
+                    turbid.as_ref(),
+                    source_scale / scale,
                 );
+                taker.join(sloshed, came, (time, amount));
                 got
             } else {
                 held[index].flowed -= want / scale;
@@ -1285,15 +1431,15 @@ fn exchange(
                     taker.gain(
                         &vessels[target],
                         out * scale / target_scale,
-                        &giver.mix,
+                        (&giver.mix, &giver.tinted),
                         amount,
                     );
-                    taker.join(
-                        &vessels[target],
-                        giver.carried.as_ref(),
-                        turbid * scale / target_scale,
-                        (time, amount),
+                    let came = (
+                        giver.packing.as_ref(),
+                        turbid.as_ref(),
+                        scale / target_scale,
                     );
+                    taker.join(&vessels[target], came, (time, amount));
                 } else {
                     let depth = held[index]
                         .shape(sloshed, time, actual)
@@ -1312,8 +1458,9 @@ fn exchange(
                             sloshed.moving(tool.tip, time),
                         ),
                         amount: out * scale,
-                        turbid: turbid / out,
+                        turbid: shares(turbid, out),
                         mix: held[index].mix.clone(),
+                        tinted: held[index].tinted.clone(),
                         inside: None,
                     });
                 }
@@ -1487,28 +1634,12 @@ fn fall(
             let reached = surfaced || landed.is_some();
             if reached {
                 let moving = local.map_or_else(Point::default, |local| sloshed.moving(local, time));
-                let relative = minus(parcel.velocity, moving);
-                let (giver, taker) = both(held, parcel.source, index);
-                let mass = vessels[parcel.source].liquid.density * parcel.amount;
-                if let Some(landed) = landed {
-                    struck.push((landed, parcel.position, scaled(relative, STIRRING * mass)));
-                } else {
-                    taker.pushes.push(parcel.splash(
-                        (mass, sloshed.liquid.gravity),
-                        relative,
-                        receiver.depth(),
-                        (time, step),
-                    ));
-                }
-                taker.flowed += parcel.amount / receiver.scale;
-                taker.moved = true;
-                let amount = taker.holds(receiver.keyed);
-                taker.gain(sloshed, parcel.amount / receiver.scale, &parcel.mix, amount);
-                taker.join(
-                    sloshed,
-                    giver.carried.as_ref(),
-                    parcel.amount * parcel.turbid / receiver.scale,
-                    (time, amount),
+                land(
+                    (vessels, held),
+                    parcel,
+                    (index, receiver, minus(parcel.velocity, moving)),
+                    (landed, struck),
+                    (time, step),
                 );
             }
             return !reached;
@@ -1526,6 +1657,49 @@ fn fall(
         }
         !gone
     });
+}
+
+/// Joins `parcel`, moving at `relative` to the liquid of the `index`th of `vessels` it reached
+/// through `receiver`, to that liquid at `time` after `step`. Landing on what `landed` names
+/// there, it strikes it into `struck`, and otherwise it splashes the liquid.
+fn land(
+    (vessels, held): (&[Sloshed<'_>], &mut [Held]),
+    parcel: &Parcel,
+    (index, receiver, relative): (usize, &Receiving, Point),
+    (landed, struck): (Option<Landing>, &mut Vec<(Landing, Point, Point)>),
+    (time, step): (f64, f64),
+) {
+    let sloshed = &vessels[index];
+    let (giver, taker) = both(held, parcel.source, index);
+    let mass = vessels[parcel.source].liquid.density * parcel.amount;
+    if let Some(landed) = landed {
+        struck.push((landed, parcel.position, scaled(relative, STIRRING * mass)));
+    } else {
+        taker.pushes.push(parcel.splash(
+            (mass, sloshed.liquid.gravity),
+            relative,
+            receiver.depth(),
+            (time, step),
+        ));
+    }
+    taker.flowed += parcel.amount / receiver.scale;
+    taker.moved = true;
+    let amount = taker.holds(receiver.keyed);
+    taker.gain(
+        sloshed,
+        parcel.amount / receiver.scale,
+        (&parcel.mix, &parcel.tinted),
+        amount,
+    );
+    taker.join(
+        sloshed,
+        (
+            giver.packing.as_ref(),
+            parcel.turbid.as_ref(),
+            parcel.amount / receiver.scale,
+        ),
+        (time, amount),
+    );
 }
 
 /// Whether `newer` left right after `older` and lies near enough to it for the stream to run

@@ -55,16 +55,13 @@ pub struct Liquid {
     /// the walls. At 0 it climbs them as water does clean glass, and past a quarter turn it dips
     /// at them as mercury does.
     pub contact: f64,
-    /// Solid it carries afloat, none for a clear liquid.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub carries: Option<Carried>,
-    /// Mass of grains in its container it takes up into the solid it carries while stirred, none
-    /// when it takes up nothing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub takes_up: Option<Uptake>,
-    /// What the solid it took up gave it, tinting all of it, none for a liquid in its own paint.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extract: Option<Extract>,
+    /// Solids it carries afloat, each in its own paint, none for a clear liquid.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub carries: Vec<Carried>,
+    /// Tints over all of it, each in its own paint, given by the solids it or the liquids poured
+    /// into it took up, none for a liquid in its own paint.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<Extract>,
     /// Liquids of other paints than its container's it holds when the scene starts, none when
     /// all of it is in its container's paint.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -82,24 +79,24 @@ impl Default for Liquid {
             drag: 10.0,
             capillary: 0.0,
             contact: 0.0,
-            carries: None,
-            takes_up: None,
-            extract: None,
+            carries: Vec::new(),
+            extracts: Vec::new(),
             mixed: Vec::new(),
         }
     }
 }
 
 impl Liquid {
-    /// Checks the liquid's settings, the solid it carries, what it takes up and its extract.
+    /// Checks the liquid's settings, the solids it carries, what they take up and its extracts.
     ///
     /// # Errors
     ///
-    /// Returns [`LiquidError`] for a nonfinite or out-of-range setting, a share of the solid
-    /// outside 0 up to but not including 1, a negative or nonfinite sedimentation coefficient, a
-    /// mass taken up while it carries no solid, a negative or nonfinite setting of what it takes
-    /// up, a share of its extract outside 0 up to but not including 1, or a share of a liquid
-    /// mixed in outside 0 to 1 or shares of those adding up to more than 1.
+    /// Returns [`LiquidError`] for a nonfinite or out-of-range setting, a share of a solid
+    /// outside 0 up to but not including 1, a negative or nonfinite sedimentation coefficient,
+    /// two solids in one paint, a negative or nonfinite setting of what a solid takes up, two
+    /// solids taking up one mass, a share of an extract outside 0 up to but not including 1, two
+    /// extracts in one paint, or a share of a liquid mixed in outside 0 to 1 or shares of those
+    /// adding up to more than 1.
     pub fn check(&self) -> Result<(), LiquidError> {
         for (setting, value, in_range) in [
             ("gravity", self.gravity, true),
@@ -114,17 +111,26 @@ impl Liquid {
                 return Err(LiquidError::OutOfRange { setting, value });
             }
         }
-        if let Some(carried) = &self.carries {
+        for (index, carried) in self.carries.iter().enumerate() {
             if !(0.0..1.0).contains(&carried.share) {
                 return Err(LiquidError::Share(carried.share));
             }
             if !carried.sedimentation.is_finite() || carried.sedimentation < 0.0 {
                 return Err(LiquidError::Sedimentation(carried.sedimentation));
             }
-        }
-        if let Some(uptake) = &self.takes_up {
-            if self.carries.is_none() {
-                return Err(LiquidError::Uncarried);
+            let earlier = &self.carries[..index];
+            if earlier.iter().any(|earlier| earlier.paint == carried.paint) {
+                return Err(LiquidError::Solids(carried.paint.clone()));
+            }
+            let Some(uptake) = &carried.takes_up else {
+                continue;
+            };
+            if earlier
+                .iter()
+                .filter_map(|earlier| earlier.takes_up.as_ref())
+                .any(|earlier| earlier.mass == uptake.mass)
+            {
+                return Err(LiquidError::Masses(uptake.mass.clone()));
             }
             for (setting, value) in [
                 ("seconds", uptake.seconds),
@@ -136,10 +142,16 @@ impl Liquid {
                 }
             }
         }
-        if let Some(extract) = &self.extract
-            && !(0.0..1.0).contains(&extract.share)
-        {
-            return Err(LiquidError::Extract(extract.share));
+        for (index, extract) in self.extracts.iter().enumerate() {
+            if !(0.0..1.0).contains(&extract.share) {
+                return Err(LiquidError::Extract(extract.share));
+            }
+            if self.extracts[..index]
+                .iter()
+                .any(|earlier| earlier.paint == extract.paint)
+            {
+                return Err(LiquidError::Extracts(extract.paint.clone()));
+            }
         }
         let mut total = 0.0;
         for mixed in &self.mixed {
@@ -166,11 +178,12 @@ pub(crate) fn veil(share: f64) -> f64 {
     share.sqrt()
 }
 
-/// A solid a liquid carries afloat, sinking through it under the pull into a pellet.
+/// A solid a liquid carries afloat, sinking through it under the pull into its layer of the
+/// pellet, which lies under the layers of the solids sinking slower.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Carried {
-    /// Share of the liquid's amount the solid takes, from 0 up to but not including 1.
+    /// Share of the liquid it is afloat in the solid takes, from 0 up to but not including 1.
     pub share: f64,
     /// Speed it sinks at in scene units per second under a pull of one scene unit per second
     /// squared, in seconds as a sedimentation coefficient is.
@@ -178,11 +191,15 @@ pub struct Carried {
     /// Paint of the solid, such as `slot:powder`. It packs in this paint and veils the liquid
     /// it is afloat in.
     pub paint: String,
+    /// Mass of grains in the liquid's container it takes up while stirred, none when it takes up
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes_up: Option<Uptake>,
 }
 
-/// A mass of grains a liquid takes up into the solid it carries, grain by grain from the top of
-/// the heap down while the liquid is stirred, by its container shaken or by bodies moving through
-/// it as hard as it states. A grain counts its stirring only while no grain of the mass under the
+/// A mass of grains a solid a liquid carries takes up, grain by grain from the top of the heap
+/// down while the liquid is stirred, by its container shaken or by bodies moving through it as
+/// hard as it states. A grain counts its stirring only while no grain of the mass under the
 /// liquid lies over it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,9 +215,14 @@ pub struct Uptake {
     /// Speed in scene units per second past which a body whose centre lies under the surface,
     /// moving through the liquid against its container, stirs it.
     pub stirring: f64,
+    /// Paint of the extract each grain taken up deepens, which the liquid gains at share 0 when
+    /// it holds none in that paint, none when the grains tint nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
 }
 
-/// What a solid a liquid took up gave it, tinting all of it in one paint.
+/// What a solid a liquid took up gave it, tinting all of it in one paint. Liquid coming in
+/// thins it and brings its own, each by its amount.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Extract {
@@ -239,9 +261,12 @@ pub enum LiquidError {
     /// The solid sinks at a negative or unbounded speed.
     #[error("its liquid carries a solid of sedimentation coefficient {0}, negative or not finite")]
     Sedimentation(f64),
-    /// The liquid takes up a mass while it carries no solid to take it into.
-    #[error("its liquid takes up a mass of grains though it carries no solid")]
-    Uncarried,
+    /// Two solids are in the paint it names.
+    #[error("its liquid carries two solids painted `{0}`")]
+    Solids(String),
+    /// Two solids take up the mass it names.
+    #[error("its liquid carries two solids taking up `{0}`")]
+    Masses(String),
     /// A setting of what the liquid takes up is negative or unbounded.
     #[error("its liquid takes up grains at a {setting} of {value}, negative or not finite")]
     Uptake {
@@ -256,6 +281,9 @@ pub enum LiquidError {
     /// The extract takes a share outside 0 up to but not including 1.
     #[error("its liquid holds an extract of share {0} outside 0 up to but not including 1")]
     Extract(f64),
+    /// Two extracts are in the paint it names.
+    #[error("its liquid holds two extracts painted `{0}`")]
+    Extracts(String),
     /// A liquid mixed in takes a share outside 0 to 1.
     #[error("its liquid mixes in a share {0} outside 0 to 1")]
     Mixed(f64),
@@ -264,15 +292,13 @@ pub enum LiquidError {
     Mixes(f64),
 }
 
-/// Where the solid a liquid carries lies at one instant, by default none of it packed or afloat
-/// and packing towards the floor.
+/// Where the solids a liquid carries lie at one instant, by default packing towards the floor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sediment {
-    /// Area packed into the pellet, as a share of the liquid its container holds when full.
-    pub pellet: f64,
-    /// Area of the liquid the solid is still afloat in, as the same share.
-    pub afloat: f64,
+    /// Where each solid lies, in the order the liquid carries them, one stated nowhere afloat in
+    /// all of the liquid with none of it packed.
+    pub layers: Vec<Deposit>,
     /// Angle in radians, in the container's units, of the direction from the liquid into the
     /// pellet.
     pub towards: f64,
@@ -281,24 +307,37 @@ pub struct Sediment {
 impl Default for Sediment {
     fn default() -> Self {
         Self {
-            pellet: 0.0,
-            afloat: 0.0,
+            layers: Vec::new(),
             towards: FRAC_PI_2,
         }
     }
 }
 
 impl Sediment {
-    /// Whether `other` holds as much pellet and as much turbid liquid within a hundredth of the
-    /// full liquid, its pellet packed the same way within half a degree.
+    /// Whether `other` holds as much of each solid packed and as much turbid liquid of each
+    /// within a hundredth of the full liquid, its pellet packed the same way within half a
+    /// degree.
     #[must_use]
     pub fn close(&self, other: &Self) -> bool {
-        let near = |first: f64, second: f64, within: f64| (first - second).abs() <= within;
-        near(self.pellet, other.pellet, 0.01)
-            && near(self.afloat, other.afloat, 0.01)
-            && (libm::fmaximum_num(self.pellet, other.pellet) < 0.01
+        let near = |first: f64, second: f64| (first - second).abs() <= 0.01;
+        let packed = |sediment: &Self| sediment.layers.iter().map(|layer| layer.pellet).sum();
+        self.layers.len() == other.layers.len()
+            && self.layers.iter().zip(&other.layers).all(|(mine, theirs)| {
+                near(mine.pellet, theirs.pellet) && near(mine.afloat, theirs.afloat)
+            })
+            && (libm::fmaximum_num(packed(self), packed(other)) < 0.01
                 || wrapped(self.towards - other.towards).abs() <= 0.5_f64.to_radians())
     }
+}
+
+/// Where one solid a liquid carries lies at one instant, by default none of it packed or afloat.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Deposit {
+    /// Area of its layer of the pellet, as a share of the liquid its container holds when full.
+    pub pellet: f64,
+    /// Area of the liquid it is still afloat in, as the same share.
+    pub afloat: f64,
 }
 
 const STEP: f64 = 1.0 / 600.0;
@@ -805,15 +844,15 @@ impl Surface {
         self.sunk(vessel, 0.0)
     }
 
-    /// Corners of a polygon whose overlap with `vessel` is the turbid part of the liquid `bed`
-    /// lies under, as many as [`Self::outline`] gives. Its top takes the same share of the depth
-    /// of every column between the surface and the floor of the liquid over the pellet, so it
-    /// is the surface while nothing has cleared and lies flat on the floor while nothing is
-    /// afloat.
-    pub(crate) fn turbid(&self, vessel: &Vessel, bed: &Bed) -> Vec<Point> {
+    /// Corners of a polygon whose overlap with `vessel` is the liquid turbid with the solid
+    /// `stratum` of `bed` describes, as many as [`Self::outline`] gives. Its top takes the same
+    /// share of the depth of every column between the surface and the floor of the liquid over
+    /// the pellet, so it is the surface while none of the solid has cleared and lies flat on the
+    /// floor while none is afloat.
+    pub(crate) fn turbid(&self, vessel: &Vessel, bed: &Bed, stratum: &Stratum) -> Vec<Point> {
         let depth = bed.floor - self.level;
         let kept = if depth > f64::EPSILON {
-            (1.0 - bed.front / depth).clamp(0.0, 1.0)
+            (1.0 - stratum.front / depth).clamp(0.0, 1.0)
         } else {
             1.0
         };
@@ -831,7 +870,7 @@ impl Surface {
                 .collect(),
             dry: self.dry,
         }
-        .sunk(vessel, bed.front)
+        .sunk(vessel, stratum.front)
     }
 
     /// [`Self::outline`] with the surface moved `sunk` further into the liquid.
@@ -889,54 +928,83 @@ impl Surface {
     }
 }
 
-/// Where the solid a liquid carries lies at one instant, in the units of its vessel.
+/// Where the solids a liquid carries lie at one instant, in the units of its vessel.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Bed {
     /// Unit vector from the liquid into the pellet.
     towards: Point,
-    /// `point · towards` of the top of the pellet.
-    level: f64,
-    /// Distance below the straight surface of the line between the clear liquid and the turbid
-    /// one.
-    front: f64,
     /// `point · normal` of the deepest point of the liquid over the pellet, along the normal of
     /// the surface.
     floor: f64,
-    /// Share of the turbid liquid the solid takes.
+    /// Where each solid lies, in the order the liquid carries them.
+    pub(crate) strata: Vec<Stratum>,
+}
+
+/// Where one solid a liquid carries lies at one instant, in the units of its vessel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stratum {
+    /// `point · towards` of the top of its layer of the pellet.
+    top: f64,
+    /// `point · towards` of the bottom of its layer of the pellet, absent for the lowest, which
+    /// reaches past the vessel.
+    bottom: Option<f64>,
+    /// Distance below the straight surface of the line between the liquid clear of it and the
+    /// liquid it is afloat in.
+    front: f64,
+    /// Share of the liquid it is afloat in the solid takes.
     share: f64,
 }
 
 impl Bed {
-    /// Corners of a polygon whose overlap with `vessel` is the pellet, four at every instant.
-    pub(crate) fn pellet(&self, vessel: &Vessel) -> Vec<Point> {
+    /// Corners of a polygon whose overlap with `vessel` is the layer of the pellet `stratum`
+    /// gives, four at every instant.
+    pub(crate) fn pellet(&self, vessel: &Vessel, stratum: &Stratum) -> Vec<Point> {
         let towards = self.towards;
         let along = Point::new(towards.y, -towards.x);
         let (first, last) = extent(vessel.outline.iter().copied(), along);
-        let (_, deepest) = extent(vessel.outline.iter().copied(), towards);
         let pad = 1.0 + (last - first) * 0.05;
+        let bottom = stratum
+            .bottom
+            .unwrap_or_else(|| extent(vessel.outline.iter().copied(), towards).1 + pad);
         vec![
-            placed(towards, first - pad, self.level),
-            placed(towards, last + pad, self.level),
-            placed(towards, last + pad, deepest + pad),
-            placed(towards, first - pad, deepest + pad),
+            placed(towards, first - pad, stratum.top),
+            placed(towards, last + pad, stratum.top),
+            placed(towards, last + pad, bottom),
+            placed(towards, first - pad, bottom),
         ]
     }
 
-    /// Opacity of the veil of the solid's paint over the turbid liquid.
-    pub(crate) fn veil(&self) -> f64 {
-        veil(self.share)
-    }
-
-    /// Where no solid lies under `surface` in `vessel`, nothing packed and nothing afloat.
+    /// Where no solid lies under `surface` in `vessel`.
     pub(crate) fn clear(vessel: &Vessel, surface: &Surface) -> Self {
-        let level = extent(vessel.outline.iter().copied(), surface.normal).1;
         Self {
             towards: surface.normal,
-            level,
-            front: libm::fmaximum_num(level - surface.level, 0.0),
-            floor: level,
-            share: 0.0,
+            floor: extent(vessel.outline.iter().copied(), surface.normal).1,
+            strata: Vec::new(),
         }
+    }
+
+    /// Adds a solid lying under `surface` in `vessel` with nothing of it packed and nothing
+    /// afloat, on top of the pellet.
+    pub(crate) fn clear_stratum(&mut self, vessel: &Vessel, surface: &Surface) {
+        let top = self
+            .strata
+            .iter()
+            .map(|stratum| stratum.top)
+            .reduce(libm::fminimum_num)
+            .unwrap_or_else(|| extent(vessel.outline.iter().copied(), self.towards).1);
+        self.strata.push(Stratum {
+            top,
+            bottom: Some(top),
+            front: libm::fmaximum_num(self.floor - surface.level, 0.0),
+            share: 0.0,
+        });
+    }
+}
+
+impl Stratum {
+    /// Opacity of the veil of the solid's paint over the liquid it is afloat in.
+    pub(crate) fn veil(&self) -> f64 {
+        veil(self.share)
     }
 }
 
@@ -1012,7 +1080,7 @@ impl Swing {
     }
 }
 
-/// The surface of a liquid at one instant, and where the solid it carries lies under it, absent
+/// The surface of a liquid at one instant, and where the solids it carries lie under it, absent
 /// when it carries none.
 pub(crate) type Instant = (Surface, Option<Bed>);
 
@@ -1021,12 +1089,12 @@ pub(crate) type Instant = (Surface, Option<Bed>);
 pub(crate) struct Moment {
     /// How it moves, absent when it lies still.
     pub(crate) swing: Option<Swing>,
-    /// Where the solid it carries lies, absent when it carries none.
+    /// Where the solids it carries lie, absent when it carries none.
     pub(crate) sediment: Option<Sediment>,
-    /// The solid it carries, absent when it carries none.
-    pub(crate) carries: Option<Carried>,
-    /// What the solid it took up gave it, absent when nothing did.
-    pub(crate) extract: Option<Extract>,
+    /// The solids it carries, none for a clear liquid.
+    pub(crate) carries: Vec<Carried>,
+    /// The tints over it, none while it is in its own paint.
+    pub(crate) extracts: Vec<Extract>,
 }
 
 /// What the liquid of one vessel does at the instants asked for.
@@ -1035,17 +1103,17 @@ pub(crate) struct Sloshing {
     /// One surface per instant, an instant whose frame leaves the vessel no area taking the
     /// surface of the one before, or of the first with an area, none when no instant has one.
     pub(crate) surfaces: Vec<Surface>,
-    /// Where the solid the liquid carries lies at the instant of each of `surfaces`, none when it
-    /// never carries one.
+    /// Where the solids the liquid carries lie at the instant of each of `surfaces`, each bed
+    /// holding as many as it carries after the last instant, none when it never carries one.
     pub(crate) beds: Vec<Bed>,
-    /// The solid the liquid carries after the last instant, absent when it carries none.
-    pub(crate) carried: Option<Carried>,
+    /// The solids the liquid carries after the last instant.
+    pub(crate) carried: Vec<Carried>,
     /// How the liquid moves after the last instant, absent when it lies still.
     pub(crate) end: Option<Swing>,
-    /// Where the solid the liquid carries lies at the first instant, absent when it carries none
+    /// Where the solids the liquid carries lie at the first instant, absent when it carries none
     /// then.
     pub(crate) initial: Option<Sediment>,
-    /// Where the solid the liquid carries lies after the last instant, absent when it carries
+    /// Where the solids the liquid carries lie after the last instant, absent when it carries
     /// none.
     pub(crate) sediment: Option<Sediment>,
     /// Area of the liquid at each instant, in the vessel's units.
@@ -1063,12 +1131,11 @@ pub(crate) struct Sloshing {
     /// When the tool first and last drew up or let out less than its amount asks, absent when
     /// it never did or is no tool.
     pub(crate) short: Option<(f64, f64)>,
-    /// What the solid the liquid took up gave it after the last instant, absent when nothing
-    /// did.
-    pub(crate) extract: Option<Extract>,
-    /// Share of the extract at the instant of each of `surfaces`, none when it holds the share
-    /// of `extract` throughout.
-    pub(crate) tints: Vec<f64>,
+    /// Paints of the extracts of the liquids moved at once.
+    pub(crate) tinted: std::rc::Rc<[String]>,
+    /// Share of each of `tinted` in the liquid at the instant of each of `surfaces`, none when
+    /// it is in no tint throughout.
+    pub(crate) tints: Vec<Mix>,
     /// Paints of the liquids moved at once.
     pub(crate) paints: std::rc::Rc<[String]>,
     /// Index among `paints` of the paint of its container.
@@ -1082,14 +1149,14 @@ pub(crate) struct Sloshing {
 pub(crate) type Mix = std::rc::Rc<[f64]>;
 
 impl Sloshing {
-    /// The surface and where the solid lies at each instant of `instants`, each instant without
+    /// The surface and where the solids lie at each instant of `instants`, each instant without
     /// them taking the one before, or the first present, with how the liquid moves after the
-    /// last, `end`, the solid it `carried` and where that lies at the first instant and after the
-    /// last, and what gave it its unchanging `extract`, with nothing coming in or leaving.
+    /// last, `end`, the solids it `carried` and where those lie at the first instant and after
+    /// the last, with nothing coming in or leaving and no tint.
     pub(crate) fn new(
         instants: Vec<Option<Instant>>,
         end: Option<Swing>,
-        (carried, extract): (Option<Carried>, Option<Extract>),
+        carried: Vec<Carried>,
         (initial, sediment): (Option<Sediment>, Option<Sediment>),
     ) -> Self {
         let mut held = instants.iter().flatten().next().cloned();
@@ -1119,7 +1186,7 @@ impl Sloshing {
             spilled: None,
             falling: false,
             short: None,
-            extract,
+            tinted: std::rc::Rc::new([]),
             tints: Vec::new(),
             paints: std::rc::Rc::new([]),
             paint: 0,
@@ -1147,6 +1214,31 @@ impl Sloshing {
             })
             .collect()
     }
+
+    /// The tints over the liquid at the instant `at` of `surfaces`, none while it holds no
+    /// liquid.
+    pub(crate) fn extracts(&self, at: usize) -> Vec<Extract> {
+        let (Some(shares), Some(&amount)) = (self.tints.get(at), self.amounts.get(at)) else {
+            return Vec::new();
+        };
+        if amount <= 0.0 {
+            return Vec::new();
+        }
+        tinting(&self.tinted, shares)
+    }
+}
+
+/// An extract in each of `paints` that `shares` gives a share above 0.
+pub(crate) fn tinting(paints: &[String], shares: &[f64]) -> Vec<Extract> {
+    paints
+        .iter()
+        .zip(shares)
+        .filter(|&(_, &share)| share > 0.0)
+        .map(|(paint, &share)| Extract {
+            paint: paint.clone(),
+            share,
+        })
+        .collect()
 }
 
 /// What the container does to its liquid at one instant.
@@ -1289,8 +1381,6 @@ pub(crate) struct Sloshed<'a> {
     pub(crate) succeeds: Option<usize>,
     /// Paint of its liquid, and of what its keyed amount adds.
     pub(crate) paint: &'a str,
-    /// Liquids of other paints it holds at the first instant.
-    pub(crate) mixed: &'a [Mixed],
 }
 
 /// Geometry of the liquid under a surface across one direction.
@@ -1805,19 +1895,15 @@ impl Motion {
     }
 }
 
-/// The solid a liquid carries as it sinks, its areas in the units of the vessel.
+/// The solids a liquid carries as they sink, their areas in the units of the vessel.
 #[derive(Debug, Clone)]
 pub(crate) struct Packing {
-    /// Share of the liquid's amount the solid takes.
-    share: f64,
-    /// Sedimentation coefficient of the solid.
-    sedimentation: f64,
+    /// Each solid, in the order the liquid carries them, those it took up last.
+    solids: Vec<Settling>,
     /// Area the vessel holds when full, the unit of every [`Sediment`].
     full: f64,
-    /// Area packed into the pellet.
+    /// Area packed into the pellet by all of them.
     pellet: f64,
-    /// Area of the liquid the solid is still afloat in.
-    afloat: f64,
     /// Sum of each area packed times the unit vector it packed towards.
     packed: Point,
     /// Direction from the liquid into the pellet while nothing has packed.
@@ -1828,38 +1914,51 @@ pub(crate) struct Packing {
     rest: Option<Vessel>,
 }
 
+/// One solid a liquid carries as it sinks, its areas in the units of the vessel.
+#[derive(Debug, Clone)]
+struct Settling {
+    /// The solid at its current share and sedimentation.
+    carried: Carried,
+    /// Area of its layer of the pellet.
+    pellet: f64,
+    /// Area of the liquid it is still afloat in.
+    afloat: f64,
+}
+
 impl Packing {
-    /// `carried` lying in `vessel` as `start` says in shares of `full`, else afloat in all of
-    /// `amount` and set to pack along `pull` in the units `frame` maps to the scene.
+    /// `carried` lying in `vessel` as `start` says in shares of `full`, each it says nothing of
+    /// afloat in all of `amount`, set to pack along `pull` in the units `frame` maps to the
+    /// scene when `start` says nothing.
     pub(crate) fn new(
-        carried: &Carried,
+        carried: &[Carried],
         vessel: &Vessel,
         full: f64,
         start: Option<&Sediment>,
         amount: f64,
         (frame, pull): (&Affine, &Pull),
     ) -> Self {
-        let (pellet, afloat, unpacked) = start.map_or_else(
-            || {
-                let towards =
-                    inward(frame, pull.angle).map_or(Point::new(0.0, 1.0), |(towards, _)| towards);
-                (0.0, amount, towards)
-            },
-            |sediment| {
-                (
-                    sediment.pellet * full,
-                    sediment.afloat * full,
-                    Point::new(libm::cos(sediment.towards), libm::sin(sediment.towards)),
-                )
-            },
+        let unpacked = start.map_or_else(
+            || inward(frame, pull.angle).map_or(Point::new(0.0, 1.0), |(towards, _)| towards),
+            |sediment| Point::new(libm::cos(sediment.towards), libm::sin(sediment.towards)),
         );
+        let solids: Vec<Settling> = carried
+            .iter()
+            .enumerate()
+            .map(|(index, carried)| {
+                let deposit = start.and_then(|sediment| sediment.layers.get(index));
+                Settling {
+                    carried: carried.clone(),
+                    pellet: deposit.map_or(0.0, |deposit| deposit.pellet * full),
+                    afloat: deposit.map_or(amount, |deposit| deposit.afloat * full),
+                }
+            })
+            .collect();
+        let pellet: f64 = solids.iter().map(|solid| solid.pellet).sum();
         let mut packing = Self {
-            share: carried.share,
-            sedimentation: carried.sedimentation,
+            solids,
             full,
             pellet,
-            afloat,
-            packed: Point::new(unpacked.x * pellet, unpacked.y * pellet),
+            packed: scaled(unpacked, pellet),
             unpacked,
             level: 0.0,
             rest: None,
@@ -1877,6 +1976,24 @@ impl Packing {
         }
     }
 
+    /// Indices of the solids from the lowest layer of the pellet up, the faster each sinks the
+    /// lower and of two as fast the one carried first.
+    fn stacked(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.solids.len()).collect();
+        order.sort_by(|&first, &second| {
+            self.solids[second]
+                .carried
+                .sedimentation
+                .total_cmp(&self.solids[first].carried.sedimentation)
+        });
+        order
+    }
+
+    /// The solids at their current shares and sedimentations.
+    pub(crate) fn carried(&self) -> impl Iterator<Item = &Carried> {
+        self.solids.iter().map(|solid| &solid.carried)
+    }
+
     /// The inside over the pellet, `vessel` while the pellet leaves all of it, and the area of
     /// the liquid over the pellet when the container holds `amount`.
     pub(crate) fn over<'v>(&'v self, vessel: &'v Vessel, amount: f64) -> (&'v Vessel, f64) {
@@ -1886,90 +2003,128 @@ impl Packing {
         )
     }
 
-    /// Takes what `amount` falls short of the pellet and the turbid liquid from the turbid liquid,
-    /// then from the pellet, the clear liquid having gone first.
+    /// Takes what `amount` falls short of the pellet and the turbid liquid of each solid from
+    /// that turbid liquid, then from the pellet from its top layer down, the clear liquid having
+    /// gone first.
     pub(crate) fn hold(&mut self, vessel: &Vessel, amount: f64) {
-        let lacking = self.pellet + self.afloat - amount;
+        let free = libm::fmaximum_num(amount - self.pellet, 0.0);
+        for solid in &mut self.solids {
+            solid.afloat = libm::fminimum_num(solid.afloat, free);
+        }
+        let mut lacking = self.pellet - amount;
         if lacking <= 0.0 {
             return;
         }
-        let turbid = libm::fminimum_num(lacking, self.afloat);
-        self.afloat -= turbid;
-        if lacking > turbid {
-            self.pellet = libm::fmaximum_num(self.pellet - (lacking - turbid), 0.0);
-            self.repack(vessel);
+        for index in self.stacked().into_iter().rev() {
+            let layer = &mut self.solids[index].pellet;
+            let taken = libm::fminimum_num(lacking, *layer);
+            *layer -= taken;
+            lacking -= taken;
         }
+        self.repack(vessel);
     }
 
-    /// Whether `at` lies in the turbid liquid of `vessel` under a straight surface across
-    /// `normal`, beside the polygons `displaced`.
+    /// Whether `at` lies in the liquid of `vessel` turbid with the `solid`th solid under a
+    /// straight surface across `normal`, beside the polygons `displaced`.
     pub(crate) fn turbid_at(
         &self,
         vessel: &Vessel,
-        normal: Point,
-        at: Point,
+        (normal, at): (Point, Point),
         displaced: &[Vec<Point>],
+        solid: usize,
     ) -> bool {
-        self.afloat > 0.0
+        let afloat = self.solids[solid].afloat;
+        afloat > 0.0
             && dot(at, normal)
                 >= self
                     .rest
                     .as_ref()
                     .unwrap_or(vessel)
-                    .level(normal, self.afloat, displaced)
+                    .level(normal, afloat, displaced)
     }
 
-    /// Takes `taken` of the liquid holding `amount`, the turbid liquid first when `turbid` and
-    /// else the clear liquid first, giving the area of turbid liquid taken.
-    pub(crate) fn take(&mut self, amount: f64, taken: f64, turbid: bool) -> f64 {
-        let clear = libm::fmaximum_num(amount - self.pellet - self.afloat, 0.0);
-        let cloudy = if turbid { taken } else { taken - clear }.clamp(0.0, self.afloat);
-        self.afloat -= cloudy;
-        cloudy
+    /// Takes `taken` of the liquid holding `amount`, giving the area of the liquid turbid with
+    /// each solid taken. Of each it takes the turbid liquid first when `turbid` says the liquid
+    /// leaves through it and else the clear liquid first.
+    pub(crate) fn take(
+        &mut self,
+        (amount, taken): (f64, f64),
+        turbid: impl Fn(&Self, usize) -> bool,
+    ) -> Mix {
+        (0..self.solids.len())
+            .map(|index| {
+                let through = turbid(self, index);
+                let solid = &mut self.solids[index];
+                let clear = libm::fmaximum_num(amount - self.pellet - solid.afloat, 0.0);
+                let cloudy = if through { taken } else { taken - clear }.clamp(0.0, solid.afloat);
+                solid.afloat -= cloudy;
+                cloudy
+            })
+            .collect()
     }
 
-    /// Adds `turbid` of turbid liquid that came into the liquid now holding `amount`.
-    pub(crate) fn join(&mut self, turbid: f64, amount: f64) {
-        self.afloat = libm::fminimum_num(
-            self.afloat + turbid,
-            libm::fmaximum_num(amount - self.pellet, 0.0),
-        );
+    /// Adds `turbid` of liquid turbid with `carried` that came into the liquid now holding
+    /// `amount`, giving whether it carried no solid of that paint before. One of that paint
+    /// takes its share in the turbid liquid it adds and its sedimentation by the solid it adds,
+    /// and one of another paint joins the solids, taking up nothing.
+    pub(crate) fn join(&mut self, carried: &Carried, turbid: f64, amount: f64) -> bool {
+        let free = libm::fmaximum_num(amount - self.pellet, 0.0);
+        let Some(solid) = self
+            .solids
+            .iter_mut()
+            .find(|solid| solid.carried.paint == carried.paint)
+        else {
+            self.solids.push(Settling {
+                carried: Carried {
+                    takes_up: None,
+                    ..carried.clone()
+                },
+                pellet: 0.0,
+                afloat: libm::fminimum_num(turbid, free),
+            });
+            return true;
+        };
+        let held = solid.carried.share * solid.afloat;
+        let came = carried.share * turbid;
+        if held + came > 0.0 {
+            solid.carried.sedimentation +=
+                (carried.sedimentation - solid.carried.sedimentation) * came / (held + came);
+        }
+        solid.carried.share +=
+            (carried.share - solid.carried.share) * turbid / (solid.afloat + turbid);
+        solid.afloat = libm::fminimum_num(solid.afloat + turbid, free);
+        false
     }
 
-    /// Stirs `solid` of solid into the liquid holding `amount`, turning all of it over the pellet
-    /// turbid and deepening `extract` by the share the solid takes of that, unless the solid or
-    /// the extract would then take all of it, giving whether the solid went in.
+    /// Stirs `area` of the `solid`th solid into the liquid holding `amount`, turning all of it
+    /// over the pellet turbid with that and deepening the share `tint` of an extract by the share
+    /// the solid takes of that, unless the solid or the extract would then take all of it,
+    /// giving whether the solid went in.
     pub(crate) fn take_in(
         &mut self,
         amount: f64,
-        solid: f64,
-        extract: Option<&mut Extract>,
+        (solid, area): (usize, f64),
+        tint: Option<&mut f64>,
     ) -> bool {
         let turbid = amount - self.pellet;
-        let share = (self.share * self.afloat + solid) / turbid;
-        let tinted = extract
-            .as_ref()
-            .map_or(0.0, |extract| extract.share + solid / turbid);
+        let solid = &mut self.solids[solid];
+        let share = (solid.carried.share * solid.afloat + area) / turbid;
+        let tinted = tint.as_ref().map_or(0.0, |tint| **tint + area / turbid);
         if !(turbid > 0.0 && share < 1.0 && tinted < 1.0) {
             return false;
         }
-        if let Some(extract) = extract {
-            extract.share = tinted;
+        if let Some(tint) = tint {
+            *tint = tinted;
         }
-        self.share = share;
-        self.afloat = turbid;
+        solid.carried.share = share;
+        solid.afloat = turbid;
         true
     }
 
-    /// Share of the turbid liquid the solid takes.
-    pub(crate) fn share(&self) -> f64 {
-        self.share
-    }
-
-    /// Sinks the solid for `step` seconds under `pull` through the liquid under `shape` in the
-    /// units `frame` maps to the scene, its front clearing at the width of the inside there, or
-    /// of the surface where the inside gives none, and packing into the pellet. A pull pointing
-    /// out of the liquid through its surface sinks nothing.
+    /// Sinks the solids for `step` seconds under `pull` through the liquid under `shape` in the
+    /// units `frame` maps to the scene, the front of each clearing at the width of the inside
+    /// there, or of the surface where the inside gives none, and packing into the pellet. A pull
+    /// pointing out of the liquid through its surface sinks nothing.
     pub(crate) fn sink(
         &mut self,
         vessel: &Vessel,
@@ -1983,26 +2138,31 @@ impl Packing {
         let (towards, _) = inward(frame, pull.angle)
             .expect("a frame that gives the liquid a shape keeps the plane");
         let rest = self.rest.as_ref().unwrap_or(vessel);
-        let front = rest
-            .chord(shape.normal, rest.level(shape.normal, self.afloat, &[]))
-            .map_or(shape.width, |(low, high)| (high - low) * shape.lengthwise);
-        let clearing = self.sedimentation * pull.strength * front / shape.scale;
-        let cleared = libm::fminimum_num(clearing * step / (1.0 - self.share), self.afloat);
-        if cleared <= 0.0 {
-            return;
+        let mut packed = 0.0;
+        for solid in &mut self.solids {
+            let front = rest
+                .chord(shape.normal, rest.level(shape.normal, solid.afloat, &[]))
+                .map_or(shape.width, |(low, high)| (high - low) * shape.lengthwise);
+            let clearing = solid.carried.sedimentation * pull.strength * front / shape.scale;
+            let cleared =
+                libm::fminimum_num(clearing * step / (1.0 - solid.carried.share), solid.afloat);
+            if cleared <= 0.0 {
+                continue;
+            }
+            solid.afloat -= cleared;
+            let layer = solid.carried.share * cleared;
+            solid.pellet += layer;
+            packed += layer;
         }
-        self.afloat -= cleared;
-        let packed = self.share * cleared;
-        self.pellet += packed;
-        self.packed = Point::new(
-            self.packed.x + towards.x * packed,
-            self.packed.y + towards.y * packed,
-        );
-        self.repack(vessel);
+        if packed > 0.0 {
+            self.packed = plus(self.packed, scaled(towards, packed));
+            self.repack(vessel);
+        }
     }
 
-    /// Solves the top of the pellet and the inside it leaves.
+    /// Solves the area and top of the pellet and the inside it leaves.
     fn repack(&mut self, vessel: &Vessel) {
+        self.pellet = self.solids.iter().map(|solid| solid.pellet).sum();
         let towards = self.towards();
         if self.pellet > 0.0 {
             self.level = vessel.level(towards, self.pellet, &[]);
@@ -2013,28 +2173,59 @@ impl Packing {
         }
     }
 
-    /// Where the solid lies under `surface` in `vessel`, beside the polygons `displaced`.
+    /// Where the solids lie under `surface` in `vessel`, beside the polygons `displaced`.
     pub(crate) fn bed(&self, vessel: &Vessel, surface: &Surface, displaced: &[Vec<Point>]) -> Bed {
+        let towards = self.towards();
         let rest = self.rest.as_ref().unwrap_or(vessel);
+        let mut strata: Vec<Stratum> = self
+            .solids
+            .iter()
+            .map(|solid| Stratum {
+                top: self.level,
+                bottom: None,
+                front: libm::fmaximum_num(
+                    rest.level(surface.normal, solid.afloat, displaced) - surface.level,
+                    0.0,
+                ),
+                share: solid.carried.share,
+            })
+            .collect();
+        let order = self.stacked();
+        let deepest = extent(vessel.outline.iter().copied(), towards).1;
+        let (mut stacked, mut below) = (0.0, None);
+        for (rank, &index) in order.iter().enumerate() {
+            stacked += self.solids[index].pellet;
+            let top = if rank + 1 == order.len() {
+                self.level
+            } else if stacked > 0.0 {
+                vessel.level(towards, stacked, &[])
+            } else {
+                deepest
+            };
+            strata[index].top = top;
+            strata[index].bottom = below;
+            below = Some(top);
+        }
         Bed {
-            towards: self.towards(),
-            level: self.level,
-            front: libm::fmaximum_num(
-                rest.level(surface.normal, self.afloat, displaced) - surface.level,
-                0.0,
-            ),
+            towards,
             floor: extent(rest.outline.iter().copied(), surface.normal).1,
-            share: self.share,
+            strata,
         }
     }
 
-    /// Where the solid lies, in shares of the liquid the vessel holds when full.
+    /// Where the solids lie, in shares of the liquid the vessel holds when full.
     pub(crate) fn sediment(&self) -> Sediment {
         let towards = self.towards();
         let full = libm::fmaximum_num(self.full, f64::MIN_POSITIVE);
         Sediment {
-            pellet: self.pellet / full,
-            afloat: self.afloat / full,
+            layers: self
+                .solids
+                .iter()
+                .map(|solid| Deposit {
+                    pellet: solid.pellet / full,
+                    afloat: solid.afloat / full,
+                })
+                .collect(),
             towards: libm::atan2(towards.y, towards.x),
         }
     }
@@ -2193,7 +2384,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: None,
             },
             &instants(until),
@@ -2355,11 +2545,12 @@ mod tests {
     /// What a fresh suspension half filling the tank moved by `frame` does over 2 s.
     fn suspended(frame: &dyn Fn(f64) -> Affine) -> Sloshing {
         let liquid = Liquid {
-            carries: Some(Carried {
+            carries: vec![Carried {
                 share: 0.2,
                 sedimentation: 1e-3,
                 paint: "slot:debris".to_owned(),
-            }),
+                takes_up: None,
+            }],
             ..Liquid::default()
         };
         alone(
@@ -2378,11 +2569,39 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: None,
             },
             &instants(2.0),
         )
+    }
+
+    #[test]
+    fn a_solid_of_no_share_joining_its_paint_of_no_share_keeps_its_sedimentation() {
+        let carried = Carried {
+            share: 0.0,
+            sedimentation: 2.0,
+            paint: "role:solid".into(),
+            takes_up: None,
+        };
+        let pull = Pull::new(STILL.gravity, Point::default(), 0.0);
+        let mut packing = Packing::new(
+            core::slice::from_ref(&carried),
+            &tank(),
+            HALF * 2.0,
+            None,
+            HALF,
+            (&Affine::default(), &pull),
+        );
+        let came = Carried {
+            sedimentation: 5.0,
+            ..carried
+        };
+        assert!(!packing.join(&came, HALF / 2.0, HALF * 1.5));
+        assert_eq!(packing.solids.len(), 1, "{:?}", packing.solids);
+        assert_eq!(
+            packing.solids[0].carried.sedimentation.to_bits(),
+            2.0_f64.to_bits()
+        );
     }
 
     #[test]
@@ -2391,8 +2610,10 @@ mod tests {
         let sediment = suspended(&|time: f64| Affine::translate(0.0, falling * time * time / 2.0))
             .sediment
             .expect("The liquid carries a solid.");
-        assert!(sediment.pellet.abs() < 1e-9, "{sediment:?}");
-        assert!((sediment.afloat - 0.5).abs() < 1e-9, "{sediment:?}");
+        assert_eq!(sediment.layers.len(), 1, "{sediment:?}");
+        let layer = &sediment.layers[0];
+        assert!(layer.pellet.abs() < 1e-9, "{sediment:?}");
+        assert!((layer.afloat - 0.5).abs() < 1e-9, "{sediment:?}");
         let rested = suspended(&|time: f64| {
             let speeding = (time - 0.5).clamp(0.0, 1.0);
             Affine::translate(
@@ -2445,7 +2666,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: None,
             },
             times,
@@ -2748,7 +2968,6 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
-                    mixed: &[],
                     tool: None,
                 },
                 times,
@@ -2815,7 +3034,6 @@ mod tests {
             present: f64::NEG_INFINITY..f64::INFINITY,
             succeeds: None,
             paint: "role:liquid",
-            mixed: &[],
             tool: None,
         }
     }
@@ -2866,7 +3084,6 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
-                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],
@@ -2914,7 +3131,6 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
-                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],
@@ -2956,7 +3172,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: Some(&tool),
             }],
             &instants(2.0),
@@ -2984,7 +3199,6 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
-                mixed: &[],
                 tool: None,
             },
             &(0..=30_u32)
@@ -3018,7 +3232,6 @@ mod tests {
                 present: 0.25..f64::INFINITY,
                 succeeds: Some(0),
                 paint: "role:liquid",
-                mixed: &[],
                 ..resting(&vessel, None)
             },
         ];
@@ -3067,7 +3280,6 @@ mod tests {
                     present: start..f64::INFINITY,
                     succeeds: Some(0),
                     paint: "role:liquid",
-                    mixed: &[],
                     ..resting(&vessel, None)
                 },
             ];
@@ -3310,7 +3522,6 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
-                    mixed: &[],
                     tool: Some(&tool),
                 },
             ],
