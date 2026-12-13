@@ -26,8 +26,8 @@ use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hul
 use crate::grains::{Grains, Heap};
 use crate::light::Light;
 use crate::liquid::{
-    Carried, Extract, LIQUID_PART, Liquid, LiquidError, Mixed, Moment, Opening, Sediment, Sloshed,
-    Sloshing, Swing, Tool, Uptake, Vessel, asked, covered, covering, veil, vessel_of,
+    Carried, Deposit, Extract, LIQUID_PART, Liquid, LiquidError, Mixed, Moment, Opening, Sediment,
+    Sloshed, Sloshing, Swing, Tool, Uptake, Vessel, asked, covered, covering, veil, vessel_of,
 };
 use crate::mechanics::{Bodies, Mechanics};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
@@ -5577,18 +5577,26 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Keeps for the exit state where the solid the liquid of instance `index` carries lies,
-    /// what it carries, its extract and the liquids of other paints it holds, as `sloshing` ends
-    /// them.
+    /// Keeps for the exit state where the solids the liquid of instance `index` carries lie,
+    /// what it carries, its extracts and the liquids of other paints it holds, as `sloshing`
+    /// ends them, leaving out each solid it ends with none of, packed or afloat.
     fn keep_carried(&mut self, index: usize, start: Moment, sloshing: &mut Sloshing) {
         self.liquids.mixes.insert(
             index,
             sloshing.mixed(sloshing.amounts.len().saturating_sub(1)),
         );
-        if let Some(end) = sloshing.sediment.take() {
-            self.liquids
-                .sediments
-                .insert(index, (sloshing.initial.take(), Some(end)));
+        if let Some(mut end) = sloshing.sediment.take() {
+            let held = |layer: &Deposit| layer.pellet > 0.0 || layer.afloat > 0.0;
+            let mut layers = end.layers.iter();
+            sloshing.carried.retain(|_| layers.next().is_some_and(held));
+            end.layers.retain(held);
+            self.liquids.sediments.insert(
+                index,
+                (
+                    sloshing.initial.take(),
+                    (!end.layers.is_empty()).then_some(end),
+                ),
+            );
         }
         if !start.carries.is_empty() || !sloshing.carried.is_empty() {
             self.liquids.solids.insert(

@@ -1210,6 +1210,19 @@ fn a_dropper_draws_turbid_liquid_while_its_tip_lies_in_the_turbid_layer() {
 }
 
 #[test]
+fn a_dropper_that_let_out_all_its_turbid_liquid_carries_nothing() {
+    let built = dropped(233.0);
+    assert!(
+        ends(&built, "dropper") < 1e-9,
+        "{}",
+        ends(&built, "dropper")
+    );
+    let dropper = &built.output.exit_state().instances["dropper"];
+    assert_eq!(dropper.carries, []);
+    assert_eq!(dropper.sediment, None);
+}
+
+#[test]
 fn a_dropper_released_from_a_turbid_tub_shows_the_turbid_liquid_it_holds() {
     let source = InstanceSpec {
         sediment: Some(lying(0.0, 0.2)),
