@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use crate::font::{self, Font};
 use crate::geom::{Affine, Point};
 use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Pose, Prop, Strokes, Timeline, Track, path_data, written_path};
@@ -47,6 +48,9 @@ pub struct RenderCtx {
     /// and numbers carry no more decimals than it needs. Zero keeps every sampled keyframe and
     /// writes four decimals.
     pub tolerance: f64,
+    /// Faces embedded for the text naming their family, each cut to the characters of the text
+    /// elements drawing with it.
+    pub fonts: Vec<Font>,
 }
 
 impl Default for RenderCtx {
@@ -59,6 +63,7 @@ impl Default for RenderCtx {
             size: None,
             prefix: String::from("svgoat-"),
             tolerance: 0.05,
+            fonts: Vec::new(),
         }
     }
 }
@@ -892,8 +897,12 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     }
     scale_strokes(&mut content, &stroking, Met::NONE, &mut Vec::new(), prefix);
     let mut root = root_element(timeline, options);
+    let mut style = font::faces(&options.fonts, [&content, &defs]);
     if counter > 0 {
-        root.push(Element::new("style").child(css));
+        style.push_str(&css);
+    }
+    if !style.is_empty() {
+        root.push(Element::new("style").child(style));
     }
     Svg::from_root(assemble(root, defs, content, timeline, prefix))
 }
@@ -1046,16 +1055,15 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
         &mut Vec::new(),
         &options.prefix,
     );
-    assemble(
-        root_element(timeline, options),
-        defs,
-        content,
-        timeline,
-        &options.prefix,
-    )
+    let mut root = root_element(timeline, options);
+    let faces = font::faces(&options.fonts, [&content, &defs]);
+    if !faces.is_empty() {
+        root.push(Element::new("style").child(faces));
+    }
+    assemble(root, defs, content, timeline, &options.prefix)
 }
 
-/// Static SVG of the frame at `time`, with no CSS.
+/// Static SVG of the frame at `time`, with no CSS beyond the font faces its text draws with.
 #[must_use]
 pub fn frame(timeline: &Timeline, time: f64, options: &RenderCtx) -> Svg {
     Svg::from_root(frame_element(timeline, time, options))
