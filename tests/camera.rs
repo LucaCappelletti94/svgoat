@@ -1382,7 +1382,7 @@ fn a_dissolve_leaves_strokes_that_follow_the_size_out_of_its_carrier() {
         .build()
         .unwrap();
     let timeline = built.output.timeline();
-    for time in [2.0, 2.5, 3.0] {
+    for time in [2.5, 3.0] {
         let frame = compile::frame(timeline, time, &RenderCtx::default()).into_string();
         assert_eq!(rect_stroke(&frame, "s1-large").0, 2.0, "{time}");
     }

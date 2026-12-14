@@ -758,7 +758,7 @@ fn tween_flips_a_part_across_its_fold_line() {
         None
     );
     assert_eq!(
-        frame_element(&scene, 1.5, "packet--part-flap").get("transform"),
+        frame_element(&scene, 1.5, "packet--part-flap--flip").get("transform"),
         Some("translate(0 20) rotate(45) scale(1 -1) rotate(-45) translate(0 -20)"),
         "scales along the axis from `anchor-pivot-flap` to `anchor-axis-flap`"
     );
@@ -780,7 +780,7 @@ fn tween_flips_a_part_across_its_fold_line() {
     )
     .unwrap()
     .output;
-    let flap = frame_element(&negative_axis, 3.5, "subject--part-flap");
+    let flap = frame_element(&negative_axis, 3.5, "subject--part-flap--flip");
     let transform = flap.get("transform").unwrap();
     assert_eq!(
         transform,
