@@ -1077,10 +1077,8 @@ fn drop_hidden(
             drop_hidden(child, (hidden, prefix), counts);
             return true;
         }
-        for (id, count) in inside {
-            if let Some(total) = counts.get_mut(id) {
-                *total -= count;
-            }
+        for (id, total) in counts.iter_mut() {
+            *total -= inside.get(id.as_str()).copied().unwrap_or_default();
         }
         false
     });
@@ -1209,12 +1207,11 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
         }
     });
     if !hidden.is_empty() {
-        let mut counts: BTreeMap<String, usize> = reference_counts(&defs)
-            .into_iter()
-            .map(|(id, count)| (id.to_owned(), count))
-            .collect();
-        for (id, count) in reference_counts(&content) {
-            *counts.entry(id.to_owned()).or_default() += count;
+        let mut counts = BTreeMap::<String, usize>::new();
+        for root in [&defs, &content] {
+            for (id, count) in reference_counts(root) {
+                *counts.entry(id.to_owned()).or_default() += count;
+            }
         }
         drop_hidden(&mut content, (&hidden, &options.prefix), &mut counts);
     }
