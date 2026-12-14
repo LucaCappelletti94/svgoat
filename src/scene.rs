@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::animation::{
     Animation, AnimationContext, Overlay, OverlaySource, Placement, Showing, StateChange,
-    StepOutput, Target, TargetPath, parse_easing,
+    StepOutput, Target, TargetPath, TargetPoint, parse_easing,
 };
 use crate::asset::{
     Asset, AssetInfo, GEOMETRY, PaintedHull, Part, covering_outlines, paint_attributes, shape_hull,
@@ -18,6 +18,7 @@ use crate::asset::{
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite;
+use crate::connector::{Connector, ControlPoint, Width};
 use crate::diagnostic::{
     BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, MechanicsError,
     PlaceError, ReleaseError, Severity,
@@ -1066,6 +1067,8 @@ struct PlacedOverlay {
     at: Point,
     scale: f64,
     layer: usize,
+    /// Instance each point of a connector lies on, by index.
+    joins: Vec<usize>,
 }
 
 /// An instance as the compositor places it.
@@ -1653,11 +1656,38 @@ fn reveal_stumps(drawing: &mut Element, shown: &dyn Fn(&str) -> bool) {
     });
 }
 
+/// Adds to `track` the opacity channels that hide an overlay from the renderings `showing` leaves
+/// out.
+fn overlay_showing(track: &mut Track, showing: Showing) {
+    match showing {
+        Showing::Both => {}
+        Showing::Animation => {
+            track
+                .poster
+                .push(Channel::constant(Prop::Opacity, Basis::Relative, 0.0));
+        }
+        Showing::Poster => {
+            track
+                .poster
+                .push(Channel::constant(Prop::Opacity, Basis::Relative, 1.0));
+            track
+                .channels
+                .push(Channel::constant(Prop::Opacity, Basis::Relative, 0.0));
+        }
+    }
+}
+
 /// FNV-1a hash, as 16 hex digits, of what an overlay draws apart from its placement.
 fn overlay_fingerprint(overlay: &Overlay) -> String {
     let mut described = match &overlay.source {
         OverlaySource::Asset { name, state } => format!("asset {name} {state:?}"),
         OverlaySource::Drawing(element) => element.to_string(),
+        OverlaySource::Connector {
+            points,
+            bundling,
+            width,
+            role,
+        } => format!("connector {points:?} {bundling} {width:?} {role}"),
     };
     for (slot, binding) in &overlay.slots {
         for piece in [" ", slot, "=", binding] {
@@ -1666,6 +1696,10 @@ fn overlay_fingerprint(overlay: &Overlay) -> String {
     }
     if overlay.behind {
         described.push_str(" behind");
+    }
+    if let Some(under) = &overlay.under {
+        described.push_str(" under ");
+        described.push_str(under);
     }
     let hash = described
         .bytes()
@@ -2034,8 +2068,8 @@ struct Flowed {
 
 /// Overlays drawn for the scene.
 struct DrawnOverlays {
-    /// Those of the scene itself.
-    scene: Vec<Element>,
+    /// Those of the scene itself, each with the free instance it is drawn beneath.
+    scene: Vec<(Option<String>, Element)>,
     /// Those behind and those in front of each instance.
     instances: BTreeMap<usize, (Vec<Element>, Vec<Element>)>,
 }
@@ -3308,8 +3342,20 @@ impl<'a> Compositor<'a> {
             let name = Self::overlay_name(&base, &self.overlays, &parented);
             let source = match &overlay.source {
                 OverlaySource::Asset { name, .. } => name.clone(),
-                OverlaySource::Drawing(_) => step.animation.clone(),
+                OverlaySource::Drawing(_) | OverlaySource::Connector { .. } => {
+                    step.animation.clone()
+                }
             };
+            let joins = match &overlay.source {
+                OverlaySource::Connector { points, .. } => points
+                    .iter()
+                    .map(|point| self.joined_instance(index, step, indices, point))
+                    .collect::<Result<Vec<_>, _>>()?,
+                OverlaySource::Asset { .. } | OverlaySource::Drawing(_) => Vec::new(),
+            };
+            if let Some(under) = &overlay.under {
+                self.find_instance(index, under)?;
+            }
             parented.push(PlacedOverlay {
                 layer: self.overlays.len() + parented.len(),
                 name,
@@ -3319,6 +3365,7 @@ impl<'a> Compositor<'a> {
                 scale: overlay.scale,
                 overlay,
                 parent,
+                joins,
             });
         }
         self.channels.extend(placed);
@@ -3341,6 +3388,82 @@ impl<'a> Compositor<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Instance the connector point `point` of step `step`, number `index`, lies on, failing when
+    /// it is no target or lacks the anchor.
+    fn joined_instance(
+        &self,
+        index: usize,
+        step: &StepSpec,
+        indices: &[usize],
+        point: &TargetPoint,
+    ) -> Result<usize, BuildError> {
+        let instance = indices
+            .get(point.target)
+            .copied()
+            .filter(|&instance| instance != usize::MAX)
+            .ok_or_else(|| {
+                self.step_error(
+                    index,
+                    &step.animation,
+                    format!(
+                        "connector point on target #{} is not an instance",
+                        point.target
+                    ),
+                )
+            })?;
+        if let Some(anchor) = &point.anchor
+            && !self.instances[instance]
+                .asset
+                .info()
+                .anchors
+                .contains_key(anchor)
+        {
+            return Err(BuildError::MissingPart {
+                scene: self.scene.clone(),
+                animation: step.animation.clone(),
+                instance: self.instances[instance].spec.id.clone(),
+                kind: "anchor",
+                name: anchor.clone(),
+            });
+        }
+        Ok(instance)
+    }
+
+    /// The point `anchor` of instance `instance`, or its origin, fixed in the deepest element
+    /// moving it, shifted by `offset`.
+    fn control_point(&self, instance: usize, anchor: Option<&str>, offset: Point) -> ControlPoint {
+        let placed = &self.instances[instance];
+        let info = placed.asset.info();
+        let at = anchor
+            .and_then(|name| info.anchors.get(name))
+            .copied()
+            .unwrap_or(info.origin);
+        let animated = self.animated_parts(instance);
+        let carrier = anchor
+            .and_then(|name| {
+                info.parts
+                    .iter()
+                    .find(|part| part.anchors.iter().any(|carried| carried == name))
+            })
+            .and_then(|part| {
+                self.part_chain(instance, &part.name)
+                    .into_iter()
+                    .find(|name| animated.contains(name))
+            });
+        match carrier {
+            Some(part) => ControlPoint {
+                element: part_id(&placed.key, &part),
+                at,
+                offset,
+            },
+            None => ControlPoint {
+                element: root_id(&placed.key),
+                at: placed.placement.affine().apply(at),
+                offset,
+            },
+        }
     }
 
     /// Parent instance, position and scale of a placeholder display.
@@ -3483,6 +3606,7 @@ impl<'a> Compositor<'a> {
             text: Some(format!("{shown}{}", placeholder.unit)),
             at,
             scale,
+            joins: Vec::new(),
         });
         Ok(())
     }
@@ -3647,26 +3771,48 @@ impl<'a> Compositor<'a> {
                 drawing.prefix_ids(&format!("{id}-"));
                 drawing
             }
+            OverlaySource::Connector {
+                points,
+                bundling,
+                width,
+                role,
+            } => {
+                let points = points
+                    .iter()
+                    .zip(&self.overlays[index].joins)
+                    .map(|(point, &instance)| {
+                        self.control_point(instance, point.anchor.as_deref(), point.offset)
+                    })
+                    .collect();
+                let mut path = Element::new("path").with("id", id);
+                let taper = match width {
+                    Width::Stroke(width) => {
+                        path.set("fill", "none");
+                        path.set("stroke", format!("role:{role}"));
+                        path.set("stroke-width", fmt_num(width));
+                        path.set("stroke-linecap", "round");
+                        None
+                    }
+                    Width::Taper(taper) => {
+                        path.set("fill", format!("role:{role}"));
+                        Some(taper)
+                    }
+                };
+                self.finish_drawing(&mut path, &owner, &overlay.slots)?;
+                let mut track = Track::new(Point::default());
+                track.connector = Some(Connector {
+                    points,
+                    bundling,
+                    taper,
+                });
+                overlay_showing(&mut track, overlay.showing);
+                return Ok((path, track));
+            }
         };
         self.finish_drawing(&mut content, &owner, &overlay.slots)?;
         let wrapper = Element::new("g").with("id", id).child(content);
         let mut track = Track::new(overlay.pivot.unwrap_or(overlay.at));
-        match overlay.showing {
-            Showing::Both => {}
-            Showing::Animation => {
-                track
-                    .poster
-                    .push(Channel::constant(Prop::Opacity, Basis::Relative, 0.0));
-            }
-            Showing::Poster => {
-                track
-                    .poster
-                    .push(Channel::constant(Prop::Opacity, Basis::Relative, 1.0));
-                track
-                    .channels
-                    .push(Channel::constant(Prop::Opacity, Basis::Relative, 0.0));
-            }
-        }
+        overlay_showing(&mut track, overlay.showing);
         Ok((wrapper, track))
     }
 
@@ -3880,11 +4026,11 @@ impl<'a> Compositor<'a> {
         }
         self.attach_channels(&mut tracks);
         add_surface_tracks(surfaces, &mut tracks);
-        let free = self.nest(pieces, &tracks)?;
+        let mut free = self.nest(pieces, &tracks)?;
+        let over = self.slip_under(&mut free, scene_overlays);
         root.children.extend(free.into_iter().map(Node::Element));
         root.children.extend(streams.into_iter().map(Node::Element));
-        root.children
-            .extend(scene_overlays.into_iter().map(Node::Element));
+        root.children.extend(over.into_iter().map(Node::Element));
         self.add_turnovers(&mut root, &mut tracks);
         let mut framed = Element::new("g")
             .with("id", CAMERA_ID)
@@ -3901,6 +4047,30 @@ impl<'a> Compositor<'a> {
         Ok((root, tracks))
     }
 
+    /// Puts each of `overlays` directly beneath the group in `free` of the free instance it names,
+    /// returning those naming none, drawn over every instance.
+    fn slip_under(
+        &self,
+        free: &mut Vec<Element>,
+        overlays: Vec<(Option<String>, Element)>,
+    ) -> Vec<Element> {
+        let mut over = Vec::with_capacity(overlays.len());
+        for (under, element) in overlays {
+            let beneath = under.and_then(|name| {
+                free.iter().position(|group| {
+                    self.instances.iter().any(|placed| {
+                        placed.spec.id == name && group.id() == Some(root_id(&placed.key).as_str())
+                    })
+                })
+            });
+            match beneath {
+                Some(position) => free.insert(position, element),
+                None => over.push(element),
+            }
+        }
+        over
+    }
+
     /// Drawn overlays, their tracks added to `tracks`.
     fn overlay_elements(
         &mut self,
@@ -3909,9 +4079,12 @@ impl<'a> Compositor<'a> {
         let mut scene_overlays = Vec::new();
         let mut instance_overlays: BTreeMap<usize, (Vec<Element>, Vec<Element>)> = BTreeMap::new();
         for index in 0..self.overlays.len() {
-            if self.overlays[index]
+            let placed = &self.overlays[index];
+            if placed
                 .parent
-                .is_some_and(|parent| self.undrawn(parent))
+                .iter()
+                .chain(&placed.joins)
+                .any(|&instance| self.undrawn(instance))
             {
                 continue;
             }
@@ -3933,7 +4106,7 @@ impl<'a> Compositor<'a> {
                         entry.1.push(element);
                     }
                 }
-                None => scene_overlays.push(element),
+                None => scene_overlays.push((overlay.under.clone(), element)),
             }
         }
         Ok(DrawnOverlays {

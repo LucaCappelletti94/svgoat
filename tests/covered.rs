@@ -554,6 +554,48 @@ impl Animation for Cover {
 }
 
 #[test]
+fn a_connector_across_a_code_raises_covered() {
+    let (registry, theme) = (registry(), MECHANICS.build());
+    let joined = |height: f64| {
+        let built = coded(
+            &registry,
+            &theme,
+            [
+                rod(),
+                tube(),
+                InstanceSpec::new("west", "frame", [20.0, height]),
+                InstanceSpec::new("east", "frame", [220.0, height]),
+            ],
+        )
+        .step(
+            "connect",
+            &["west", "east"],
+            0.0,
+            1.4,
+            Params::new()
+                .with("start-width", 24.0)
+                .with("end-width", 24.0)
+                .with("draw", 0.0)
+                .with("fade", 0.0),
+        )
+        .build()
+        .unwrap();
+        covered(&built)
+            .into_iter()
+            .map(|(message, instance, time)| (message.to_owned(), instance.to_owned(), time))
+            .collect::<Vec<_>>()
+    };
+    let raised = joined(170.0);
+    let [(message, instance, (from, to))] = raised.as_slice() else {
+        panic!("{raised:?}");
+    };
+    assert!(message.contains("read mark `code`"), "{message}");
+    assert_eq!(instance, "tube");
+    assert!(*from < 1e-9 && (to - 1.4).abs() < 1e-9, "{raised:?}");
+    assert_eq!(joined(40.0), []);
+}
+
+#[test]
 fn an_overlay_over_a_code_raises_covered_naming_the_overlay() {
     let mut registry = registry();
     registry.register_animation("cover", Cover);

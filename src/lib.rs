@@ -6,6 +6,7 @@ pub mod camera;
 pub mod color;
 pub mod compile;
 pub mod composite;
+pub mod connector;
 pub mod diagnostic;
 pub mod font;
 pub mod gallery;
@@ -34,7 +35,7 @@ pub mod xml;
 
 pub use animation::{
     AnimError, Animation, AnimationContext, AnimationKind, Overlay, ParamKind, ParamSpec,
-    Requirements, Showing, TargetPath, TargetReq,
+    Requirements, Showing, TargetPath, TargetPoint, TargetReq,
 };
 pub use asset::{Asset, AssetInfo, SvgAsset};
 pub use compile::{RenderCtx, Repeat};

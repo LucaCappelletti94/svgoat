@@ -58,6 +58,22 @@ function animations(layer) {
   return layer ? layer.getAnimations({ subtree: true }).concat(layer.shadowRoot.getAnimations()) : [];
 }
 
+function clocks(layer) {
+  return layer ? [...layer.shadowRoot.children].filter(child => child instanceof SVGSVGElement) : [];
+}
+
+function syncClocks() {
+  const running = playing && !preference.matches && elapsed >= fadeDuration;
+  const offset = current?.dataset.lead ? fadeDuration : fadeDuration + leadDuration;
+  clocks(current).forEach(svg => {
+    if (running !== svg.animationsPaused()) return;
+    svg.setCurrentTime(Math.max(0, elapsed - offset) / 1000);
+    if (running) svg.unpauseAnimations();
+    else svg.pauseAnimations();
+  });
+  clocks(outgoing).forEach(svg => svg.pauseAnimations());
+}
+
 function cancelTick() {
   clearTimeout(timer);
   generation += 1;
@@ -88,7 +104,9 @@ function scheduleTick() {
       delete current.dataset.lead;
       current.shadowRoot.innerHTML = frame + scenes[index].svg;
       animations(current).forEach(animation => { animation.currentTime = elapsed - fadeDuration - leadDuration; });
+      clocks(current).forEach(svg => svg.setCurrentTime((elapsed - fadeDuration - leadDuration) / 1000));
     }
+    syncClocks();
     if (playing && elapsed >= scenes[index].duration * 1000 + fadeDuration + leadDuration) {
       if (index + 1 < scenes.length) show(index + 1);
       else {
@@ -139,6 +157,7 @@ function show(nextIndex, checkJoin = true) {
   }
   const description = scenes[index].caption;
   caption.textContent = description ? `${description.step} ${description.text}` : scenes[index].id;
+  syncClocks();
   updateControls();
   lastTime = performance.now();
   if ((playing || outgoing) && !preference.matches) scheduleTick();
@@ -154,6 +173,7 @@ play.addEventListener('click', () => {
   playing = !playing;
   cancelTick();
   [...animations(current), ...animations(outgoing)].forEach(animation => playing ? animation.play() : animation.pause());
+  syncClocks();
   lastTime = performance.now();
   updateControls();
   if (playing) scheduleTick();
