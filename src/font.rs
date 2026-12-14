@@ -4,6 +4,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+use std::iter::Peekable;
+use std::str::Chars;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -41,7 +43,9 @@ impl Font {
     /// Returns an error when `data` is not a single OpenType font.
     pub fn new(family: impl Into<String>, data: impl Into<Arc<[u8]>>) -> Result<Self, FontError> {
         let data = data.into();
-        let (weight, italic) = FontRef::new(&data)?.os2().map_or((NORMAL, false), |os2| {
+        let font = FontRef::new(&data)?;
+        font.selected_maxp()?;
+        let (weight, italic) = font.os2().map_or((NORMAL, false), |os2| {
             let selection = os2.fs_selection();
             (
                 os2.us_weight_class().clamp(1, 1000),
@@ -196,8 +200,10 @@ pub(crate) fn families(value: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut name = String::new();
     let mut quote = None;
-    for character in value.chars() {
+    let mut characters = value.chars().peekable();
+    while let Some(character) = characters.next() {
         match quote {
+            _ if character == '\\' => name.extend(escaped(&mut characters)),
             Some(open) if character == open => quote = None,
             None if matches!(character, '"' | '\'') => quote = Some(character),
             None if character == ',' => names.push(collapsed(&std::mem::take(&mut name))),
@@ -207,6 +213,28 @@ pub(crate) fn families(value: &str) -> Vec<String> {
     names.push(collapsed(&name));
     names.retain(|name| !name.is_empty());
     names
+}
+
+/// The character of a CSS escape, read after its backslash.
+fn escaped(characters: &mut Peekable<Chars<'_>>) -> Option<char> {
+    let mut code = 0;
+    let mut digits = 0;
+    while digits < 6
+        && let Some(digit) = characters.peek().and_then(|digit| digit.to_digit(16))
+    {
+        code = code * 16 + digit;
+        digits += 1;
+        characters.next();
+    }
+    if digits == 0 {
+        return characters.next();
+    }
+    characters.next_if(char::is_ascii_whitespace);
+    Some(
+        char::from_u32(code)
+            .filter(|character| *character != '\0')
+            .unwrap_or(char::REPLACEMENT_CHARACTER),
+    )
 }
 
 fn collapsed(name: &str) -> String {
@@ -417,5 +445,20 @@ fn draw(text: &str, small_caps: bool, drawn: &mut BTreeSet<char>) {
         if small_caps {
             drawn.extend(character.to_uppercase());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn family_names_read_back_from_the_css_strings_they_are_written_as() {
+        for name in ["Say \"Hi\"", "back\\slash", "tab\u{7f}del", "plain"] {
+            let mut css = String::new();
+            quoted(name, &mut css);
+            assert_eq!(families(&css), [name], "{css}");
+        }
+        assert_eq!(families(r"\41 B, 'C\'D'"), ["AB", "C'D"]);
     }
 }
