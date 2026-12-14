@@ -32,7 +32,7 @@ rust-version.workspace = true
 
 [features]
 default = ["render"]
-render = ["dep:resvg", "dep:kurbo"]
+render = ["dep:resvg", "dep:kurbo", "dep:wuff"]
 
 [dependencies]
 roxmltree = "0.21"
@@ -43,6 +43,11 @@ thiserror = "2"
 resvg = { version = "0.50", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 kurbo = { version = "0.13", optional = true }
 libm = "0.2.16"
+skera = "0.10"
+read-fonts = "0.47"
+ttf2woff2 = "0.14"
+base64 = "0.23"
+wuff = { version = "0.2", optional = true, default-features = false, features = ["brotli"] }
 
 [dev-dependencies]
 svgoat-test-support = { path = "test-support" }

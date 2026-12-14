@@ -84,7 +84,7 @@ fn frame_iterator_excludes_endpoint_and_encodes_png() {
     let renderer = Renderer::new();
     let scene = scene(30.0, None, "");
     let frames = renderer
-        .frames(&scene, 2, 100)
+        .frames(&scene, &svgoat::RenderCtx::default(), 2, 100)
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
@@ -94,7 +94,11 @@ fn frame_iterator_excludes_endpoint_and_encodes_png() {
             .iter()
             .all(|frame| frame.starts_with(b"\x89PNG\r\n\x1a\n"))
     );
-    assert!(renderer.frames(&scene, 0, 100).is_err());
+    assert!(
+        renderer
+            .frames(&scene, &svgoat::RenderCtx::default(), 0, 100)
+            .is_err()
+    );
 }
 
 #[test]
