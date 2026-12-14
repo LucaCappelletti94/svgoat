@@ -349,6 +349,7 @@ fn animated_scene(name: &str) -> ReportScene {
             outlines: Vec::new(),
             contours: Vec::new(),
             strokes: svgoat::timeline::Strokes::Inherited,
+            connector: None,
         },
     );
     scene
@@ -517,6 +518,7 @@ fn animated_previews_on_one_page_keep_their_own_keyframes() {
             outlines: Vec::new(),
             contours: Vec::new(),
             strokes: svgoat::timeline::Strokes::Inherited,
+            connector: None,
         },
     );
     let mut gallery = Gallery::new(config());

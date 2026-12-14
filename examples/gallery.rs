@@ -178,6 +178,25 @@ fn arranged(
             Params::new().with("travel", 76.0),
             WHOLE,
         ),
+        "connect" => (
+            builder
+                .instance_spec(filled(registry, "source", "tube", [100.0, 250.0]))
+                .instance_spec(InstanceSpec::new("bend", "glint", [200.0, 70.0]))
+                .instance_spec(filled(registry, "sink", "tube", [300.0, 250.0]))
+                .step(
+                    "tween",
+                    &["sink"],
+                    0.9,
+                    2.1,
+                    Params::new().with("translate", [-40.0, -60.0]),
+                ),
+            &["source", "bend", "sink"],
+            Params::new()
+                .with("anchor-1", "mouth")
+                .with("anchor-3", "mouth")
+                .with("width", 3.0),
+            WHOLE,
+        ),
         "wet" | "fold" | "wipe" | "toss" | "twinkle" => cleaning(name, builder, registry)?,
         "slice" => cutting(builder),
         _ => photographic(name, builder, registry)?,

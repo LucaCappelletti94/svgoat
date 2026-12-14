@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::connector::Connector;
 use crate::geom::{Affine, Point, ViewBox};
 use crate::time::Easing;
 use crate::xml::Element;
@@ -416,6 +417,8 @@ pub struct Track {
     /// Which stroke factors of the elements around it the stroke widths drawn inside take, its
     /// own taken whatever it holds.
     pub strokes: Strokes,
+    /// Curve the element, a `<path>`, draws through points of other elements wherever they are.
+    pub connector: Option<Connector>,
 }
 
 impl Track {
@@ -431,6 +434,7 @@ impl Track {
             outlines: Vec::new(),
             contours: Vec::new(),
             strokes: Strokes::Inherited,
+            connector: None,
         }
     }
 
@@ -553,7 +557,16 @@ impl Timeline {
         self.defs = elements.collect();
         self.tracks = std::mem::take(&mut self.tracks)
             .into_iter()
-            .map(|(id, track)| (format!("{prefix}{id}"), track))
+            .map(|(id, mut track)| {
+                for point in track
+                    .connector
+                    .iter_mut()
+                    .flat_map(|connector| &mut connector.points)
+                {
+                    point.element.insert_str(0, prefix);
+                }
+                (format!("{prefix}{id}"), track)
+            })
             .collect();
     }
 

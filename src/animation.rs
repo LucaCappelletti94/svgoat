@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::asset::Asset;
+use crate::connector::Width;
 use crate::geom::{Affine, Point, ViewBox};
 use crate::liquid::Liquid;
 use crate::params::{ParamValue, Params, Values};
@@ -262,6 +263,28 @@ pub enum OverlaySource {
     },
     /// A computed drawing in the parent's units, colours as `role:` tokens.
     Drawing(Element),
+    /// A curve through points of the step's targets, following them wherever they move.
+    Connector {
+        /// Points it starts at, bends towards and ends at, in order.
+        points: Vec<TargetPoint>,
+        /// Holten's β, from 0 for a straight line to 1 for a curve following its control polygon.
+        bundling: f64,
+        /// How it is drawn.
+        width: Width,
+        /// Role of its paint, such as `ink/40`.
+        role: String,
+    },
+}
+
+/// A point of a step's target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetPoint {
+    /// Index of the target.
+    pub target: usize,
+    /// Anchor of the target, its origin when absent.
+    pub anchor: Option<String>,
+    /// Shift in scene units.
+    pub offset: Point,
 }
 
 /// Which renderings draw an overlay.
@@ -293,6 +316,9 @@ pub struct Overlay {
     pub pivot: Option<Point>,
     /// Draw under the parent's drawing instead of over it.
     pub behind: bool,
+    /// Free instance a scene-level overlay is drawn directly beneath, over every instance when
+    /// absent or carried by another.
+    pub under: Option<String>,
     /// Renderings that draw it.
     pub showing: Showing,
 }
@@ -325,8 +351,28 @@ impl Overlay {
             slots: BTreeMap::new(),
             pivot: None,
             behind: false,
+            under: None,
             showing: Showing::Both,
         }
+    }
+
+    /// An overlay of a connector.
+    #[must_use]
+    pub fn connector(
+        points: Vec<TargetPoint>,
+        bundling: f64,
+        width: Width,
+        role: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            OverlaySource::Connector {
+                points,
+                bundling,
+                width,
+                role: role.into(),
+            },
+            Point::default(),
+        )
     }
 
     /// Follows target `index`, positioned in its asset units.
@@ -370,6 +416,13 @@ impl Overlay {
     #[must_use]
     pub fn behind(mut self) -> Self {
         self.behind = true;
+        self
+    }
+
+    /// Draws a scene-level overlay directly beneath the free instance `instance`.
+    #[must_use]
+    pub fn under(mut self, instance: impl Into<String>) -> Self {
+        self.under = Some(instance.into());
         self
     }
 

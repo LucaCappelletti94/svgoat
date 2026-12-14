@@ -7,6 +7,7 @@ use super::pacing::{Node, RATE, SLACK, Told, UNSEEN, pose_nodes};
 use super::{Compositor, StepSpec, is_overlay_id};
 use crate::animation::Animation;
 use crate::asset::{FLATTENING, Paint, outline_points, property, shape_runs, skips_geometry};
+use crate::connector::Connector;
 use crate::diagnostic::{BuildError, DiagnosticCode, Severity};
 use crate::geom::{Affine, Point, Rect, convex_hull};
 use crate::mechanics::rig::{inside, near};
@@ -17,6 +18,8 @@ use crate::xml::{Element, leading_local_url};
 const SAMPLES_ACROSS: u32 = 20;
 
 const HIDING_OPACITY: f64 = 0.5;
+
+const CONNECTOR_CHORDS: u32 = 8;
 
 /// Runs of corners, each with whether it closes.
 type Runs = Vec<(Vec<Point>, bool)>;
@@ -53,6 +56,8 @@ struct Layer<'t> {
     runs: Runs,
     /// Track whose outlines its runs follow through the scene, absent when they hold still.
     reshaped: Option<&'t Track>,
+    /// Connector its path draws, with the node each of its points is fixed in.
+    joined: Option<(&'t Connector, Vec<usize>)>,
     /// Opacity of the paint of its inside, zero when it paints none.
     fill: f64,
     /// Half the width of the paint of its outline, in its own units.
@@ -96,12 +101,31 @@ impl Layer<'_> {
         {
             return;
         }
-        let reshaped = self.reshaped.and_then(|track| {
-            let outlined = instant.posing[self.node].map_or(time, |(_, outlined)| outlined);
-            Some(runs_of(track, track.outline_at(outlined)?))
-        });
+        let Some(to_local) = to_world.inverse() else {
+            return;
+        };
+        let reshaped = match &self.joined {
+            Some((connector, nodes)) => {
+                let places: Vec<Point> = connector
+                    .points
+                    .iter()
+                    .zip(nodes)
+                    .map(|(point, &node)| {
+                        let place = to_local.apply(instant.worlds[node].0.apply(point.at));
+                        Point::new(place.x + point.offset.x, place.y + point.offset.y)
+                    })
+                    .collect();
+                let draw = instant.posing[self.node].map_or(1.0, |(pose, _)| pose.draw);
+                let curves = connector.curves(&places, draw, 1.0);
+                Some(vec![(curves.flattened(CONNECTOR_CHORDS), curves.closed)])
+            }
+            None => self.reshaped.and_then(|track| {
+                let outlined = instant.posing[self.node].map_or(time, |(_, outlined)| outlined);
+                Some(runs_of(track, track.outline_at(outlined)?))
+            }),
+        };
         let runs = reshaped.as_ref().unwrap_or(&self.runs);
-        let (Some(local), Some(to_local)) = (reach(runs, self.half), to_world.inverse()) else {
+        let Some(local) = reach(runs, self.half) else {
             return;
         };
         if !to_world.apply_rect(&local).intersects(&mark) {
@@ -165,6 +189,21 @@ fn runs_of(track: &Track, mut corners: Vec<Point>) -> Runs {
         runs.push((core::mem::replace(&mut corners, rest), contour.closed));
     }
     runs
+}
+
+/// The connector `track` draws, with the node of `ids` each of its points is fixed in, absent when
+/// it draws none or a point lies in an element `ids` lacks.
+fn connector_nodes<'t>(
+    track: &'t Track,
+    ids: &BTreeMap<&str, usize>,
+) -> Option<(&'t Connector, Vec<usize>)> {
+    let connector = track.connector.as_ref()?;
+    let nodes = connector
+        .points
+        .iter()
+        .map(|point| ids.get(point.element.as_str()).copied())
+        .collect::<Option<Vec<usize>>>()?;
+    Some((connector, nodes))
 }
 
 /// Box of every corner of `runs`, widened by `half` on every side.
@@ -328,6 +367,11 @@ impl Compositor<'_> {
         let mut reading: Vec<Rc<[(f64, f64)]>> = Vec::with_capacity(nodes.len());
         let mut clips = Vec::new();
         let mut layers = Vec::new();
+        let ids: BTreeMap<&str, usize> = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| Some((node.element.id()?, index)))
+            .collect();
         for (index, node) in nodes.iter().enumerate() {
             let element = node.element;
             let around = node
@@ -379,12 +423,18 @@ impl Compositor<'_> {
                     .track
                     .map(|(_, track)| track)
                     .filter(|track| !track.outlines.is_empty());
-                if (fill > UNSEEN || stroke > UNSEEN) && (!runs.is_empty() || reshaped.is_some()) {
+                let joined = node
+                    .track
+                    .and_then(|(_, track)| connector_nodes(track, &ids));
+                if (fill > UNSEEN || stroke > UNSEEN)
+                    && (!runs.is_empty() || reshaped.is_some() || joined.is_some())
+                {
                     layers.push(Layer {
                         node: index,
                         coverer,
                         runs,
                         reshaped,
+                        joined,
                         fill,
                         half: libm::fmaximum_num(paint.width, 0.0) / 2.0,
                         stroke,

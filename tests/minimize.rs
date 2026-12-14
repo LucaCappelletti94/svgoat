@@ -89,6 +89,7 @@ fn timeline() -> Timeline {
         outlines: Vec::new(),
         contours: Vec::new(),
         strokes: Strokes::Inherited,
+        connector: None,
     };
     let slide = Track {
         pivot: Point::new(10.0, 10.0),

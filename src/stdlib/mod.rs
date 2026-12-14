@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod composites;
+pub mod connect;
 pub mod indicators;
 pub mod motions;
 pub mod process;
@@ -39,5 +40,6 @@ pub fn register(registry: &mut Registry) {
     process::register(registry);
     timed::register(registry);
     indicators::register(registry);
+    connect::register(registry);
     composites::register(registry);
 }

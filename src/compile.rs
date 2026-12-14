@@ -1,5 +1,6 @@
 //! Turns a [`Timeline`] into an animated SVG with CSS `@keyframes`, or into a static frame.
 
+mod connect;
 mod minimize;
 
 use std::borrow::Cow;
@@ -10,6 +11,7 @@ use crate::geom::{Affine, Point};
 use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Pose, Prop, Strokes, Timeline, Track, path_data, written_path};
 use crate::xml::{Element, Node, Svg};
+use connect::Placing;
 use minimize::{Precision, kept, number};
 
 /// Class of caption groups, which [`RenderCtx::captions`] can drop.
@@ -166,12 +168,14 @@ fn transform_css(
     out
 }
 
-/// Whether a track reveals its strokes, so its element carries a dash pattern.
+/// Whether a track reveals its strokes, so its element carries a dash pattern. A connector needs
+/// none because its path data holds only the drawn length.
 fn draws(track: &Track) -> bool {
-    track
-        .channels
-        .iter()
-        .any(|channel| channel.prop == Prop::Draw)
+    track.connector.is_none()
+        && track
+            .channels
+            .iter()
+            .any(|channel| channel.prop == Prop::Draw)
 }
 
 /// Whether a track scales the strokes drawn inside it.
@@ -180,6 +184,70 @@ fn scales_strokes(track: &Track) -> bool {
         .channels
         .iter()
         .any(|channel| channel.prop == Prop::Stroke)
+}
+
+/// Adds `class` to an element's classes.
+fn add_class(element: &mut Element, class: &str) {
+    let classes = match element.get("class") {
+        Some(existing) => format!("{existing} {class}"),
+        None => class.to_owned(),
+    };
+    element.set("class", classes);
+}
+
+/// Sets the `d` of an element whose track draws a connector to its shape at `time`, returning the
+/// connector placed in the tree.
+fn connector_attribute<'t>(
+    element: &mut Element,
+    (id, track): (&str, &'t Track),
+    placing: Option<&Placing<'t>>,
+    time: f64,
+) -> Option<connect::Joined<'t>> {
+    let placing = placing?;
+    let joined = placing.join(id, track)?;
+    if let Some(curves) = joined.curves(placing, time) {
+        element.set("d", curves.data());
+    }
+    Some(joined)
+}
+
+/// Puts after every element of `moving` in `content`, whose ids carry `prefix`, a copy holding its
+/// static attributes and no id or animation, and adds to `css` the rules showing the copies in
+/// place of the elements under reduced motion.
+fn add_stills(content: &mut Element, moving: &BTreeSet<&str>, prefix: &str, css: &mut String) {
+    let still = format!("{prefix}r");
+    insert_stills(content, moving, prefix, &still);
+    let _ = write!(
+        css,
+        ".{still}{{display:none}}@media (prefers-reduced-motion:reduce){{.{prefix}m{{display:none}}.{still}{{display:inline}}}}"
+    );
+}
+
+fn insert_stills(element: &mut Element, moving: &BTreeSet<&str>, prefix: &str, still: &str) {
+    let mut index = 0;
+    while index < element.children.len() {
+        if let Node::Element(child) = &mut element.children[index] {
+            if child
+                .id()
+                .and_then(|id| id.strip_prefix(prefix))
+                .is_some_and(|id| moving.contains(id))
+            {
+                let mut copy = Element::new(child.name.as_str());
+                copy.attrs = child
+                    .attrs
+                    .iter()
+                    .filter(|(key, _)| key != "id" && key != "class")
+                    .cloned()
+                    .collect();
+                copy.set("class", still);
+                element.children.insert(index + 1, Node::Element(copy));
+                index += 2;
+                continue;
+            }
+            insert_stills(child, moving, prefix, still);
+        }
+        index += 1;
+    }
 }
 
 /// Adds `declaration` to an element's inline style.
@@ -765,7 +833,7 @@ fn keyframed(
 ) -> Keyframed {
     let animations: Vec<(Prop, Vec<Frame>)> = ANIMATED
         .into_iter()
-        .filter(|_| duration > 0.0)
+        .filter(|prop| duration > 0.0 && (*prop != Prop::Draw || track.connector.is_none()))
         .filter_map(|prop| Some((prop, frames_of(track, prop, duration, sample_rate)?)))
         .collect();
     let shared = precision.shared(
@@ -812,7 +880,8 @@ fn keyframed(
     written_keyframes
 }
 
-/// Animated SVG: static attributes hold the poster frame, CSS keyframes drive the motion.
+/// Animated SVG: static attributes hold the poster frame, CSS keyframes drive the motion and SMIL
+/// the path data of connectors, each with a static copy shown under reduced motion.
 #[must_use]
 pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     let prefix = &options.prefix;
@@ -832,6 +901,8 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
     let mut counter = 0_usize;
     let mut stroking = BTreeMap::new();
     let mut moving = String::new();
+    let mut reshaping = BTreeSet::new();
+    let placing = Placing::of(timeline);
     let (content_root, defs) = prefixed(timeline, prefix);
     let mut content = content(content_root, timeline, options);
     let reach = libm::hypot(timeline.view_box.width, timeline.view_box.height);
@@ -850,6 +921,16 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         pose_attributes(element, &still, track);
         outline_attribute(element, track, poster);
         let precision = Precision::new(options.tolerance, reach, track.to_parent.stretch());
+        let shaped = connector_attribute(element, (id, track), placing.as_ref(), poster)
+            .zip(placing.as_ref())
+            .and_then(|(joined, placing)| {
+                joined.animation(
+                    placing,
+                    (duration, options.sample_rate),
+                    &precision,
+                    options.repeat,
+                )
+            });
         let stem = format!("{prefix}k{counter}");
         let Keyframed {
             names,
@@ -876,12 +957,13 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
                 let transform = transform_css(track, &still, &parts, &precision);
                 let _ = write!(moving, ".{class}{{transform:{transform}}}");
             }
-            let classes = match element.get("class") {
-                Some(existing) => format!("{existing} {prefix}a {class}"),
-                None => format!("{prefix}a {class}"),
-            };
-            element.set("class", classes);
+            add_class(element, &format!("{prefix}a {class}"));
             counter += 1;
+        }
+        if let Some(animate) = shaped {
+            element.push(animate);
+            add_class(element, &format!("{prefix}m"));
+            reshaping.insert(id.as_str());
         }
     });
     if !moving.is_empty() {
@@ -890,9 +972,12 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
             "@media (prefers-reduced-motion:no-preference){{{moving}}}"
         );
     }
+    if !reshaping.is_empty() {
+        add_stills(&mut content, &reshaping, prefix, &mut css);
+    }
     scale_strokes(&mut content, &stroking, Met::NONE, &mut Vec::new(), prefix);
     let mut root = root_element(timeline, options);
-    if counter > 0 {
+    if counter > 0 || !reshaping.is_empty() {
         root.push(Element::new("style").child(css));
     }
     Svg::from_root(assemble(root, defs, content, timeline, prefix))
@@ -1022,6 +1107,7 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
     let (content_root, defs) = prefixed(timeline, &options.prefix);
     let mut content = content(content_root, timeline, options);
     let mut stroking = BTreeMap::new();
+    let placing = Placing::of(timeline);
     content.walk_mut(&mut |element| {
         if let Some((id, track)) = element
             .id()
@@ -1031,6 +1117,7 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
             let pose = track.pose_at(time);
             pose_attributes(element, &pose, track);
             outline_attribute(element, track, time);
+            connector_attribute(element, (id, track), placing.as_ref(), time);
             if let Some(scaling) = Stroking::of(track, || StrokeFactor {
                 value: pose.stroke,
                 property: None,

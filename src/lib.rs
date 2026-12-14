@@ -6,6 +6,7 @@ pub mod camera;
 pub mod color;
 pub mod compile;
 pub mod composite;
+pub mod connector;
 pub mod diagnostic;
 pub mod gallery;
 pub mod geom;
