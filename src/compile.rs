@@ -1013,21 +1013,83 @@ fn assemble(
     root
 }
 
+/// Calls `visit` with each id the attributes of `element` refer to, by `href` or `url(#id)`.
+fn references<'a>(element: &'a Element, visit: &mut impl FnMut(&'a str)) {
+    for (key, value) in &element.attrs {
+        if (key == "href" || key == "xlink:href")
+            && let Some(target) = value.strip_prefix('#')
+        {
+            visit(target);
+        }
+        let mut rest = value.as_str();
+        while let Some((_, target, after)) = crate::xml::local_url(rest) {
+            visit(target);
+            rest = after;
+        }
+    }
+}
+
+/// Number of references to each id from the subtree of `root`.
+fn reference_counts(root: &Element) -> BTreeMap<&str, usize> {
+    /// Adds the references from the subtree of `element` to `counts`.
+    fn count<'a>(element: &'a Element, counts: &mut BTreeMap<&'a str, usize>) {
+        references(element, &mut |target| {
+            *counts.entry(target).or_default() += 1;
+        });
+        for child in element.elements() {
+            count(child, counts);
+        }
+    }
+    let mut counts = BTreeMap::new();
+    count(root, &mut counts);
+    counts
+}
+
+/// Drops each descendant of `element` drawing a track of `hidden`, with its subtree, unless
+/// `counts`, the references to each id from the whole document, show an id in that subtree
+/// referred to from outside it.
+fn drop_hidden(
+    element: &mut Element,
+    (hidden, prefix): (&BTreeSet<&str>, &str),
+    counts: &mut BTreeMap<String, usize>,
+) {
+    element.children.retain_mut(|child| {
+        let Node::Element(child) = child else {
+            return true;
+        };
+        if !child
+            .id()
+            .and_then(|id| id.strip_prefix(prefix))
+            .is_some_and(|id| hidden.contains(id))
+        {
+            drop_hidden(child, (hidden, prefix), counts);
+            return true;
+        }
+        let inside = reference_counts(child);
+        let mut referenced_outside = false;
+        child.walk(&mut |element| {
+            referenced_outside |= element.id().is_some_and(|id| {
+                counts.get(id).copied().unwrap_or_default()
+                    > inside.get(id).copied().unwrap_or_default()
+            });
+        });
+        if referenced_outside {
+            drop_hidden(child, (hidden, prefix), counts);
+            return true;
+        }
+        for (id, total) in counts.iter_mut() {
+            *total -= inside.get(id.as_str()).copied().unwrap_or_default();
+        }
+        false
+    });
+}
+
 /// Drops unused ids, identity transforms, redundant widths and bare groups.
 fn prune(root: &mut Element, tracks: &BTreeMap<String, Track>, prefix: &str) {
-    let mut referenced = BTreeSet::new();
-    root.walk(&mut |element| {
-        for (key, value) in &element.attrs {
-            if key == "href" || key == "xlink:href" {
-                referenced.extend(value.strip_prefix('#').map(str::to_owned));
-            }
-            let mut rest = value.as_str();
-            while let Some((_, target, after)) = crate::xml::local_url(rest) {
-                referenced.insert(target.to_owned());
-                rest = after;
-            }
-        }
-    });
+    let referenced = reference_counts(root)
+        .into_keys()
+        .map(str::to_owned)
+        .collect();
     prune_element(root, &referenced, tracks, None, false, prefix);
 }
 
@@ -1121,6 +1183,7 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
     let (content_root, defs) = prefixed(timeline, &options.prefix);
     let mut content = content(content_root, timeline, options);
     let mut stroking = BTreeMap::new();
+    let mut hidden = BTreeSet::new();
     let placing = Placing::of(timeline);
     content.walk_mut(&mut |element| {
         if let Some((id, track)) = element
@@ -1129,6 +1192,9 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
             .and_then(|id| timeline.tracks.get_key_value(id))
         {
             let pose = track.pose_at(time);
+            if pose.opacity <= 0.0 {
+                hidden.insert(id.as_str());
+            }
             pose_attributes(element, &pose, track);
             outline_attribute(element, track, time);
             connector_attribute(element, (id, track), placing.as_ref(), time);
@@ -1140,6 +1206,15 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
             }
         }
     });
+    if !hidden.is_empty() {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for root in [&defs, &content] {
+            for (id, count) in reference_counts(root) {
+                *counts.entry(id.to_owned()).or_default() += count;
+            }
+        }
+        drop_hidden(&mut content, (&hidden, &options.prefix), &mut counts);
+    }
     scale_strokes(
         &mut content,
         &stroking,
@@ -1151,7 +1226,8 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
     assemble(root, defs, content, timeline, &options.prefix)
 }
 
-/// Static SVG of the frame at `time`, with no CSS beyond the font faces its text draws with.
+/// Static SVG of the frame at `time`, with no CSS beyond the font faces its text draws with,
+/// leaving out what a pose at zero opacity hides.
 #[must_use]
 pub fn frame(timeline: &Timeline, time: f64, options: &RenderCtx) -> Svg {
     Svg::from_root(frame_element(timeline, time, options))

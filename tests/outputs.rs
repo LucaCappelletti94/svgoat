@@ -630,15 +630,11 @@ fn sequence_frames_switch_joined_scenes_and_crossfade_mismatches() {
         let document = roxmltree::Document::parse(&output).unwrap();
         for (index, expected) in opacities.into_iter().enumerate() {
             let identity = format!("svgoat-s{index}");
-            let group = document
+            let opacity = document
                 .descendants()
                 .find(|node| node.attribute("id") == Some(identity.as_str()))
-                .unwrap();
-            assert_eq!(
-                group.attribute("opacity").unwrap_or("1"),
-                expected,
-                "scene {index} at {time}"
-            );
+                .map_or("0", |group| group.attribute("opacity").unwrap_or("1"));
+            assert_eq!(opacity, expected, "scene {index} at {time}");
         }
     }
 }

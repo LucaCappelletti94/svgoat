@@ -75,9 +75,7 @@ fn indicators_only_show_during_the_step() {
                 for identifier in &identifiers {
                     let animated = root
                         .find(&format!("svgoat-{identifier}"))
-                        .unwrap()
-                        .get("opacity")
-                        .unwrap_or("1")
+                        .map_or("0", |overlay| overlay.get("opacity").unwrap_or("1"))
                         .parse::<f64>()
                         .unwrap();
                     let poster = built.output.timeline().tracks[*identifier]
@@ -478,7 +476,7 @@ fn cold_poster_shows_fixed_flakes_that_the_animation_hides() {
     let frame = Element::parse(svgoat::compile::frame(timeline, 2.5, &inside).as_str()).unwrap();
     for identifier in &fixed {
         assert!((opacity(&animated, identifier) - 1.0).abs() < f64::EPSILON);
-        assert!(opacity(&frame, identifier).abs() < f64::EPSILON);
+        assert!(frame.find(&format!("svgoat-{identifier}")).is_none());
         let keyframes = opacity_keyframes(svg.as_str(), &animated, &format!("svgoat-{identifier}"));
         assert!(
             keyframes

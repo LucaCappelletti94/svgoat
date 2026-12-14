@@ -736,6 +736,56 @@ fn nested_stroke_factors_multiply_in_animated_and_still_frames() {
 }
 
 #[test]
+fn frames_leave_out_subtrees_at_zero_opacity_unless_referenced_from_outside() {
+    let fading = |keys: Vec<Key>| {
+        let mut track = Track::new(Point::default());
+        track
+            .channels
+            .push(Channel::new(Prop::Opacity, Basis::Absolute, keys));
+        track
+    };
+    let timeline = Timeline {
+        view_box: Rect::new(0.0, 0.0, 100.0, 100.0),
+        duration: 2.0,
+        defs: vec![Element::new("filter").with("id", "blur")],
+        root: Element::new("g")
+            .child(
+                Element::new("g")
+                    .with("id", "glow")
+                    .child(Element::new("rect").with("filter", "url(#blur)"))
+                    .child(Element::new("defs").child(Element::new("circle").with("id", "dot")))
+                    .child(Element::new("use").with("href", "#dot")),
+            )
+            .child(
+                Element::new("g")
+                    .with("id", "source")
+                    .child(Element::new("rect").with("id", "shared")),
+            )
+            .child(Element::new("use").with("href", "#shared")),
+        tracks: BTreeMap::from([
+            (
+                "glow".into(),
+                fading(vec![
+                    Key::new(0.0, 0.0),
+                    Key::new(1.0, 0.0),
+                    Key::new(2.0, 1.0),
+                ]),
+            ),
+            ("source".into(), fading(vec![Key::new(0.0, 0.0)])),
+        ]),
+    };
+    let options = unprefixed();
+    let hidden = compile::frame_element(&timeline, 0.5, &options);
+    assert!(hidden.find("glow").is_none());
+    assert!(hidden.find("dot").is_none());
+    assert_eq!(hidden.find("source").unwrap().get("opacity"), Some("0"));
+    assert!(hidden.find("shared").is_some());
+    let shown = compile::frame_element(&timeline, 2.0, &options);
+    assert_eq!(shown.find("glow").unwrap().get("opacity"), None);
+    assert!(shown.find("dot").is_some());
+}
+
+#[test]
 fn xml_edits_and_serialization_preserve_namespaces_and_escaping() {
     let mut root = Element::parse("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><g id=\"shape\"><text xml:space=\"preserve\">old<tspan> text</tspan></text></g><use xlink:href=\"#shape\"/></svg>").unwrap();
     root.find_mut("shape")
@@ -1355,8 +1405,8 @@ fn hidden_parents_hide_their_overlays_and_report_never_visible() {
         Some("item")
     );
     let frame = compile::frame_element(built.output.timeline(), 1.0, &unprefixed());
-    assert_eq!(frame.find("item").unwrap().get("opacity"), Some("0"));
-    assert!(frame.find("item").unwrap().find("item--ov0").is_some());
+    assert!(frame.find("item").is_none());
+    assert!(frame.find("item--ov0").is_none());
 }
 
 #[test]

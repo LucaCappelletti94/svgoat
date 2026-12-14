@@ -1007,9 +1007,7 @@ fn contain_visibility_switches_at_the_authored_instant_in_frames_and_css() {
         assert_eq!(
             drawing
                 .find("svgoat-leaf")
-                .unwrap()
-                .get("opacity")
-                .unwrap_or("1"),
+                .map_or("0", |leaf| leaf.get("opacity").unwrap_or("1")),
             expected
         );
     }
