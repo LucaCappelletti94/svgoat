@@ -424,6 +424,22 @@ fn a_connector_on_an_instance_is_drawn_between_the_same_points() {
 }
 
 #[test]
+fn a_connector_through_a_missing_element_draws_nothing() {
+    let mut timeline = scene(true, stroked()).timeline().clone();
+    timeline
+        .tracks
+        .get_mut("ov0")
+        .and_then(|track| track.connector.as_mut())
+        .expect("The overlay draws a connector.")
+        .points[1]
+        .element = "nowhere".to_owned();
+    let frame = svgoat::compile::frame_element(&timeline, 2.0, &RenderCtx::default());
+    assert_eq!(frame.find(PATH).and_then(|path| path.get("d")), None);
+    let svg = svgoat::compile::animated(&timeline, &RenderCtx::default());
+    assert!(!svg.as_str().contains("<animate"));
+}
+
+#[test]
 fn prefixed_timelines_keep_their_connectors() {
     let scene = scene(true, stroked());
     let mut prefixed = scene.timeline().clone();
@@ -530,7 +546,20 @@ fn still_connectors_write_no_animation() {
 
 #[test]
 fn reduced_motion_swaps_in_the_poster_path() {
-    let scene = scene(true, stroked());
+    let (registry, theme) = (registry(), DEFAULT.build());
+    let scene = builder(&registry, &theme, "box")
+        .caption("1", "Joined")
+        .step("connect", &["a", "b"], 0.0, DURATION, stroked())
+        .step(
+            "move",
+            &["b"],
+            1.0,
+            3.0,
+            Params::new().with("by", [0.0, 60.0]),
+        )
+        .build()
+        .unwrap()
+        .output;
     let root = animated(&scene);
     let moving = root.find(PATH).unwrap();
     assert!(

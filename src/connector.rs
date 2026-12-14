@@ -512,12 +512,10 @@ mod tests {
             Point::new(100.0, 0.0),
         ];
         let points = connector(1.0, None).curves(&places, 1.0, 1.0).points;
-        let [first, second, third, fourth] = points[..] else {
-            panic!("{points:?}");
-        };
-        assert!(close(first, places[0]) && close(fourth, places[2]));
+        assert_eq!(points.len(), 4);
+        assert!(close(points[0], places[0]) && close(points[3], places[2]));
         assert!(close(
-            at(&[first, second, third, fourth], 0.5),
+            at(&[points[0], points[1], points[2], points[3]], 0.5),
             Point::new(45.0, 40.0)
         ));
     }
@@ -559,7 +557,7 @@ mod tests {
         );
         for shape in [connector(1.0, None), tapered] {
             assert_eq!(shape.curves(&[], 1.0, 1.0).data(), "");
-            let point = shape.curves(&[Point::new(5.0, 5.0)], 1.0, 1.0);
+            let point = shape.curves(&[Point::new(5.0, 5.0)], 0.5, 1.0);
             assert_ne!(point.points, Vec::new());
             assert!(
                 point
