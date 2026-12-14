@@ -505,6 +505,72 @@ mod tests {
     }
 
     #[test]
+    fn three_points_draw_the_quadratic_b_spline() {
+        let places = [
+            Point::new(0.0, 0.0),
+            Point::new(40.0, 80.0),
+            Point::new(100.0, 0.0),
+        ];
+        let points = connector(1.0, None).curves(&places, 1.0, 1.0).points;
+        let [first, second, third, fourth] = points[..] else {
+            panic!("{points:?}");
+        };
+        assert!(close(first, places[0]) && close(fourth, places[2]));
+        assert!(close(
+            at(&[first, second, third, fourth], 0.5),
+            Point::new(45.0, 40.0)
+        ));
+    }
+
+    #[test]
+    fn a_drawn_fraction_of_a_spline_collapses_the_curves_past_its_tip() {
+        let places = [
+            Point::new(0.0, 0.0),
+            Point::new(20.0, 60.0),
+            Point::new(80.0, 70.0),
+            Point::new(120.0, 10.0),
+            Point::new(160.0, 50.0),
+            Point::new(200.0, 0.0),
+        ];
+        let travelled = |curves: &Curves| {
+            curves
+                .flattened(64)
+                .windows(2)
+                .map(|pair| pair[0].distance(pair[1]))
+                .sum::<f64>()
+        };
+        let whole = connector(1.0, None).curves(&places, 1.0, 1.0);
+        let half = connector(1.0, None).curves(&places, 0.5, 1.0);
+        assert_eq!(half.points.len(), whole.points.len());
+        assert!(close(half.points[0], places[0]));
+        let tip = *half.points.last().unwrap();
+        assert!(close(half.points[half.points.len() - 4], tip));
+        assert!((travelled(&half) / travelled(&whole) - 0.5).abs() < 1e-2);
+    }
+
+    #[test]
+    fn one_place_draws_a_point_and_none_draws_nothing() {
+        let tapered = connector(
+            1.0,
+            Some(Taper {
+                start: 2.0,
+                end: 2.0,
+            }),
+        );
+        for shape in [connector(1.0, None), tapered] {
+            assert_eq!(shape.curves(&[], 1.0, 1.0).data(), "");
+            let point = shape.curves(&[Point::new(5.0, 5.0)], 1.0, 1.0);
+            assert_ne!(point.points, Vec::new());
+            assert!(
+                point
+                    .points
+                    .iter()
+                    .all(|corner| corner.distance(Point::new(5.0, 5.0)) <= 1.0)
+            );
+        }
+    }
+
+    #[test]
     fn a_taper_keeps_its_commands_and_its_widths_at_both_ends() {
         let tapered = connector(
             1.0,

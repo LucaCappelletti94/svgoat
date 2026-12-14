@@ -131,11 +131,7 @@ impl Animation for Connect {
     }
 
     fn apply(&self, context: &mut AnimationContext<'_>) -> Result<(), AnimError> {
-        let count = context.targets().len();
-        if count < 2 {
-            return Err(AnimError("a connector joins at least two targets".into()));
-        }
-        let points = (0..count)
+        let points = (0..context.targets().len())
             .map(|target| {
                 let number = target + 1;
                 TargetPoint {

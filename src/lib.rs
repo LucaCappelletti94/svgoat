@@ -34,7 +34,7 @@ pub mod xml;
 
 pub use animation::{
     AnimError, Animation, AnimationContext, AnimationKind, Overlay, ParamKind, ParamSpec,
-    Requirements, Showing, TargetPath, TargetReq,
+    Requirements, Showing, TargetPath, TargetPoint, TargetReq,
 };
 pub use asset::{Asset, AssetInfo, SvgAsset};
 pub use compile::{RenderCtx, Repeat};
