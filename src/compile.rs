@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use crate::font::{self, Font};
 use crate::geom::{Affine, Point};
 use crate::time::{Easing, fmt_num};
 use crate::timeline::{Channel, Pose, Prop, Strokes, Timeline, Track, path_data, written_path};
@@ -49,6 +50,9 @@ pub struct RenderCtx {
     /// and numbers carry no more decimals than it needs. Zero keeps every sampled keyframe and
     /// writes four decimals.
     pub tolerance: f64,
+    /// Faces embedded for the text naming their family, each cut to the characters of the text
+    /// elements drawing with it.
+    pub fonts: Vec<Font>,
 }
 
 impl Default for RenderCtx {
@@ -61,6 +65,7 @@ impl Default for RenderCtx {
             size: None,
             prefix: String::from("svgoat-"),
             tolerance: 0.05,
+            fonts: Vec::new(),
         }
     }
 }
@@ -765,7 +770,13 @@ fn keyframes_css(
     write_keyframes(name, &written, duration, css);
 }
 
-fn root_element(timeline: &Timeline, options: &RenderCtx) -> Element {
+/// The `svg` root, styled with the faces `drawn` uses and with `css`.
+fn root_element(
+    timeline: &Timeline,
+    options: &RenderCtx,
+    drawn: [&Element; 2],
+    css: Option<&str>,
+) -> Element {
     let view_box = timeline.view_box;
     let mut root = Element::new("svg").with(
         "viewBox",
@@ -778,6 +789,11 @@ fn root_element(timeline: &Timeline, options: &RenderCtx) -> Element {
     if let Some((width, height)) = options.size {
         root.set("width", fmt_num(width));
         root.set("height", fmt_num(height));
+    }
+    let mut style = font::faces(&options.fonts, drawn);
+    style.push_str(css.unwrap_or_default());
+    if !style.is_empty() {
+        root.push(Element::new("style").child(style));
     }
     root
 }
@@ -976,10 +992,8 @@ pub fn animated(timeline: &Timeline, options: &RenderCtx) -> Svg {
         add_stills(&mut content, &reshaping, prefix, &mut css);
     }
     scale_strokes(&mut content, &stroking, Met::NONE, &mut Vec::new(), prefix);
-    let mut root = root_element(timeline, options);
-    if counter > 0 || !reshaping.is_empty() {
-        root.push(Element::new("style").child(css));
-    }
+    let css = (counter > 0 || !reshaping.is_empty()).then_some(css.as_str());
+    let root = root_element(timeline, options, [&content, &defs], css);
     Svg::from_root(assemble(root, defs, content, timeline, prefix))
 }
 
@@ -1133,16 +1147,11 @@ pub fn frame_element(timeline: &Timeline, time: f64, options: &RenderCtx) -> Ele
         &mut Vec::new(),
         &options.prefix,
     );
-    assemble(
-        root_element(timeline, options),
-        defs,
-        content,
-        timeline,
-        &options.prefix,
-    )
+    let root = root_element(timeline, options, [&content, &defs], None);
+    assemble(root, defs, content, timeline, &options.prefix)
 }
 
-/// Static SVG of the frame at `time`, with no CSS.
+/// Static SVG of the frame at `time`, with no CSS beyond the font faces its text draws with.
 #[must_use]
 pub fn frame(timeline: &Timeline, time: f64, options: &RenderCtx) -> Svg {
     Svg::from_root(frame_element(timeline, time, options))

@@ -8,6 +8,7 @@ pub mod compile;
 pub mod composite;
 pub mod connector;
 pub mod diagnostic;
+pub mod font;
 pub mod gallery;
 pub mod geom;
 pub mod grains;
@@ -43,6 +44,7 @@ pub use diagnostic::{
     BuildError, Built, CameraError, CompositeError, Diagnostic, DiagnosticCode, LightError,
     MechanicsError, PlaceError, PullError, ReleaseError, Severity,
 };
+pub use font::{Font, FontError};
 pub use geom::{Point, Rect, ViewBox};
 pub use grains::{GrainState, Grains, Heap};
 pub use light::{Light, LightState, Source};

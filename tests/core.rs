@@ -594,6 +594,7 @@ fn compiled_output_preserves_poster_repeat_sampling_and_definitions() {
         size: Some((200.0, 100.0)),
         prefix: "p-".into(),
         tolerance: 0.0,
+        fonts: Vec::new(),
     };
     let svg = compile::animated(&timeline, &options);
     let root = Element::parse(svg.as_str()).unwrap();

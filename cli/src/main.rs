@@ -663,7 +663,10 @@ fn write_frames(
         .scenes
         .get(scene_id)
         .ok_or_else(|| CliError::NoScene(scene_id.to_owned()))?;
-    for (index, frame) in renderer.frames(scene.as_ref(), fps, width)?.enumerate() {
+    for (index, frame) in renderer
+        .frames(scene.as_ref(), &RenderCtx::default(), fps, width)?
+        .enumerate()
+    {
         write(&out.join(format!("{scene_id}-{index:05}.png")), frame?)?;
     }
     Ok(())
