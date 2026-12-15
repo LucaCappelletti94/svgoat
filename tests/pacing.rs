@@ -223,6 +223,32 @@ fn what_turns_out_of_the_frame_ends_no_rest() {
 }
 
 #[test]
+fn what_turns_fixed_to_the_frame_ends_a_rest_the_camera_zooms_away_from() {
+    let (registry, theme) = (registry(), MECHANICS.build());
+    let built = SceneBuilder::new(
+        "framed",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(8),
+        &registry,
+        &theme,
+    )
+    .instance("square", "square", [40.0, 60.0])
+    .instance_spec(InstanceSpec::new("wheel", "wheel", [120.0, 150.0]).fixed())
+    .camera("square", 4.0)
+    .step(
+        "tween",
+        &["wheel"],
+        3.0,
+        6.0,
+        Params::new().with("rotate", 2160.0),
+    )
+    .build()
+    .unwrap();
+    let rests = raised(&built, DiagnosticCode::Resting);
+    assert!(spans(&rests, &[(0.0, 3.0), (6.0, 8.0)]), "{rests:?}");
+}
+
+#[test]
 fn what_turns_unseen_ends_no_rest() {
     let (registry, theme) = (registry(), MECHANICS.build());
     let built = dragging(&registry, &theme)

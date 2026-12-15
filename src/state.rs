@@ -104,6 +104,10 @@ pub struct InstanceState {
     /// Container it is drawn inside, absent when it is in no container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inside: Option<String>,
+    /// Drawn in the frame's own units over everything the camera moves, which its position and
+    /// box are in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
     /// Scene position of the asset origin.
     pub x: f64,
     /// Scene position of the asset origin.
@@ -300,6 +304,8 @@ pub enum DifferenceKind {
     Parent,
     /// Container it is drawn inside.
     Inside,
+    /// Fixed to the frame on one side only.
+    Fixed,
     /// Slot bindings.
     Slots,
     /// Role bindings.
@@ -484,6 +490,19 @@ fn binding_differences(
         differences.push((
             DifferenceKind::Inside,
             format!("{:?} → {:?}", before.inside, after.inside),
+        ));
+    }
+    if before.fixed != after.fixed {
+        let text = |fixed: bool| {
+            if fixed {
+                "fixed to the frame"
+            } else {
+                "moved by the camera"
+            }
+        };
+        differences.push((
+            DifferenceKind::Fixed,
+            format!("{} → {}", text(before.fixed), text(after.fixed)),
         ));
     }
     if before.slots != after.slots {
@@ -770,6 +789,7 @@ mod tests {
             asset: "jar".into(),
             parent: None,
             inside: None,
+            fixed: false,
             x,
             y: 0.0,
             scale_x: 1.0,

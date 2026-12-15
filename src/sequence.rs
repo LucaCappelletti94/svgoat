@@ -214,8 +214,8 @@ impl Reframe {
     }
 
     /// A warning for each instance of `from` that the next scene fading in over it leaves painting
-    /// inside the frame of [`Self::to`] when the move ends, unfaded itself and riding or sitting in
-    /// no faded instance.
+    /// inside the frame of [`Self::to`] when the move ends, or inside the view box when it is fixed
+    /// to the frame, unfaded itself and riding or sitting in no faded instance.
     fn left_on_screen(&self, from: &dyn Scene, to: &dyn Scene) -> Vec<Diagnostic> {
         let (Some(framing), Some(_)) = (self.to, &self.dissolve.fade_in) else {
             return Vec::new();
@@ -240,8 +240,13 @@ impl Reframe {
         instances
             .iter()
             .filter(|(id, instance)| {
-                let painted = libm::fmaximum_num(instance.bounds.width, instance.bounds.height) * framing.zoom;
-                painted >= 0.5 && instance.bounds.intersects(&frame) && !faded(id)
+                let (shown, zoom) = if instance.fixed {
+                    (&view, 1.0)
+                } else {
+                    (&frame, framing.zoom)
+                };
+                let painted = libm::fmaximum_num(instance.bounds.width, instance.bounds.height) * zoom;
+                painted >= 0.5 && instance.bounds.intersects(shown) && !faded(id)
             })
             .map(|(id, _)| Diagnostic {
                 code: DiagnosticCode::StillOnScreen,

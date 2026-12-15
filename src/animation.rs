@@ -318,8 +318,8 @@ pub struct Overlay {
     pub pivot: Option<Point>,
     /// Draw under the parent's drawing instead of over it.
     pub behind: bool,
-    /// Free instance a scene-level overlay is drawn directly beneath, over every instance when
-    /// absent or carried by another.
+    /// Free instance a scene-level overlay is drawn directly beneath, over every instance the
+    /// camera moves when absent, carried by another or fixed to the frame.
     pub under: Option<String>,
     /// Renderings that draw it.
     pub showing: Showing,

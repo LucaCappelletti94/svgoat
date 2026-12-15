@@ -1,5 +1,7 @@
 //! Scene framing sampled into the track around its content.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Point, ViewBox};
@@ -8,10 +10,14 @@ use crate::sequence::CameraMove;
 use crate::state::CameraState;
 use crate::time::Easing;
 use crate::timeline::{Basis, Channel, Key, Outline, Pose, Prop, Timeline, Track};
-use crate::xml::Element;
+use crate::xml::{Element, Node};
 
 /// Id of the group the camera moves, which no instance, part or overlay can take.
 pub const CAMERA_ID: &str = "camera--frame";
+
+/// Id of the group a scene draws in the frame's own units over what the camera moves, which no
+/// instance, part or overlay can take.
+pub const FIXED_ID: &str = "camera--fixed";
 
 /// Id of the clip path cutting the content at the frame.
 pub(crate) const CLIP_ID: &str = "camera--clip";
@@ -208,7 +214,8 @@ pub(crate) fn lead(
 /// Makes `timeline` of the next scene stand wherever `closing`, the move over the scene before onto
 /// `to`, shows the place `to` shows when it ends. A group around its root, its id carrying
 /// `prefix`, moves and scales the picture it shows when `closing` ends there, cut at its frame, and
-/// keeps its strokes at their width on the screen.
+/// keeps its strokes at their width on the screen. What `timeline` draws fixed to the frame stays
+/// out of that group, over it and in its place.
 pub(crate) fn follow(timeline: &mut Timeline, prefix: &str, closing: &Shots, to: CameraState) {
     let view = timeline.view_box;
     let centre = view.center();
@@ -230,9 +237,49 @@ pub(crate) fn follow(timeline: &mut Timeline, prefix: &str, closing: &Shots, to:
     };
     let track = carried.track(view);
     let id = format!("{prefix}{FOLLOW_ID}");
-    let root = std::mem::replace(&mut timeline.root, Element::new("g").with("id", id.clone()));
+    let mut root = std::mem::replace(&mut timeline.root, Element::new("g").with("id", id.clone()));
+    let fixed = lift_fixed(&mut root, &mut timeline.tracks);
     timeline.root.push(root);
+    if let Some(fixed) = fixed {
+        let followed = std::mem::replace(&mut timeline.root, Element::new("g"));
+        timeline.root.push(followed);
+        timeline.root.push(fixed);
+    }
     timeline.tracks.insert(id, track);
+}
+
+/// Takes every group fixed to the frame out of `element`, returning them inside copies of the
+/// elements around them, or `None` when it holds none. A copy of an element with an id takes the
+/// id with `--fixed` appended and a copy of its track among `tracks`.
+fn lift_fixed(element: &mut Element, tracks: &mut BTreeMap<String, Track>) -> Option<Element> {
+    let mut lifted = Vec::new();
+    let mut index = 0;
+    while index < element.children.len() {
+        if let Node::Element(child) = &mut element.children[index] {
+            if child.id().is_some_and(|id| id.ends_with(FIXED_ID)) {
+                lifted.push(element.children.remove(index));
+                continue;
+            }
+            if let Some(inner) = lift_fixed(child, tracks) {
+                lifted.push(Node::Element(inner));
+            }
+        }
+        index += 1;
+    }
+    if lifted.is_empty() {
+        return None;
+    }
+    let mut shell = Element::new(element.name.as_str());
+    shell.attrs.clone_from(&element.attrs);
+    if let Some(id) = element.id() {
+        let twin = format!("{id}--fixed");
+        if let Some(track) = tracks.get(id).cloned() {
+            tracks.insert(twin.clone(), track);
+        }
+        shell.set("id", twin);
+    }
+    shell.children = lifted;
+    Some(shell)
 }
 
 /// The framing `progress` of the way from `from` to `to`.

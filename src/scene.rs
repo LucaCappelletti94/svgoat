@@ -15,7 +15,7 @@ use crate::animation::{
 use crate::asset::{
     Asset, AssetInfo, GEOMETRY, PaintedHull, Part, covering_outlines, paint_attributes, shape_hull,
 };
-use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
+use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, FIXED_ID, Shots};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite;
 use crate::connector::{Connector, ControlPoint, Dashes, Fill, Width};
@@ -264,6 +264,10 @@ pub struct Caption {
 }
 
 /// One asset placed in a scene.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag states an independent property of the instance"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstanceSpec {
     /// Instance id, `[a-z][a-z0-9-]*`; scenes chain by matching ids.
@@ -317,6 +321,11 @@ pub struct InstanceSpec {
     /// screen. What rides on it or lies inside it keeps its own choice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strokes_follow_size: bool,
+    /// Drawn in the frame's own units over everything the camera moves, so it keeps its place and
+    /// its stroke widths on the screen whatever the camera does. What rides on it or lies inside it
+    /// is fixed with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
     /// How the liquid of its `liquid` part answers the motion of the instance, when that part
     /// sits in a clip that keeps it inside the container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -393,6 +402,7 @@ impl InstanceSpec {
             enters: false,
             exits: false,
             strokes_follow_size: false,
+            fixed: false,
             liquid: None,
             swing: None,
             sediment: None,
@@ -430,6 +440,13 @@ impl InstanceSpec {
     #[must_use]
     pub fn strokes_follow_size(mut self) -> Self {
         self.strokes_follow_size = true;
+        self
+    }
+
+    /// Draws it in the frame's own units over everything the camera moves.
+    #[must_use]
+    pub fn fixed(mut self) -> Self {
+        self.fixed = true;
         self
     }
 
@@ -2557,6 +2574,7 @@ impl<'a> Compositor<'a> {
             });
         }
         Self::check_cycles(&scene, &instances)?;
+        Self::fix_carried(&scene, &mut instances)?;
         for (index, placed) in instances.iter().enumerate() {
             uptake_masses(&instances, index).map_err(|error| BuildError::Liquid {
                 scene: scene.clone(),
@@ -2659,6 +2677,28 @@ impl<'a> Compositor<'a> {
                 name: anchor.to_owned(),
             }
         })
+    }
+
+    /// Fixes to the frame every instance that rides on or lies inside, directly or not, a free
+    /// instance fixed to it. Fails when an instance fixed to the frame rides on or lies inside one
+    /// the camera moves.
+    fn fix_carried(scene: &str, instances: &mut [Placed]) -> Result<(), BuildError> {
+        for index in 0..instances.len() {
+            let mut carrier = index;
+            while let Some(mount) = &instances[carrier].mount {
+                carrier = mount.parent;
+            }
+            let fixed = instances[carrier].spec.fixed;
+            if instances[index].spec.fixed && !fixed {
+                return Err(BuildError::FixedCarried {
+                    scene: scene.to_owned(),
+                    instance: instances[index].spec.id.clone(),
+                    carrier: instances[carrier].spec.id.clone(),
+                });
+            }
+            instances[index].spec.fixed = fixed;
+        }
+        Ok(())
     }
 
     /// Fails when following parents from some instance comes back to it.
@@ -4034,19 +4074,13 @@ impl<'a> Compositor<'a> {
         }
         self.attach_channels(&mut tracks);
         add_surface_tracks(surfaces, &mut tracks);
-        let mut free = self.nest(pieces, &tracks)?;
+        let (mut free, fixed) = self.nest(pieces, &tracks)?;
         let over = self.slip_under(&mut free, scene_overlays);
         root.children.extend(free.into_iter().map(Node::Element));
         root.children.extend(streams.into_iter().map(Node::Element));
         root.children.extend(over.into_iter().map(Node::Element));
         self.add_turnovers(&mut root, &mut tracks);
-        let mut framed = Element::new("g")
-            .with("id", CAMERA_ID)
-            .with("stroke-width", "1");
-        framed.children = std::mem::take(&mut root.children);
-        root.push(framed);
-        root.set("clip-path", format!("url(#{CLIP_ID})"));
-        tracks.insert(CAMERA_ID.to_owned(), self.shots.track(self.view_box));
+        self.frame_content(&mut root, fixed, &mut tracks);
         if let Some(caption) = caption {
             let mut element = self.caption_element(caption);
             self.finish_drawing(&mut element, "caption", &BTreeMap::new())?;
@@ -4055,8 +4089,30 @@ impl<'a> Compositor<'a> {
         Ok((root, tracks))
     }
 
+    /// Moves what `root` holds into the group the camera moves, puts the groups `fixed` to the
+    /// frame over it and cuts both at the frame.
+    fn frame_content(
+        &self,
+        root: &mut Element,
+        fixed: Vec<Element>,
+        tracks: &mut BTreeMap<String, Track>,
+    ) {
+        let mut framed = Element::new("g")
+            .with("id", CAMERA_ID)
+            .with("stroke-width", "1");
+        framed.children = std::mem::take(&mut root.children);
+        root.push(framed);
+        if !fixed.is_empty() {
+            let mut layer = Element::new("g").with("id", FIXED_ID);
+            layer.children = fixed.into_iter().map(Node::Element).collect();
+            root.push(layer);
+        }
+        root.set("clip-path", format!("url(#{CLIP_ID})"));
+        tracks.insert(CAMERA_ID.to_owned(), self.shots.track(self.view_box));
+    }
+
     /// Puts each of `overlays` directly beneath the group in `free` of the free instance it names,
-    /// returning those naming none, drawn over every instance.
+    /// returning those naming none there, drawn over every instance the camera moves.
     fn slip_under(
         &self,
         free: &mut Vec<Element>,
@@ -4199,12 +4255,14 @@ impl<'a> Compositor<'a> {
 
     /// Puts each attached instance's group into its parent, in front of the parent's drawing or
     /// inside the carrying part, and each contained one under the container's `front`, and ranks
-    /// instances in drawing order, contents before attachments. Returns the free groups.
+    /// instances in drawing order, contents before attachments and what the camera moves before
+    /// what is fixed to the frame. Returns the free groups the camera moves and those fixed to the
+    /// frame.
     fn nest(
         &mut self,
         mut pieces: Vec<Option<(Element, Vec<Element>, usize)>>,
         tracks: &BTreeMap<String, Track>,
-    ) -> Result<Vec<Element>, BuildError> {
+    ) -> Result<(Vec<Element>, Vec<Element>), BuildError> {
         let depth = |mut index: usize| {
             let mut depth = 0_usize;
             while let Some(mount) = &self.instances[index].mount {
@@ -4282,12 +4340,27 @@ impl<'a> Compositor<'a> {
             }
         }
         free.sort_by_key(|(index, _)| *index);
+        self.rank_layers();
+        let (fixed, framed): (Vec<_>, Vec<_>) = free
+            .into_iter()
+            .partition(|(index, _)| self.instances[*index].spec.fixed);
+        let groups = |groups: Vec<(usize, Element)>| -> Vec<Element> {
+            groups.into_iter().map(|(_, element)| element).collect()
+        };
+        Ok((groups(framed), groups(fixed)))
+    }
+
+    /// Ranks instances in drawing order, free ones by their place among the instances, what the
+    /// camera moves before what is fixed to the frame, each followed by what it carries, contents
+    /// before attachments.
+    fn rank_layers(&mut self) {
         self.layers = vec![0; self.instances.len()];
         let mut rank = 0;
         let mut pending: Vec<usize> = (0..self.instances.len())
             .rev()
             .filter(|&index| self.instances[index].mount.is_none())
             .collect();
+        pending.sort_by_key(|&index| !self.instances[index].spec.fixed);
         while let Some(index) = pending.pop() {
             self.layers[index] = rank;
             rank += 1;
@@ -4302,7 +4375,6 @@ impl<'a> Compositor<'a> {
             };
             pending.extend(riding(false).chain(riding(true)));
         }
-        Ok(free.into_iter().map(|(_, element)| element).collect())
     }
 
     /// Contained instance `index`'s group wrapped in one clipped by the `inside` shape of instance
@@ -4655,6 +4727,9 @@ impl<'a> Compositor<'a> {
         if self.instances[item].mount.is_some() {
             return Err(fail(PlaceError::NotFree));
         }
+        if self.instances[item].spec.fixed != self.instances[container].spec.fixed {
+            return Err(fail(PlaceError::Fixed));
+        }
         let info = self.instances[container].asset.info();
         let missing = |name: &str| BuildError::MissingPart {
             scene: scene.clone(),
@@ -4963,6 +5038,7 @@ impl<'a> Compositor<'a> {
                 .map(|(name, role)| (name.clone(), role.clone()))
                 .collect(),
             strokes_follow_size: source.strokes_follow_size,
+            fixed: source.fixed,
             ..InstanceSpec::new(new_id, asset_name.clone(), [0.0, 0.0])
         };
         let index = self.instances.len();
@@ -5878,6 +5954,9 @@ impl<'a> Compositor<'a> {
                     .iter()
                     .rposition(|placed| placed.spec.id == spec.target)
                     .ok_or_else(|| fail(CameraError::UnknownTarget(spec.target.clone())))?;
+                if self.instances[target].spec.fixed {
+                    return Err(fail(CameraError::FixedTarget(spec.target.clone())));
+                }
                 if !(spec.zoom.is_finite() && spec.zoom > 0.0) {
                     return Err(fail(CameraError::Zoom(spec.zoom)));
                 }
@@ -5911,6 +5990,11 @@ impl<'a> Compositor<'a> {
         let param = |name: &str| fail(CameraError::Param(name.to_owned()));
         if step.start < self.camera_end - 1e-9 {
             return Err(fail(CameraError::Overlap));
+        }
+        if self.instances[target].spec.fixed {
+            return Err(fail(CameraError::FixedTarget(
+                self.instances[target].spec.id.clone(),
+            )));
         }
         let from = self.shots.closing();
         let zoom = match step.params.get("zoom") {
@@ -6247,6 +6331,7 @@ impl<'a> Compositor<'a> {
                     asset: instance.asset.clone(),
                     parent: mounted(false),
                     inside: mounted(true),
+                    fixed: instance.fixed,
                     x: origin.x,
                     y: origin.y,
                     scale_x: frame.scale_x,

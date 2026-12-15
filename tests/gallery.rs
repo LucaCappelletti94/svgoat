@@ -245,6 +245,7 @@ fn scene(name: &str) -> ReportScene {
         asset: "vial<&\"'>".into(),
         parent: None,
         inside: None,
+        fixed: false,
         x: 12.0,
         y: 34.0,
         scale_x: 2.0,
