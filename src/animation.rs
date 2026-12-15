@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::asset::Asset;
-use crate::connector::Width;
+use crate::connector::{Dashes, Width};
 use crate::geom::{Affine, Point, ViewBox};
 use crate::liquid::Liquid;
 use crate::params::{ParamValue, Params, Values};
@@ -269,8 +269,10 @@ pub enum OverlaySource {
         points: Vec<TargetPoint>,
         /// Holten's β, from 0 for a straight line to 1 for a curve following its control polygon.
         bundling: f64,
-        /// How it is drawn.
+        /// How wide it is drawn.
         width: Width,
+        /// Dashes it is cut into from its start, `None` for an unbroken connector.
+        dashes: Option<Dashes>,
         /// Role of its paint, such as `ink/40`.
         role: String,
     },
@@ -362,6 +364,7 @@ impl Overlay {
         points: Vec<TargetPoint>,
         bundling: f64,
         width: Width,
+        dashes: Option<Dashes>,
         role: impl Into<String>,
     ) -> Self {
         Self::new(
@@ -369,6 +372,7 @@ impl Overlay {
                 points,
                 bundling,
                 width,
+                dashes,
                 role: role.into(),
             },
             Point::default(),

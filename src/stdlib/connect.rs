@@ -4,7 +4,7 @@ use crate::animation::{
     AnimError, Animation, AnimationContext, AnimationKind, Overlay, ParamKind, ParamSpec,
     Requirements, TargetPoint, TargetReq,
 };
-use crate::connector::{Taper, Width};
+use crate::connector::{Dashes, Taper, Width};
 use crate::params::{ParamValue, Params};
 use crate::registry::Registry;
 use crate::time::Easing;
@@ -95,13 +95,13 @@ impl Animation for Connect {
                 "dash",
                 ParamKind::Number,
                 None,
-                "Length of each dash of a dashed stroke, `gap` when only that one is set.",
+                "Length of each dash, laid from the start, `gap` when only that one is set.",
             ),
             ParamSpec::new(
                 "gap",
                 ParamKind::Number,
                 None,
-                "Length of each gap of a dashed stroke, `dash` when only that one is set.",
+                "Length of each gap between dashes, `dash` when only that one is set.",
             ),
             ParamSpec::new(
                 "role",
@@ -170,29 +170,29 @@ impl Animation for Connect {
                 .then(|| libm::fmaximum_num(context.number(name, 0.0), 0.0))
         };
         let (dash, gap) = (length("dash"), length("gap"));
-        let width = match (tapered, dash.or(gap)) {
-            (true, Some(_)) => {
-                return Err(AnimError(
-                    "a dashed connector takes no `start-width` or `end-width`".to_owned(),
-                ));
-            }
-            (true, None) => Width::Taper(Taper {
+        let dashes = dash.or(gap).map(|either| Dashes {
+            dash: dash.unwrap_or(either),
+            gap: gap.unwrap_or(either),
+        });
+        let width = if tapered {
+            Width::Taper(Taper {
                 start: libm::fmaximum_num(context.number("start-width", stroke), 0.0),
                 end: libm::fmaximum_num(context.number("end-width", stroke), 0.0),
-            }),
-            (false, Some(either)) => Width::Dashed {
-                width: stroke,
-                dash: dash.unwrap_or(either),
-                gap: gap.unwrap_or(either),
-            },
-            (false, None) => Width::Stroke(stroke),
+            })
+        } else {
+            Width::Stroke(stroke)
         };
         let draw = libm::fmaximum_num(context.number("draw", 0.4), 0.0);
         let draw_easing = context.easing("draw-easing", DRAW_EASING)?;
         let fade = libm::fmaximum_num(context.number("fade", 0.2), 0.0);
         let fade_easing = context.easing("fade-easing", FADE_EASING)?;
-        let mut overlay =
-            Overlay::connector(points, bundling, width, context.text("role", "ink/35"));
+        let mut overlay = Overlay::connector(
+            points,
+            bundling,
+            width,
+            dashes,
+            context.text("role", "ink/35"),
+        );
         let under = context.text("under", "");
         if !under.is_empty() {
             overlay = overlay.under(under);

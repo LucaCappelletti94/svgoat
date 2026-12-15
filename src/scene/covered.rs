@@ -116,8 +116,14 @@ impl Layer<'_> {
                     })
                     .collect();
                 let draw = instant.posing[self.node].map_or(1.0, |(pose, _)| pose.draw);
-                let curves = connector.curves(&places, draw, 1.0);
-                Some(vec![(curves.flattened(CONNECTOR_CHORDS), curves.closed)])
+                let curves = connector.curves(&places, draw, 1.0, 0);
+                Some(
+                    curves
+                        .flattened(CONNECTOR_CHORDS)
+                        .into_iter()
+                        .map(|run| (run, curves.closed))
+                        .collect(),
+                )
             }
             None => self.reshaped.and_then(|track| {
                 let outlined = instant.posing[self.node].map_or(time, |(_, outlined)| outlined);
