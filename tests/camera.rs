@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use svgoat_test_support::theme::DEFAULT as THEME;
 
-use svgoat::camera::{CAMERA_ID, FOLLOW_ID};
+use svgoat::camera::{CAMERA_ID, FIXED_ID, FOLLOW_ID};
 use svgoat::compile::{self, CAPTION_CLASS};
 use svgoat::gallery::{Gallery, GalleryConfig};
 use svgoat::manifest::Manifest;
@@ -29,6 +29,21 @@ const PIN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"
   <circle id="anchor-focus" cx="5" cy="5" r="1"/>
 </svg>"#;
 
+const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+  <rect width="10" height="10" fill="role:ink"/>
+  <circle id="anchor-origin" cx="0" cy="0" r="1"/>
+</svg>"#;
+
+const OUTLINE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+  <rect width="10" height="10" fill="none" stroke="role:ink" stroke-width="2"/>
+  <circle id="anchor-origin" cx="0" cy="0" r="1"/>
+</svg>"#;
+
+const TRAY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10">
+  <rect width="40" height="10" fill="role:paper" stroke="role:ink"/>
+  <circle id="anchor-inside" cx="20" cy="5" r="1"/>
+</svg>"#;
+
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
 /// Box centre of `item` placed at `[100, 200]`.
@@ -41,6 +56,9 @@ fn registry() -> Registry {
     let mut registry = Registry::standard();
     registry.register_asset("box", SvgAsset::parse(BOX).unwrap());
     registry.register_asset("pin", SvgAsset::parse(PIN).unwrap());
+    registry.register_asset("square", SvgAsset::parse(SQUARE).unwrap());
+    registry.register_asset("outline", SvgAsset::parse(OUTLINE).unwrap());
+    registry.register_asset("tray", SvgAsset::parse(TRAY).unwrap());
     registry
 }
 
@@ -1760,4 +1778,299 @@ fn a_dissolve_cuts_the_next_scene_at_its_frame_while_it_fades_in() {
         .unwrap();
         assert!(shown < 1e-9, "clip at {into} s into the move: {shown}");
     }
+}
+
+const SCREEN: Rect = Rect::new(0.0, 0.0, 200.0, 100.0);
+
+/// A 2 second scene over `SCREEN` whose camera zooms linearly from 1 to 4 onto `subject`, with
+/// `square` and `outline` fixed to the frame.
+fn zooming_past_fixed<'a>(registry: &'a Registry, theme: &'a Theme) -> SceneBuilder<'a> {
+    SceneBuilder::new("hud", SCREEN, Duration::from_secs(2), registry, theme)
+        .instance_spec(svgoat::InstanceSpec::new("square", "square", [20.0, 20.0]).fixed())
+        .instance("subject", "box", [100.0, 60.0])
+        .instance_spec(svgoat::InstanceSpec::new("outline", "outline", [160.0, 20.0]).fixed())
+        .step(
+            "camera",
+            &["subject"],
+            0.0,
+            2.0,
+            Params::new().with("zoom", 4.0).with("easing", "linear"),
+        )
+}
+
+/// First and one past the last column, then row, of the pixels among `columns` that frame `time`
+/// of `timeline` paints at one pixel per unit of width.
+#[cfg(feature = "render")]
+fn painted(
+    timeline: &svgoat::timeline::Timeline,
+    time: f64,
+    columns: std::ops::Range<u32>,
+) -> [u32; 4] {
+    let frame = compile::frame(timeline, time, &RenderCtx::default());
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "view box widths are small whole numbers"
+    )]
+    let width = timeline.view_box.width as u32;
+    let pixels = svgoat::render::Renderer::new()
+        .rasterise(&frame, width)
+        .unwrap();
+    let mut found = [u32::MAX, 0, u32::MAX, 0];
+    for row in 0..pixels.height() {
+        for column in columns.clone() {
+            if pixels.pixel(column, row).unwrap().alpha() > 0 {
+                found = [
+                    found[0].min(column),
+                    found[1].max(column + 1),
+                    found[2].min(row),
+                    found[3].max(row + 1),
+                ];
+            }
+        }
+    }
+    found
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn a_fixed_instance_holds_its_place_on_screen_while_the_camera_zooms() {
+    let (registry, theme) = (registry(), THEME.build());
+    let scene = zooming_past_fixed(&registry, &theme)
+        .build()
+        .unwrap()
+        .output;
+    let pose = |time: f64| scene.timeline().tracks[CAMERA_ID].pose_at(time).scale_x;
+    assert!((pose(1.0) - 2.5).abs() < 1e-9, "{}", pose(1.0));
+    for time in [0.5, 1.0, 1.5] {
+        assert_eq!(
+            painted(scene.timeline(), time, 0..50),
+            [20, 30, 20, 30],
+            "{time}"
+        );
+    }
+    let root = &scene.timeline().root;
+    assert!(root.find(CAMERA_ID).unwrap().find("square").is_none());
+    assert!(root.find(FIXED_ID).unwrap().find("square").is_some());
+    let svg = svgoat::xml::Element::parse(
+        compile::animated(scene.timeline(), &RenderCtx::default()).as_str(),
+    )
+    .unwrap();
+    let prefix = RenderCtx::default().prefix;
+    let camera = svg.find(&format!("{prefix}{CAMERA_ID}")).unwrap();
+    assert!(camera.find(&format!("{prefix}square")).is_none());
+    assert!(svg.find(&format!("{prefix}square")).is_some());
+    let exit = &scene.exit_state().instances;
+    assert!(exit["square"].fixed && !exit["subject"].fixed);
+    assert!(exit["square"].layer > exit["subject"].layer);
+}
+
+#[test]
+fn a_fixed_instance_keeps_its_stroke_width_while_the_camera_zooms() {
+    let (registry, theme) = (registry(), THEME.build());
+    let scene = zooming_past_fixed(&registry, &theme)
+        .build()
+        .unwrap()
+        .output;
+    for time in [0.0, 2.0] {
+        let frame = compile::frame(scene.timeline(), time, &RenderCtx::default()).into_string();
+        assert_eq!(rect_stroke(&frame, "outline").0, 2.0, "{time}");
+    }
+    let svg = compile::animated(scene.timeline(), &RenderCtx::default()).into_string();
+    assert_eq!(rect_stroke(&svg, "outline"), (2.0, false));
+}
+
+/// Shows a `square` overlay 20 units right of its subject, fading in over the first half of the
+/// step and out over the second.
+struct Badge;
+
+impl svgoat::Animation for Badge {
+    fn requirements(&self, _: &Params) -> svgoat::Requirements {
+        svgoat::Requirements::exactly(vec![svgoat::TargetReq::new("subject")])
+    }
+
+    fn params(&self) -> Vec<svgoat::ParamSpec> {
+        Vec::new()
+    }
+
+    fn apply(&self, context: &mut svgoat::AnimationContext<'_>) -> Result<(), svgoat::AnimError> {
+        let (start, end) = (context.start(), context.end());
+        let path = context.overlay(svgoat::Overlay::asset("square", Point::new(20.0, 0.0)).on(0));
+        context.visible_during(path, start, end, end - start);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn an_overlay_on_a_fixed_instance_fades_in_place_while_the_camera_moves() {
+    let mut registry = registry();
+    registry.register_animation("badge", Badge);
+    let theme = THEME.build();
+    let scene = zooming_past_fixed(&registry, &theme)
+        .step("badge", &["square"], 0.0, 2.0, Params::new())
+        .build()
+        .unwrap()
+        .output;
+    for time in [0.5, 1.0] {
+        assert_eq!(
+            painted(scene.timeline(), time, 35..55),
+            [40, 50, 20, 30],
+            "{time}"
+        );
+    }
+    let alpha = |time: f64| {
+        let frame = compile::frame(scene.timeline(), time, &RenderCtx::default());
+        svgoat::render::Renderer::new()
+            .rasterise(&frame, 200)
+            .unwrap()
+            .pixel(45, 25)
+            .unwrap()
+            .alpha()
+    };
+    assert!(alpha(0.5) < alpha(1.0), "{} {}", alpha(0.5), alpha(1.0));
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn a_dissolve_keeps_what_the_next_scene_fixes_to_the_frame_in_place() {
+    let (registry, theme) = (registry(), THEME.build());
+    let (wide, _) = closing_pair(&registry, &theme);
+    let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
+        .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
+        .instance_spec(svgoat::InstanceSpec::new("square", "square", [20.0, 20.0]).fixed())
+        .build()
+        .unwrap()
+        .output;
+    let big: Arc<dyn Scene> = Arc::new(big);
+    let nested = SequenceBuilder::new("inner")
+        .scene(big.clone())
+        .build()
+        .unwrap()
+        .output;
+    let joined = dissolving(2.0, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]);
+    for next in [big, Arc::new(nested)] {
+        let sequence = SequenceBuilder::new("dissolve")
+            .scene(wide.clone())
+            .reframe(next.clone(), joined.clone())
+            .deny_warnings()
+            .build()
+            .unwrap()
+            .output;
+        for time in [2.1, 2.5, 2.9, 3.5] {
+            assert_eq!(
+                painted(sequence.timeline(), time, 0..50),
+                [20, 30, 20, 30],
+                "{} playlist at {time} s",
+                next.id()
+            );
+        }
+        let clip = joined.outgoing(wide.as_ref(), next.as_ref());
+        for into in [0.1, 0.5, 0.9] {
+            assert_eq!(
+                painted(&clip, into, 0..50),
+                [20, 30, 20, 30],
+                "{} clip at {into} s",
+                next.id()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dissolve_warns_of_outgoing_fixed_instances_left_on_screen() {
+    let (registry, theme) = (registry(), THEME.build());
+    let (_, big) = closing_pair(&registry, &theme);
+    let wide = builder(&registry, &theme)
+        .instance_spec(svgoat::InstanceSpec::new("clock", "square", [20.0, 20.0]).fixed())
+        .build()
+        .unwrap()
+        .output;
+    let left = SequenceBuilder::new("dissolve")
+        .scene(Arc::new(wide))
+        .reframe(big, dissolving(2.0, &[("item", 0.6, 1.0)]))
+        .build()
+        .unwrap();
+    let found: Vec<(DiagnosticCode, Option<&str>)> = left
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code, diagnostic.location.instance.as_deref()))
+        .collect();
+    assert_eq!(found, [(DiagnosticCode::StillOnScreen, Some("clock"))]);
+}
+
+#[test]
+fn what_rides_a_fixed_instance_is_fixed_and_the_camera_never_frames_one() {
+    let (registry, theme) = (registry(), THEME.build());
+    let scene = |fixed: bool| {
+        let pin = svgoat::InstanceSpec::new("pin", "pin", [300.0, 100.0]);
+        SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+            .instance("item", "box", [100.0, 200.0])
+            .instance_spec(if fixed { pin.fixed() } else { pin })
+            .instance_spec(
+                svgoat::InstanceSpec::new("tag", "box", [0.0, 0.0]).attach("pin", "focus"),
+            )
+    };
+    let carried = scene(true).build().unwrap().output;
+    let exit = &carried.exit_state().instances;
+    assert!(exit["pin"].fixed && exit["tag"].fixed && !exit["item"].fixed);
+    let moved = scene(false).build().unwrap().output;
+    let kinds: Vec<DifferenceKind> = moved
+        .exit_state()
+        .diff(carried.entry_state(), 0.5)
+        .iter()
+        .map(|difference| difference.kind)
+        .collect();
+    assert_eq!(kinds, [DifferenceKind::Fixed, DifferenceKind::Fixed]);
+    let riding = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("pin", "pin", [300.0, 100.0])
+        .instance_spec(
+            svgoat::InstanceSpec::new("tag", "box", [0.0, 0.0])
+                .attach("pin", "focus")
+                .fixed(),
+        )
+        .build()
+        .err();
+    assert_eq!(
+        riding,
+        Some(BuildError::FixedCarried {
+            scene: "shot".to_owned(),
+            instance: "tag".to_owned(),
+            carrier: "pin".to_owned(),
+        })
+    );
+    let camera_error = |step: Option<usize>| {
+        Some(BuildError::Camera {
+            scene: "shot".to_owned(),
+            step,
+            error: CameraError::FixedTarget("pin".to_owned()),
+        })
+    };
+    assert_eq!(
+        scene(true).camera("pin", 2.0).build().err(),
+        camera_error(None)
+    );
+    assert_eq!(
+        scene(true)
+            .step("camera", &["pin"], 0.0, 1.0, Params::new())
+            .build()
+            .err(),
+        camera_error(Some(0))
+    );
+    let placed = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("item", "square", [100.0, 100.0])
+        .instance_spec(svgoat::InstanceSpec::new("tray", "tray", [200.0, 200.0]).fixed())
+        .step("place-into", &["item", "tray"], 0.0, 1.0, Params::new())
+        .build()
+        .err();
+    assert!(
+        matches!(
+            placed,
+            Some(BuildError::PlaceInto {
+                error: svgoat::PlaceError::Fixed,
+                ..
+            })
+        ),
+        "{placed:?}"
+    );
 }

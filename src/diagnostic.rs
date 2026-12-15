@@ -267,6 +267,18 @@ pub enum BuildError {
         /// An instance on the loop.
         instance: String,
     },
+    /// An instance fixed to the frame rides on or lies inside an instance the camera moves.
+    #[error(
+        "scene `{scene}`: `{instance}` is fixed to the frame but rides on or lies inside `{carrier}`, which the camera moves"
+    )]
+    FixedCarried {
+        /// Scene id.
+        scene: String,
+        /// Instance fixed to the frame.
+        instance: String,
+        /// Free instance that carries it.
+        carrier: String,
+    },
     /// A composite step cannot be expanded into scene steps.
     #[error("scene `{scene}`: step {step} cannot expand `{composite}`, {error}")]
     Composite {
@@ -584,6 +596,9 @@ pub enum CameraError {
     /// The framing names an instance the scene lacks.
     #[error("frames unknown instance `{0}`")]
     UnknownTarget(String),
+    /// The framing names an instance fixed to the frame, which the camera cannot frame.
+    #[error("frames `{0}`, which is fixed to the frame")]
+    FixedTarget(String),
 }
 
 /// Why a composite step cannot be expanded.
@@ -633,6 +648,9 @@ pub enum PlaceError {
     /// An element required to stand still moves during the transfer.
     #[error("`{0}` moves during the transfer")]
     Moving(String),
+    /// One of the item and the container is fixed to the frame and the other is not.
+    #[error("one of the item and the container is fixed to the frame and the other is not")]
+    Fixed,
 }
 
 /// Why a `release` step cannot swap.

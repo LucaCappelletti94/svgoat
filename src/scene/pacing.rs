@@ -511,6 +511,11 @@ impl Compositor<'_> {
             let mut in_frame = |instance: usize, screen: &Affine| {
                 *framed[instance].get_or_insert_with(|| {
                     let placed = &self.instances[instance];
+                    let screen = if placed.spec.fixed {
+                        &Affine::default()
+                    } else {
+                        screen
+                    };
                     let scene = self
                         .frame(instance, time, &pose)
                         .affine
