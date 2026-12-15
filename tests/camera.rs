@@ -9,13 +9,13 @@ use svgoat::compile::{self, CAPTION_CLASS};
 use svgoat::gallery::{Gallery, GalleryConfig};
 use svgoat::manifest::Manifest;
 use svgoat::playlist::{Entrance, Playlist};
-use svgoat::state::{CameraState, DifferenceKind};
+use svgoat::state::{CameraState, DifferenceKind, PartState};
 use svgoat::time::Easing;
 use svgoat::timeline::Pose;
 use svgoat::{
-    BuildError, CameraError, CameraMove, DiagnosticCode, Dissolve, Fade, FadeOut, Join, MoveFade,
-    MoveFadeOut, ParamValue, Params, Point, Rect, Reframe, Registry, RenderCtx, Scene,
-    SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
+    BuildError, CameraError, CameraMove, DiagnosticCode, Dissolve, Fade, FadeOut, InstanceSpec,
+    Join, MoveFade, MoveFadeOut, ParamValue, Params, Point, Rect, Reframe, Registry, RenderCtx,
+    Scene, SceneBuilder, SequenceBuilder, StandardScene, SvgAsset, Theme,
 };
 
 /// A box whose origin is its bottom centre, so its box centre sits 10 units above it.
@@ -44,6 +44,11 @@ const TRAY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10
   <circle id="anchor-inside" cx="20" cy="5" r="1"/>
 </svg>"#;
 
+const RIG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+  <circle id="anchor-origin" cx="0" cy="0" r="0"/>
+  <circle id="anchor-focus" cx="200" cy="150" r="0"/>
+</svg>"#;
+
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
 /// Box centre of `item` placed at `[100, 200]`.
@@ -59,6 +64,7 @@ fn registry() -> Registry {
     registry.register_asset("square", SvgAsset::parse(SQUARE).unwrap());
     registry.register_asset("outline", SvgAsset::parse(OUTLINE).unwrap());
     registry.register_asset("tray", SvgAsset::parse(TRAY).unwrap());
+    registry.register_asset("rig", SvgAsset::parse(RIG).unwrap());
     registry
 }
 
@@ -126,6 +132,42 @@ fn a_scene_opens_on_its_framing_and_clips_its_content_to_the_frame() {
     assert_eq!(whole.entry_state().camera, None);
     let json = serde_json::to_value(whole.entry_state()).unwrap();
     assert!(json.get("camera").is_none(), "{json}");
+}
+
+#[test]
+fn only_instances_that_paint_are_noted_as_never_visible() {
+    let (registry, theme) = (registry(), THEME.build());
+    let built = builder(&registry, &theme)
+        .instance("rig", "rig", [0.0, 0.0])
+        .instance_spec(
+            InstanceSpec::new("hidden", "box", [200.0, 200.0]).pose(PartState {
+                opacity: 0.0,
+                ..PartState::default()
+            }),
+        )
+        .instance("far", "box", [1000.0, 1000.0])
+        .camera("rig", 1.0)
+        .build()
+        .unwrap();
+    let found: Vec<_> = built
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            matches!(
+                diagnostic.code,
+                DiagnosticCode::NeverVisible | DiagnosticCode::OutOfBounds
+            )
+        })
+        .map(|diagnostic| (diagnostic.code, diagnostic.location.instance.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (DiagnosticCode::NeverVisible, Some("hidden")),
+            (DiagnosticCode::OutOfBounds, Some("far")),
+            (DiagnosticCode::NeverVisible, Some("far")),
+        ]
+    );
 }
 
 #[test]
