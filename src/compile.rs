@@ -278,6 +278,9 @@ struct Stroking {
     strokes: Strokes,
     /// Its own factor, when it has one.
     factor: Option<StrokeFactor>,
+    /// Whether it reveals its strokes, so the dash patterns inside it measure each shape as one
+    /// unit long.
+    reveals: bool,
 }
 
 impl Stroking {
@@ -285,9 +288,11 @@ impl Stroking {
     /// leaves them alone.
     fn of(track: &Track, factor: impl FnOnce() -> StrokeFactor) -> Option<Self> {
         let factor = scales_strokes(track).then(factor);
-        (factor.is_some() || track.strokes != Strokes::Inherited).then_some(Self {
+        let reveals = draws(track);
+        (factor.is_some() || reveals || track.strokes != Strokes::Inherited).then_some(Self {
             strokes: track.strokes,
             factor,
+            reveals,
         })
     }
 }
@@ -318,12 +323,13 @@ impl Product {
 }
 
 /// Stroke factors met above an element, `around` all of them and `taken` those its strokes take,
-/// whose custom properties start at `from`.
+/// whose custom properties start at `from`, and whether an element above reveals its strokes.
 #[derive(Clone, Copy)]
 struct Met {
     around: Product,
     taken: Product,
     from: usize,
+    revealed: bool,
 }
 
 impl Met {
@@ -331,13 +337,14 @@ impl Met {
         around: Product::ONE,
         taken: Product::ONE,
         from: 0,
+        revealed: false,
     };
 }
 
-/// Multiplies every `stroke-width` from `element` down by the factors of the elements around it
-/// that its strokes take, as `stroking` keys them by id. `met` holds the factors met above, while
-/// `properties` holds the custom property of each moving one, which drives the width from an
-/// inline style.
+/// Multiplies every `stroke-width` from `element` down, and every dash pattern and dash offset
+/// measured in its units, by the factors of the elements around it that its strokes take, as
+/// `stroking` keys them by id. `met` holds the factors met above, while `properties` holds the
+/// custom property of each moving one, which drives the lengths from an inline style.
 fn scale_strokes<'factors>(
     element: &mut Element,
     stroking: &'factors BTreeMap<&str, Stroking>,
@@ -370,26 +377,63 @@ fn scale_strokes<'factors>(
                 properties.push(property);
             }
         }
+        met.revealed |= stroking.reveals;
     }
-    if let Some(width) = element
-        .get("stroke-width")
-        .and_then(|width| width.parse::<f64>().ok())
-    {
-        element.set("stroke-width", fmt_num(width * met.taken.poster));
-        let taken = &properties[met.from..];
-        if !taken.is_empty() {
-            let mut declaration = String::from("stroke-width:calc(");
-            for property in taken {
-                let _ = write!(declaration, "var({property}) * ");
-            }
-            let _ = write!(declaration, "{}px)", fmt_num(width * met.taken.fixed));
-            add_style(element, &declaration);
-        }
+    let taken = &properties[met.from..];
+    scale_lengths(element, "stroke-width", met.taken, taken);
+    if !met.revealed && element.get("pathLength").is_none() {
+        scale_lengths(element, "stroke-dasharray", met.taken, taken);
+        scale_lengths(element, "stroke-dashoffset", met.taken, taken);
     }
     for child in element.elements_mut() {
         scale_strokes(child, stroking, met, properties, prefix);
     }
     properties.truncate(depth);
+}
+
+/// Multiplies each length attribute `name` of `element` lists by `taken`, and by the custom
+/// properties `properties` in an inline style when any factor it takes moves.
+fn scale_lengths(element: &mut Element, name: &str, taken: Product, properties: &[&str]) {
+    let Some(value) = element.get(name) else {
+        return;
+    };
+    let lengths = || {
+        value
+            .split(|character: char| character == ',' || character.is_ascii_whitespace())
+            .filter(|length| !length.is_empty())
+            .map(crate::asset::stroke_width)
+    };
+    let mut scaled = String::new();
+    for length in lengths() {
+        let Some(length) = length else {
+            return;
+        };
+        if !scaled.is_empty() {
+            scaled.push(' ');
+        }
+        scaled.push_str(&fmt_num(length * taken.poster));
+    }
+    if scaled.is_empty() {
+        return;
+    }
+    let declaration = (!properties.is_empty()).then(|| {
+        let mut declaration = format!("{name}:");
+        for (index, length) in lengths().flatten().enumerate() {
+            if index > 0 {
+                declaration.push(' ');
+            }
+            declaration.push_str("calc(");
+            for property in properties {
+                let _ = write!(declaration, "var({property}) * ");
+            }
+            let _ = write!(declaration, "{}px)", fmt_num(length * taken.fixed));
+        }
+        declaration
+    });
+    element.set(name, scaled);
+    if let Some(declaration) = declaration {
+        add_style(element, &declaration);
+    }
 }
 
 /// Sets the `d` of an element whose track reshapes it to its outline at `time`.

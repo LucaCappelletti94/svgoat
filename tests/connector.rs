@@ -23,6 +23,8 @@ const PIXELS: u32 = 480;
 const WIDTH: f64 = 4.0;
 const DURATION: f64 = 4.0;
 const START: Point = Point::new(80.0, 100.0);
+const DASH: f64 = 8.0;
+const GAP: f64 = 10.0;
 
 fn stroked() -> Params {
     Params::new()
@@ -35,6 +37,10 @@ fn stroked() -> Params {
 
 fn tapered() -> Params {
     stroked().with("start-width", WIDTH).with("end-width", 1.0)
+}
+
+fn dashed() -> Params {
+    stroked().with("dash", DASH).with("gap", GAP)
 }
 
 fn registry() -> Registry {
@@ -164,6 +170,31 @@ fn traces(painted: &[Point], (from, to): (Point, Point)) -> bool {
         .iter()
         .all(|point| distance_to_segment(*point, from, to) <= WIDTH / 2.0 + 1.0)
         && (1..10).all(|step| reaches(painted, (from, to), f64::from(step) / 10.0))
+}
+
+/// Whether `painted` covers the middle of every dash and leaves the middle of every gap clear,
+/// the pattern laid from `from` towards `to` and drawn along its first `drawn` scene units, with
+/// nothing past the round cap of its tip.
+fn dashes(painted: &[Point], (from, to): (Point, Point), drawn: f64) -> bool {
+    let length = from.distance(to);
+    let along = |point: &Point| {
+        ((point.x - from.x) * (to.x - from.x) + (point.y - from.y) * (to.y - from.y)) / length
+    };
+    let mut start = 0.0;
+    let mut laid = true;
+    while start < length {
+        let (dash, gap) = (start + DASH / 2.0, start + DASH + GAP / 2.0);
+        if dash + 1.0 < drawn {
+            laid &= reaches(painted, (from, to), dash / length);
+        }
+        if gap < length {
+            laid &= !reaches(painted, (from, to), gap / length);
+        }
+        start += DASH + GAP;
+    }
+    laid && painted
+        .iter()
+        .all(|point| along(point) <= drawn + WIDTH / 2.0 + 1.0)
 }
 
 /// Last point of path data.
@@ -480,8 +511,98 @@ fn png_frames_draw_the_connector_between_the_anchors_where_they_are() {
 }
 
 #[test]
+fn a_dashed_connector_keeps_its_dashes_in_place_as_it_reshapes_and_draws_on() {
+    let moving = scene(true, dashed());
+    for time in [0.5, 2.0, 3.5] {
+        let end = end(&moving, time);
+        assert!(
+            dashes(
+                &painted(&moving, time, PATH),
+                (START, end),
+                START.distance(end)
+            ),
+            "at {time}s, connector to {end:?}"
+        );
+    }
+    let (registry, theme) = (registry(), DEFAULT.build());
+    let drawing = builder(&registry, &theme, "box")
+        .step(
+            "connect",
+            &["a", "b"],
+            0.0,
+            DURATION,
+            dashed().with("draw", 2.0).with("draw-easing", "linear"),
+        )
+        .build()
+        .unwrap()
+        .output;
+    let ends = (START, Point::new(160.0, 100.0));
+    for time in [0.6, 1.0, 1.4] {
+        let drawn = drawing.timeline().tracks["ov0"].pose_at(time).draw * START.distance(ends.1);
+        assert!(drawn > DASH + GAP && drawn < START.distance(ends.1) - GAP);
+        assert!(
+            dashes(&painted(&drawing, time, PATH), ends, drawn),
+            "at {time}s, drawn along {drawn}"
+        );
+    }
+}
+
+#[test]
+fn every_output_writes_the_dash_pattern_in_scene_units() {
+    let scene = scene(true, dashed());
+    let check = |path: &Element| {
+        assert_eq!(path.get("stroke-dasharray"), Some("8 10"), "{path:?}");
+        assert_eq!(path.get("pathLength"), None, "{path:?}");
+        assert_eq!(path.get("stroke-dashoffset"), None, "{path:?}");
+    };
+    let frame = svgoat::compile::frame_element(scene.timeline(), 2.0, &RenderCtx::default());
+    check(frame.find(PATH).unwrap());
+    let root = animated(&scene);
+    check(root.find(PATH).unwrap());
+    let mut stills = 0;
+    root.walk(&mut |element| {
+        if element.get("class") == Some("svgoat-r") {
+            check(element);
+            stills += 1;
+        }
+    });
+    assert_eq!(stills, 1);
+}
+
+#[test]
+fn a_dash_or_a_gap_alone_sets_both_and_a_dashed_connector_cannot_taper() {
+    let pattern = |params| {
+        svgoat::compile::frame_element(scene(false, params).timeline(), 1.0, &RenderCtx::default())
+            .find(PATH)
+            .unwrap()
+            .get("stroke-dasharray")
+            .map(str::to_owned)
+    };
+    assert_eq!(pattern(stroked().with("gap", 5.0)).as_deref(), Some("5 5"));
+    assert_eq!(pattern(stroked().with("dash", 3.0)).as_deref(), Some("3 3"));
+    assert_eq!(pattern(stroked()), None);
+    assert_eq!(pattern(tapered()), None);
+    let (registry, theme) = (registry(), DEFAULT.build());
+    for tapering in ["start-width", "end-width"] {
+        let built = builder(&registry, &theme, "box")
+            .step(
+                "connect",
+                &["a", "b"],
+                0.0,
+                DURATION,
+                dashed().with(tapering, 1.0),
+            )
+            .build();
+        assert!(
+            matches!(built, Err(BuildError::Animation { .. })),
+            "{tapering}"
+        );
+    }
+}
+
+#[test]
 fn smil_path_data_takes_the_frames_at_its_key_times() {
-    for params in [stroked(), tapered()] {
+    for params in [stroked(), tapered(), dashed()] {
         let scene = scene(true, params);
         let root = animated(&scene);
         let animate = root
@@ -534,7 +655,7 @@ fn smil_path_data_takes_the_frames_at_its_key_times() {
 
 #[test]
 fn still_connectors_write_no_animation() {
-    for params in [stroked(), tapered()] {
+    for params in [stroked(), tapered(), dashed()] {
         let svg = svgoat::compile::animated(scene(false, params).timeline(), &RenderCtx::default());
         assert!(!svg.as_str().contains("<animate"));
     }

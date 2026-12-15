@@ -92,6 +92,18 @@ impl Animation for Connect {
                 "Width at the end of a filled outline tapering from `start-width`, `width` when only that one is set.",
             ),
             ParamSpec::new(
+                "dash",
+                ParamKind::Number,
+                None,
+                "Length of each dash of a dashed stroke, `gap` when only that one is set.",
+            ),
+            ParamSpec::new(
+                "gap",
+                ParamKind::Number,
+                None,
+                "Length of each gap of a dashed stroke, `dash` when only that one is set.",
+            ),
+            ParamSpec::new(
                 "role",
                 ParamKind::Text,
                 Some("ink/35".into()),
@@ -151,13 +163,29 @@ impl Animation for Connect {
         let tapered = [context.param("start-width"), context.param("end-width")]
             .iter()
             .any(Option::is_some);
-        let width = if tapered {
-            Width::Taper(Taper {
+        let mut length = |name: &str| {
+            context
+                .param(name)
+                .is_some()
+                .then(|| libm::fmaximum_num(context.number(name, 0.0), 0.0))
+        };
+        let (dash, gap) = (length("dash"), length("gap"));
+        let width = match (tapered, dash.or(gap)) {
+            (true, Some(_)) => {
+                return Err(AnimError(
+                    "a dashed connector takes no `start-width` or `end-width`".to_owned(),
+                ));
+            }
+            (true, None) => Width::Taper(Taper {
                 start: libm::fmaximum_num(context.number("start-width", stroke), 0.0),
                 end: libm::fmaximum_num(context.number("end-width", stroke), 0.0),
-            })
-        } else {
-            Width::Stroke(stroke)
+            }),
+            (false, Some(either)) => Width::Dashed {
+                width: stroke,
+                dash: dash.unwrap_or(either),
+                gap: gap.unwrap_or(either),
+            },
+            (false, None) => Width::Stroke(stroke),
         };
         let draw = libm::fmaximum_num(context.number("draw", 0.4), 0.0);
         let draw_easing = context.easing("draw-easing", DRAW_EASING)?;

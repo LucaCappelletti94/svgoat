@@ -3786,7 +3786,7 @@ impl<'a> Compositor<'a> {
                     .collect();
                 let mut path = Element::new("path").with("id", id);
                 let taper = match width {
-                    Width::Stroke(width) => {
+                    Width::Stroke(width) | Width::Dashed { width, .. } => {
                         path.set("fill", "none");
                         path.set("stroke", format!("role:{role}"));
                         path.set("stroke-width", fmt_num(width));
@@ -3798,6 +3798,12 @@ impl<'a> Compositor<'a> {
                         Some(taper)
                     }
                 };
+                if let Width::Dashed { dash, gap, .. } = width {
+                    path.set(
+                        "stroke-dasharray",
+                        format!("{} {}", fmt_num(dash), fmt_num(gap)),
+                    );
+                }
                 self.finish_drawing(&mut path, &owner, &overlay.slots)?;
                 let mut track = Track::new(Point::default());
                 track.connector = Some(Connector {
