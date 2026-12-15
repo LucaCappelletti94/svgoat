@@ -215,10 +215,7 @@ pub(crate) fn path_data(
     number: impl Fn(f64) -> String,
 ) -> String {
     let mut data = String::new();
-    for path in each_path(points, paths) {
-        let Some((first, mut rest)) = path.split_first() else {
-            continue;
-        };
+    for (first, mut rest) in each_path(points, paths).filter_map(<[Point]>::split_first) {
         let _ = write!(data, "M{} {}", number(first.x), number(first.y));
         while let [first, second, end, after @ ..] = rest {
             let _ = write!(
@@ -770,6 +767,50 @@ mod tests {
         let halved = dashed.curves(&places, 1.0, 0.5, 0);
         assert_eq!(halved.paths, 8);
         assert!(close(halved.points[per_dash], Point::new(12.5, 1.375)));
+        let spline = Connector {
+            fill: dashed.fill,
+            ..connector(1.0, None)
+        };
+        let bends = [
+            Point::new(0.0, 0.0),
+            Point::new(20.0, 60.0),
+            Point::new(80.0, 70.0),
+            Point::new(120.0, 10.0),
+            Point::new(160.0, 50.0),
+            Point::new(200.0, 0.0),
+        ];
+        let centreline = connector(1.0, None)
+            .curves(&bends, 1.0, 1.0, 0)
+            .flattened(256);
+        let total: f64 = centreline[0]
+            .windows(2)
+            .map(|pair| pair[0].distance(pair[1]))
+            .sum();
+        let on_curve = |distance: f64| {
+            let mut travelled = 0.0;
+            centreline[0]
+                .windows(2)
+                .find_map(|pair| {
+                    let step = pair[0].distance(pair[1]);
+                    let share = (distance - travelled) / step;
+                    travelled += step;
+                    (travelled >= distance).then(|| lerp(pair[0], pair[1], share))
+                })
+                .unwrap()
+        };
+        let cut = spline.curves(&bends, 1.0, 1.0, 0);
+        let last = 25.0 * ratio(cut.paths - 1, 1);
+        assert!(last < total && last + 25.0 >= total, "{} dashes", cut.paths);
+        for (index, dash) in cut.points.chunks(per_dash).enumerate() {
+            let start = 25.0 * ratio(index, 1);
+            let (left, right) = (dash[0], dash[per_dash - 1]);
+            assert!(
+                lerp(left, right, 0.5).distance(on_curve(start)) < 0.25,
+                "dash {index}"
+            );
+            let width = 6.0 - 4.0 * start / total;
+            assert!((left.distance(right) - width).abs() < 0.01, "dash {index}");
+        }
         let started = dashed.curves(&places, 0.3, 1.0, 6);
         assert_eq!(started.paths, 6);
         assert!(close(started.points[per_dash + tip], Point::new(30.0, 2.4)));
