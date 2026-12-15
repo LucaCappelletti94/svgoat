@@ -18,7 +18,7 @@ use crate::asset::{
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, Shots};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite;
-use crate::connector::{Connector, ControlPoint, Width};
+use crate::connector::{Connector, ControlPoint, Dashes, Fill, Width};
 use crate::diagnostic::{
     BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, MechanicsError,
     PlaceError, ReleaseError, Severity,
@@ -1686,8 +1686,9 @@ fn overlay_fingerprint(overlay: &Overlay) -> String {
             points,
             bundling,
             width,
+            dashes,
             role,
-        } => format!("connector {points:?} {bundling} {width:?} {role}"),
+        } => format!("connector {points:?} {bundling} {width:?} {dashes:?} {role}"),
     };
     for (slot, binding) in &overlay.slots {
         for piece in [" ", slot, "=", binding] {
@@ -3775,6 +3776,7 @@ impl<'a> Compositor<'a> {
                 points,
                 bundling,
                 width,
+                dashes,
                 role,
             } => {
                 let points = points
@@ -3785,31 +3787,31 @@ impl<'a> Compositor<'a> {
                     })
                     .collect();
                 let mut path = Element::new("path").with("id", id);
-                let taper = match width {
-                    Width::Stroke(width) | Width::Dashed { width, .. } => {
+                let fill = match width {
+                    Width::Stroke(width) => {
                         path.set("fill", "none");
                         path.set("stroke", format!("role:{role}"));
                         path.set("stroke-width", fmt_num(width));
                         path.set("stroke-linecap", "round");
+                        if let Some(Dashes { dash, gap }) = dashes {
+                            path.set(
+                                "stroke-dasharray",
+                                format!("{} {}", fmt_num(dash), fmt_num(gap)),
+                            );
+                        }
                         None
                     }
                     Width::Taper(taper) => {
                         path.set("fill", format!("role:{role}"));
-                        Some(taper)
+                        Some(Fill { taper, dashes })
                     }
                 };
-                if let Width::Dashed { dash, gap, .. } = width {
-                    path.set(
-                        "stroke-dasharray",
-                        format!("{} {}", fmt_num(dash), fmt_num(gap)),
-                    );
-                }
                 self.finish_drawing(&mut path, &owner, &overlay.slots)?;
                 let mut track = Track::new(Point::default());
                 track.connector = Some(Connector {
                     points,
                     bundling,
-                    taper,
+                    fill,
                 });
                 overlay_showing(&mut track, overlay.showing);
                 return Ok((path, track));

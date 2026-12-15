@@ -204,11 +204,18 @@ impl Joined<'_> {
 
     /// Its shape at `time`, `None` when its element flattens it.
     pub(super) fn curves(&self, placing: &Placing<'_>, time: f64) -> Option<Curves> {
+        self.cut(placing, time, 0)
+    }
+
+    /// Its shape at `time` in at least `dashes` dashes when it is dashed, `None` when its element
+    /// flattens it.
+    fn cut(&self, placing: &Placing<'_>, time: f64, dashes: usize) -> Option<Curves> {
         let places = self.places(placing, time)?;
         Some(self.connector.curves(
             &places,
             self.track.pose_at(time).draw,
             self.stroke(placing, time),
+            dashes,
         ))
     }
 
@@ -256,14 +263,23 @@ impl Joined<'_> {
         }
         times.sort_by(f64::total_cmp);
         times.dedup_by(|later, earlier| *later - *earlier < 1e-9);
-        let sampled: Vec<Option<Vec<Point>>> = times
+        let mut sampled: Vec<Option<Curves>> = times
             .iter()
             .map(|&time| {
                 (self.track.pose_at(time).opacity > 0.0)
                     .then(|| self.curves(placing, time))
                     .flatten()
-                    .map(|curves| curves.points)
             })
+            .collect();
+        let paths = sampled.iter().flatten().map(|curves| curves.paths).max()?;
+        for (sample, &time) in sampled.iter_mut().zip(&times) {
+            if sample.as_ref().is_some_and(|curves| curves.paths < paths) {
+                *sample = self.cut(placing, time, paths);
+            }
+        }
+        let sampled: Vec<Option<Vec<Point>>> = sampled
+            .into_iter()
+            .map(|curves| curves.map(|curves| curves.points))
             .collect();
         let shapes = shown(&sampled)?;
         let last = shapes.len() - 1;
@@ -295,9 +311,12 @@ impl Joined<'_> {
             let index = changing[index];
             (
                 times[index] / duration,
-                path_data(shapes[index], self.connector.taper.is_some(), |value| {
-                    number(value, precision.length)
-                }),
+                path_data(
+                    shapes[index],
+                    paths,
+                    self.connector.fill.is_some(),
+                    |value| number(value, precision.length),
+                ),
             )
         })
         .collect();

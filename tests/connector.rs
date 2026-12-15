@@ -1,7 +1,7 @@
 //! Connector contracts.
 
 use core::time::Duration;
-use svgoat::connector::Width;
+use svgoat::connector::{Dashes, Taper, Width};
 use svgoat::geom::Point;
 use svgoat::render::Renderer;
 use svgoat::scene::StandardScene;
@@ -41,6 +41,10 @@ fn tapered() -> Params {
 
 fn dashed() -> Params {
     stroked().with("dash", DASH).with("gap", GAP)
+}
+
+fn tapered_dashed() -> Params {
+    tapered().with("dash", DASH).with("gap", GAP)
 }
 
 fn registry() -> Registry {
@@ -197,6 +201,35 @@ fn dashes(painted: &[Point], (from, to): (Point, Point), drawn: f64) -> bool {
         .all(|point| along(point) <= drawn + WIDTH / 2.0 + 1.0)
 }
 
+/// Extents along x, between pixel edges, of the runs of columns `painted` covers, each a dash of
+/// a connector along x.
+fn runs(painted: &[Point]) -> Vec<(f64, f64)> {
+    let pixel = VIEW_WIDTH / f64::from(PIXELS);
+    let mut columns: Vec<f64> = painted.iter().map(|point| point.x).collect();
+    columns.sort_by(f64::total_cmp);
+    columns.dedup();
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    for x in columns {
+        match runs.last_mut() {
+            Some(run) if x - run.1 < pixel => run.1 = x + pixel / 2.0,
+            _ => runs.push((x - pixel / 2.0, x + pixel / 2.0)),
+        }
+    }
+    runs
+}
+
+/// Rows `painted` covers in the column of pixels whose centre is `x`.
+fn column(painted: &[Point], x: f64) -> Vec<f64> {
+    let pixel = VIEW_WIDTH / f64::from(PIXELS);
+    let mut rows: Vec<f64> = painted
+        .iter()
+        .filter(|point| (point.x - x).abs() < pixel / 2.0)
+        .map(|point| point.y)
+        .collect();
+    rows.sort_by(f64::total_cmp);
+    rows
+}
+
 /// Last point of path data.
 fn last_point(data: &str) -> Point {
     let (_, numbers) = commands(data);
@@ -244,6 +277,8 @@ struct Joiner {
     anchor: Option<&'static str>,
     under: Option<&'static str>,
     on: bool,
+    width: Width,
+    dashes: Option<Dashes>,
 }
 
 impl Animation for Joiner {
@@ -274,7 +309,8 @@ impl Animation for Joiner {
                 },
             ],
             1.0,
-            Width::Stroke(WIDTH),
+            self.width,
+            self.dashes,
             "ink",
         );
         if let Some(under) = self.under {
@@ -424,6 +460,8 @@ fn connector_points_must_name_targets_anchors_and_instances_that_exist() {
         anchor,
         under,
         on: false,
+        width: Width::Stroke(WIDTH),
+        dashes: None,
     };
     assert!(matches!(
         joined(joiner(5, None, None)),
@@ -446,6 +484,8 @@ fn a_connector_on_an_instance_is_drawn_between_the_same_points() {
         anchor: Some("west"),
         under: None,
         on: true,
+        width: Width::Stroke(WIDTH),
+        dashes: None,
     })
     .unwrap();
     assert!(traces(
@@ -570,7 +610,131 @@ fn every_output_writes_the_dash_pattern_in_scene_units() {
 }
 
 #[test]
-fn a_dash_or_a_gap_alone_sets_both_and_a_dashed_connector_cannot_taper() {
+fn a_tapered_dashed_connector_is_the_solid_taper_cut_into_dashes() {
+    let pixel = VIEW_WIDTH / f64::from(PIXELS);
+    let cut = painted(&scene(false, tapered_dashed()), 1.0, PATH);
+    let width = |x: f64| WIDTH + (1.0 - WIDTH) * (x - START.x) / 80.0;
+    let outside = cut
+        .iter()
+        .find(|point| (point.y - START.y).abs() > width(point.x) / 2.0 + pixel);
+    assert_eq!(outside, None);
+    let runs = runs(&cut);
+    assert_eq!(runs.len(), 5, "{runs:?}");
+    for (index, &(from, to)) in runs.iter().enumerate() {
+        let start = START.x + (DASH + GAP) * f64::from(u32::try_from(index).unwrap());
+        assert!(
+            (from - start).abs() <= pixel && (to - from - DASH).abs() <= pixel,
+            "{runs:?}"
+        );
+    }
+    for pair in runs.windows(2) {
+        assert!((pair[1].0 - pair[0].1 - GAP).abs() <= pixel, "{runs:?}");
+    }
+    let (first, last) = (runs[0], runs[4]);
+    for (from, to) in [first, last] {
+        let middle = f64::midpoint(from, to) + pixel / 2.0;
+        let rows = column(&cut, middle);
+        let across = rows
+            .last()
+            .zip(rows.first())
+            .map_or(0.0, |(bottom, top)| bottom - top + pixel);
+        assert!(
+            across >= width(middle) - pixel && across <= width(middle) + 2.0 * pixel,
+            "at {middle}: {across}"
+        );
+    }
+}
+
+#[test]
+fn tapered_dashes_keep_their_place_as_the_connector_reshapes() {
+    let moving = scene(true, tapered_dashed());
+    for time in [0.5, 1.6, 2.4, 3.5] {
+        let end = end(&moving, time);
+        let painted = painted(&moving, time, PATH);
+        assert!(
+            dashes(&painted, (START, end), START.distance(end)),
+            "at {time}s, connector to {end:?}"
+        );
+        let stray = painted
+            .iter()
+            .find(|point| distance_to_segment(**point, START, end) > WIDTH / 2.0 + 1.0);
+        assert_eq!(stray, None, "at {time}s, connector to {end:?}");
+    }
+}
+
+#[test]
+fn tapered_dashes_keep_their_length_on_screen_under_zoom() {
+    let pixel = VIEW_WIDTH / f64::from(PIXELS);
+    let (registry, theme) = (registry(), DEFAULT.build());
+    let zoomed = builder(&registry, &theme, "box")
+        .camera("a", 2.0)
+        .step("connect", &["a", "b"], 0.0, DURATION, tapered_dashed())
+        .build()
+        .unwrap()
+        .output;
+    let runs = runs(&painted(&zoomed, 1.0, PATH));
+    let inside: Vec<&(f64, f64)> = runs
+        .iter()
+        .filter(|(_, to)| *to < VIEW_WIDTH - pixel)
+        .collect();
+    assert!(inside.len() >= 3, "{runs:?}");
+    for (from, to) in inside {
+        assert!((to - from - DASH).abs() <= pixel, "{runs:?}");
+    }
+    for pair in runs.windows(2) {
+        assert!((pair[1].0 - pair[0].1 - GAP).abs() <= pixel, "{runs:?}");
+    }
+}
+
+#[test]
+fn drawing_half_a_tapered_dashed_connector_paints_nothing_past_half_its_length() {
+    let (registry, theme) = (registry(), DEFAULT.build());
+    let drawing = builder(&registry, &theme, "box")
+        .step(
+            "connect",
+            &["a", "b"],
+            0.0,
+            DURATION,
+            tapered_dashed()
+                .with("draw", 2.0)
+                .with("draw-easing", "linear"),
+        )
+        .build()
+        .unwrap()
+        .output;
+    assert!((drawing.timeline().tracks["ov0"].pose_at(1.0).draw - 0.5).abs() < 1e-9);
+    let ends = (START, Point::new(160.0, 100.0));
+    let half = START.distance(ends.1) / 2.0;
+    let painted = painted(&drawing, 1.0, PATH);
+    assert!(dashes(&painted, ends, half));
+    let past = painted.iter().find(|point| point.x > START.x + half);
+    assert_eq!(past, None);
+}
+
+#[test]
+fn the_connect_step_tapers_and_dashes_as_the_rust_api_does() {
+    let stepped = frame_data(&scene(false, tapered_dashed()), 2.0);
+    let api = joined(Joiner {
+        target: 1,
+        anchor: Some("west"),
+        under: None,
+        on: false,
+        width: Width::Taper(Taper {
+            start: WIDTH,
+            end: 1.0,
+        }),
+        dashes: Some(Dashes {
+            dash: DASH,
+            gap: GAP,
+        }),
+    })
+    .unwrap();
+    assert_eq!(frame_data(&api, 2.0), stepped);
+    assert_eq!(stepped.matches('M').count(), 5, "{stepped}");
+}
+
+#[test]
+fn a_dash_or_a_gap_alone_sets_both() {
     let pattern = |params| {
         svgoat::compile::frame_element(scene(false, params).timeline(), 1.0, &RenderCtx::default())
             .find(PATH)
@@ -582,27 +746,17 @@ fn a_dash_or_a_gap_alone_sets_both_and_a_dashed_connector_cannot_taper() {
     assert_eq!(pattern(stroked().with("dash", 3.0)).as_deref(), Some("3 3"));
     assert_eq!(pattern(stroked()), None);
     assert_eq!(pattern(tapered()), None);
-    let (registry, theme) = (registry(), DEFAULT.build());
-    for tapering in ["start-width", "end-width"] {
-        let built = builder(&registry, &theme, "box")
-            .step(
-                "connect",
-                &["a", "b"],
-                0.0,
-                DURATION,
-                dashed().with(tapering, 1.0),
-            )
-            .build();
-        assert!(
-            matches!(built, Err(BuildError::Animation { .. })),
-            "{tapering}"
-        );
-    }
+    assert_eq!(pattern(tapered_dashed()), None);
 }
 
 #[test]
 fn smil_path_data_takes_the_frames_at_its_key_times() {
-    for params in [stroked(), tapered(), dashed()] {
+    for (params, lengthens) in [
+        (stroked(), false),
+        (tapered(), false),
+        (dashed(), false),
+        (tapered_dashed(), true),
+    ] {
         let scene = scene(true, params);
         let root = animated(&scene);
         let animate = root
@@ -637,11 +791,12 @@ fn smil_path_data_takes_the_frames_at_its_key_times() {
             values.len()
         );
         let structure = commands(values[0]).0;
+        let mut padded = false;
         for (time, value) in key_times.iter().zip(&values) {
             let (letters, numbers) = commands(value);
             assert_eq!(letters, structure);
             let (_, framed) = commands(&frame_data(&scene, time * DURATION));
-            assert_eq!(numbers.len(), framed.len());
+            assert!(numbers.len() >= framed.len());
             for (written, drawn) in numbers.iter().zip(&framed) {
                 assert!(
                     (written - drawn).abs() < 0.1,
@@ -649,13 +804,23 @@ fn smil_path_data_takes_the_frames_at_its_key_times() {
                     time * DURATION
                 );
             }
+            let tip = end(&scene, time * DURATION);
+            for pair in numbers[framed.len()..].chunks(2) {
+                padded = true;
+                assert!(
+                    (pair[0] - tip.x).abs() < 0.1 && (pair[1] - tip.y).abs() < 0.1,
+                    "at {}s: {value} against {framed:?}",
+                    time * DURATION
+                );
+            }
         }
+        assert_eq!(padded, lengthens);
     }
 }
 
 #[test]
 fn still_connectors_write_no_animation() {
-    for params in [stroked(), tapered(), dashed()] {
+    for params in [stroked(), tapered(), dashed(), tapered_dashed()] {
         let svg = svgoat::compile::animated(scene(false, params).timeline(), &RenderCtx::default());
         assert!(!svg.as_str().contains("<animate"));
     }
@@ -667,50 +832,52 @@ fn still_connectors_write_no_animation() {
 
 #[test]
 fn reduced_motion_swaps_in_the_poster_path() {
-    let (registry, theme) = (registry(), DEFAULT.build());
-    let scene = builder(&registry, &theme, "box")
-        .caption("1", "Joined")
-        .step("connect", &["a", "b"], 0.0, DURATION, stroked())
-        .step(
-            "move",
-            &["b"],
-            1.0,
-            3.0,
-            Params::new().with("by", [0.0, 60.0]),
-        )
-        .build()
-        .unwrap()
-        .output;
-    let root = animated(&scene);
-    let moving = root.find(PATH).unwrap();
-    assert!(
-        moving
-            .get("class")
-            .is_some_and(|class| class.split(' ').any(|name| name == "svgoat-m"))
-    );
-    let mut stills = Vec::new();
-    root.walk(&mut |element| {
-        if element.get("class") == Some("svgoat-r") {
-            stills.push(element.clone());
-        }
-    });
-    let [still] = stills.as_slice() else {
-        panic!("one still copy, found {stills:?}");
-    };
-    assert_eq!(still.id(), None);
-    assert_eq!(still.children, Vec::<Node>::new());
-    let poster = frame_data(&scene, DURATION);
-    assert_eq!(still.get("d"), Some(poster.as_str()));
-    assert_eq!(moving.get("d"), Some(poster.as_str()));
-    let mut css = String::new();
-    root.walk(&mut |element| {
-        if element.name == "style" {
-            css.push_str(&element.text());
-        }
-    });
-    assert!(css.contains(
+    for params in [stroked(), tapered_dashed()] {
+        let (registry, theme) = (registry(), DEFAULT.build());
+        let scene = builder(&registry, &theme, "box")
+            .caption("1", "Joined")
+            .step("connect", &["a", "b"], 0.0, DURATION, params)
+            .step(
+                "move",
+                &["b"],
+                1.0,
+                3.0,
+                Params::new().with("by", [0.0, 60.0]),
+            )
+            .build()
+            .unwrap()
+            .output;
+        let root = animated(&scene);
+        let moving = root.find(PATH).unwrap();
+        assert!(
+            moving
+                .get("class")
+                .is_some_and(|class| class.split(' ').any(|name| name == "svgoat-m"))
+        );
+        let mut stills = Vec::new();
+        root.walk(&mut |element| {
+            if element.get("class") == Some("svgoat-r") {
+                stills.push(element.clone());
+            }
+        });
+        let [still] = stills.as_slice() else {
+            panic!("one still copy, found {stills:?}");
+        };
+        assert_eq!(still.id(), None);
+        assert_eq!(still.children, Vec::<Node>::new());
+        let poster = frame_data(&scene, DURATION);
+        assert_eq!(still.get("d"), Some(poster.as_str()));
+        assert_eq!(moving.get("d"), Some(poster.as_str()));
+        let mut css = String::new();
+        root.walk(&mut |element| {
+            if element.name == "style" {
+                css.push_str(&element.text());
+            }
+        });
+        assert!(css.contains(
         ".svgoat-r{display:none}@media (prefers-reduced-motion:reduce){.svgoat-m{display:none}.svgoat-r{display:inline}}"
     ));
+    }
 }
 
 #[test]
