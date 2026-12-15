@@ -794,6 +794,18 @@ fn dash_patterns_keep_their_length_on_screen_under_zoom() {
 }
 
 #[test]
+fn dash_patterns_in_other_units_stay_as_written_under_zoom() {
+    for dashes in ["none", "10% 5%", "1em 2", ""] {
+        let held = dashed(&format!(r#"stroke-dasharray="{dashes}""#), false);
+        let still = compile::frame(held.timeline(), 1.0, &RenderCtx::default()).into_string();
+        let still = svgoat::xml::Element::parse(&still).unwrap();
+        let outline = rect(&still, "item");
+        assert_eq!(outline.get("stroke-width"), Some("1"), "{dashes}");
+        assert_eq!(outline.get("stroke-dasharray"), Some(dashes), "{dashes}");
+    }
+}
+
+#[test]
 fn drawing_on_keeps_its_unit_dash_under_zoom() {
     let check = |svg: &str| {
         let root = svgoat::xml::Element::parse(svg).unwrap();
