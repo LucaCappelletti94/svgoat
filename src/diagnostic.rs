@@ -31,7 +31,7 @@ pub enum DiagnosticCode {
     PropertyConflict,
     /// The scene has more elements than its limit.
     ElementLimit,
-    /// An instance is never visible.
+    /// An instance whose asset paints something is never visible.
     NeverVisible,
     /// A colour slot has no role binding and falls back to a grey of ink.
     UnboundSlot,
