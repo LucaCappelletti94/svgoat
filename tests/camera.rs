@@ -684,6 +684,153 @@ fn styled_and_pixel_strokes_match_numeric_strokes_during_zoom() {
     }
 }
 
+const DASHED: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+  <rect width="20" height="20" fill="none" stroke="role:ink" stroke-width="2" DASHES/>
+  <g id="part-tick" stroke-width="2"><path d="M0 10H20" fill="none" stroke="role:ink"/></g>
+  <path id="part-cross" d="M10 0V20" fill="none" stroke="role:ink" stroke-width="2"/>
+</svg>"#;
+
+/// A scene of `item`, a [`DASHED`] box with its dash pattern written as `dashes`, under a camera
+/// that holds a zoom of 2 or zooms from 1 to 4, while the tick and the cross draw on.
+fn dashed(dashes: &str, zooming: bool) -> StandardScene {
+    let theme = THEME.build();
+    let mut registry = registry();
+    registry.register_asset(
+        "dashed",
+        SvgAsset::parse(&DASHED.replace("DASHES", dashes)).unwrap(),
+    );
+    let builder = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
+        .instance("item", "dashed", [100.0, 200.0])
+        .step(
+            "draw-on",
+            &["item"],
+            0.0,
+            2.0,
+            Params::new().with("part", "tick"),
+        )
+        .step(
+            "draw-on",
+            &["item"],
+            0.0,
+            2.0,
+            Params::new().with("part", "cross"),
+        );
+    let builder = if zooming {
+        builder.step(
+            "camera",
+            &["item"],
+            0.0,
+            2.0,
+            Params::new().with("zoom", 4.0),
+        )
+    } else {
+        builder.camera("item", 2.0)
+    };
+    builder.build().unwrap().output
+}
+
+fn animated(scene: &StandardScene) -> String {
+    compile::animated(scene.timeline(), &RenderCtx::default()).into_string()
+}
+
+/// Element `id` of `root`, rendered with the default prefix.
+fn element<'r>(root: &'r svgoat::xml::Element, id: &str) -> &'r svgoat::xml::Element {
+    let prefixed = format!("{}{id}", RenderCtx::default().prefix);
+    root.find(&prefixed)
+        .unwrap_or_else(|| panic!("no {prefixed} in {root}"))
+}
+
+/// The first `<rect>` from `element` down.
+fn first_rect(element: &svgoat::xml::Element) -> Option<&svgoat::xml::Element> {
+    if element.name == "rect" {
+        return Some(element);
+    }
+    element.elements().find_map(first_rect)
+}
+
+/// The first `<rect>` inside element `id` of `root`.
+fn rect<'r>(root: &'r svgoat::xml::Element, id: &str) -> &'r svgoat::xml::Element {
+    first_rect(element(root, id)).unwrap()
+}
+
+#[test]
+fn dash_patterns_keep_their_length_on_screen_under_zoom() {
+    let forms = [
+        r#"stroke-dasharray="3 4" stroke-dashoffset="1""#,
+        r#"style="stroke-dasharray:3px,4px;stroke-dashoffset:1px""#,
+        r#"stroke-dasharray="9" style="stroke-dasharray:3px 4;stroke-dashoffset:1""#,
+    ];
+    for form in forms {
+        let held = dashed(form, false);
+        let still = compile::frame(held.timeline(), 1.0, &RenderCtx::default()).into_string();
+        let still = svgoat::xml::Element::parse(&still).unwrap();
+        let outline = rect(&still, "item");
+        assert_eq!(outline.get("stroke-width"), Some("1"), "{form}");
+        assert_eq!(outline.get("stroke-dasharray"), Some("1.5 2"), "{form}");
+        assert_eq!(outline.get("stroke-dashoffset"), Some("0.5"), "{form}");
+        let svg = svgoat::xml::Element::parse(&animated(&dashed(form, true))).unwrap();
+        let style = rect(&svg, "item").get("style").unwrap_or_default();
+        let factor = style
+            .split("stroke-width:calc(")
+            .nth(1)
+            .and_then(|rest| rest.split(" * ").next())
+            .unwrap_or_else(|| panic!("{form} {style}"));
+        assert!(
+            style.contains(&format!(
+                "stroke-dasharray:calc({factor} * 3px) calc({factor} * 4px)"
+            )) && style.contains(&format!("stroke-dashoffset:calc({factor} * 1px)")),
+            "{form} {style}"
+        );
+    }
+    let expected: Vec<String> = [false, true]
+        .into_iter()
+        .map(|zooming| animated(&dashed(forms[0], zooming)))
+        .collect();
+    for form in &forms[1..] {
+        for (zooming, expected) in [false, true].into_iter().zip(&expected) {
+            assert_eq!(&animated(&dashed(form, zooming)), expected, "{form}");
+        }
+    }
+}
+
+#[test]
+fn dash_patterns_in_other_units_stay_as_written_under_zoom() {
+    for dashes in ["none", "10% 5%", "1em 2", ""] {
+        let held = dashed(&format!(r#"stroke-dasharray="{dashes}""#), false);
+        let still = compile::frame(held.timeline(), 1.0, &RenderCtx::default()).into_string();
+        let still = svgoat::xml::Element::parse(&still).unwrap();
+        let outline = rect(&still, "item");
+        assert_eq!(outline.get("stroke-width"), Some("1"), "{dashes}");
+        assert_eq!(outline.get("stroke-dasharray"), Some(dashes), "{dashes}");
+    }
+}
+
+#[test]
+fn drawing_on_keeps_its_unit_dash_under_zoom() {
+    let check = |svg: &str| {
+        let root = svgoat::xml::Element::parse(svg).unwrap();
+        for part in ["tick", "cross"] {
+            let drawn = element(&root, &format!("item--part-{part}"));
+            assert_eq!(drawn.get("stroke-dasharray"), Some("1"), "{part} {svg}");
+            assert!(
+                !drawn
+                    .get("style")
+                    .is_some_and(|style| style.contains("stroke-dash")),
+                "{part} {svg}"
+            );
+        }
+        root
+    };
+    let form = r#"stroke-dasharray="3 4""#;
+    let held = dashed(form, false);
+    let frame = check(&compile::frame(held.timeline(), 1.0, &RenderCtx::default()).into_string());
+    assert_eq!(
+        element(&frame, "item--part-tick").get("stroke-dashoffset"),
+        Some("0.5")
+    );
+    check(&animated(&dashed(form, true)));
+}
+
 #[test]
 fn nested_camera_joins_keep_the_outgoing_scene_visible() {
     let (registry, theme) = (registry(), THEME.build());

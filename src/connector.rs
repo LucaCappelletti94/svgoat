@@ -48,6 +48,15 @@ pub struct Taper {
 pub enum Width {
     /// A stroke of one width.
     Stroke(f64),
+    /// A stroke of one width, dashed from its start.
+    Dashed {
+        /// Stroke width.
+        width: f64,
+        /// Length of each dash.
+        dash: f64,
+        /// Length of each gap.
+        gap: f64,
+    },
     /// A filled outline tapering from one width to another.
     Taper(Taper),
 }

@@ -309,7 +309,7 @@ impl SvgAsset {
     pub fn parse(text: &str) -> Result<Self, AssetError> {
         let mut root = Element::parse(text)?;
         crate::sanitise::check(&mut root)?;
-        root.walk_mut(&mut normalise_stroke_width);
+        root.walk_mut(&mut normalise_strokes);
         let view_box = view_box_of(&root)?;
         let default_state = root.remove("data-default-state");
         let act = root.remove("data-act");
@@ -433,43 +433,48 @@ fn view_box_of(root: &Element) -> Result<Rect, AssetError> {
         .ok_or(AssetError::MissingViewBox)
 }
 
-/// Moves inline stroke widths into attributes and converts pixel widths to numbers.
-fn normalise_stroke_width(element: &mut Element) {
-    if element
-        .get("style")
-        .is_some_and(|style| style.contains("stroke-width"))
-        && let Some(style) = element.remove("style")
+const STROKE_LENGTHS: [&str; 3] = ["stroke-width", "stroke-dasharray", "stroke-dashoffset"];
+
+/// Moves inline stroke widths and dash patterns into attributes and converts pixel widths to
+/// numbers.
+fn normalise_strokes(element: &mut Element) {
+    if element.get("style").is_some_and(|style| {
+        STROKE_LENGTHS
+            .iter()
+            .any(|property| style.contains(property))
+    }) && let Some(style) = element.remove("style")
     {
-        let mut width = None;
-        let mut important = false;
+        let mut values: [Option<(&str, bool)>; STROKE_LENGTHS.len()] = [None; STROKE_LENGTHS.len()];
         let retained: Vec<_> = style
             .split(';')
             .filter(|declaration| {
                 let Some((property, value)) = declaration.split_once(':') else {
                     return true;
                 };
-                if property.trim() != "stroke-width" {
+                let Some(index) = STROKE_LENGTHS
+                    .iter()
+                    .position(|name| *name == property.trim())
+                else {
                     return true;
-                }
+                };
                 let (value, priority) = value
                     .rsplit_once('!')
                     .filter(|(_, priority)| priority.trim().eq_ignore_ascii_case("important"))
                     .map_or((value, false), |(value, _)| (value, true));
-                if priority || !important {
-                    width = Some(value.trim());
-                    important = priority;
+                if priority || !values[index].is_some_and(|(_, important)| important) {
+                    values[index] = Some((value.trim(), priority));
                 }
                 false
             })
             .collect();
-        if let Some(width) = width {
-            element.set("stroke-width", width);
-            let retained = retained.join(";");
-            if !retained.trim().is_empty() {
-                element.set("style", retained);
+        for (name, value) in STROKE_LENGTHS.into_iter().zip(values) {
+            if let Some((value, _)) = value {
+                element.set(name, value);
             }
-        } else {
-            element.set("style", style);
+        }
+        let retained = retained.join(";");
+        if !retained.trim().is_empty() {
+            element.set("style", retained);
         }
     }
     if let Some((_, width)) = element
