@@ -273,9 +273,8 @@ fn lift_fixed(element: &mut Element, tracks: &mut BTreeMap<String, Track>) -> Op
     shell.attrs.clone_from(&element.attrs);
     if let Some(id) = element.id() {
         let twin = format!("{id}--fixed");
-        if let Some(track) = tracks.get(id).cloned() {
-            tracks.insert(twin.clone(), track);
-        }
+        let track = tracks.get(id).cloned();
+        tracks.extend(track.map(|track| (twin.clone(), track)));
         shell.set("id", twin);
     }
     shell.children = lifted;

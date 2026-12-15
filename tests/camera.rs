@@ -1942,29 +1942,38 @@ fn a_dissolve_keeps_what_the_next_scene_fixes_to_the_frame_in_place() {
         .build()
         .unwrap()
         .output;
-    let big = Arc::new(big);
-    let joined = dissolving(2.0, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]);
-    let sequence = SequenceBuilder::new("dissolve")
-        .scene(wide.clone())
-        .reframe(big.clone(), joined.clone())
-        .deny_warnings()
+    let big: Arc<dyn Scene> = Arc::new(big);
+    let nested = SequenceBuilder::new("inner")
+        .scene(big.clone())
         .build()
         .unwrap()
         .output;
-    for time in [2.1, 2.5, 2.9, 3.5] {
-        assert_eq!(
-            painted(sequence.timeline(), time, 0..50),
-            [20, 30, 20, 30],
-            "playlist at {time} s"
-        );
-    }
-    let clip = joined.outgoing(wide.as_ref(), big.as_ref());
-    for into in [0.1, 0.5, 0.9] {
-        assert_eq!(
-            painted(&clip, into, 0..50),
-            [20, 30, 20, 30],
-            "clip at {into} s"
-        );
+    let joined = dissolving(2.0, &[("pin", 0.0, 0.4), ("item", 0.6, 1.0)]);
+    for next in [big, Arc::new(nested)] {
+        let sequence = SequenceBuilder::new("dissolve")
+            .scene(wide.clone())
+            .reframe(next.clone(), joined.clone())
+            .deny_warnings()
+            .build()
+            .unwrap()
+            .output;
+        for time in [2.1, 2.5, 2.9, 3.5] {
+            assert_eq!(
+                painted(sequence.timeline(), time, 0..50),
+                [20, 30, 20, 30],
+                "{} playlist at {time} s",
+                next.id()
+            );
+        }
+        let clip = joined.outgoing(wide.as_ref(), next.as_ref());
+        for into in [0.1, 0.5, 0.9] {
+            assert_eq!(
+                painted(&clip, into, 0..50),
+                [20, 30, 20, 30],
+                "{} clip at {into} s",
+                next.id()
+            );
+        }
     }
 }
 
