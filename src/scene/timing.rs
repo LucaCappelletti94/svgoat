@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use super::lights::LIGHT;
 use super::pacing::{HOLD, Node, RATE, SLACK, UNSEEN};
 use super::{CAMERA, Compositor, FLIPPED, Slot, StepSpec, UNFLIPPED, shown_bounds};
+use crate::camera;
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::geom::Rect;
 use crate::scene::Allowances;
@@ -68,7 +69,20 @@ impl Compositor<'_> {
         };
         let placed = &self.instances[index];
         let bounds = shown_bounds(&placed.spec, placed.asset.info());
-        let at = |time: f64| self.frame(index, time, &pose).affine.apply_rect(&bounds);
+        let at = |time: f64| {
+            let place = self.frame(index, time, &pose).affine.apply_rect(&bounds);
+            let drift = camera::drift(
+                self.shots.at(time),
+                self.view_box,
+                placed.spec.shown_depth(),
+            );
+            Rect::new(
+                place.x + drift.x,
+                place.y + drift.y,
+                place.width,
+                place.height,
+            )
+        };
         self.sample_times(RATE)
             .into_iter()
             .filter(|time| (start..=end).contains(time))

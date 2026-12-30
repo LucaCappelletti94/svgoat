@@ -222,12 +222,15 @@ impl Reframe {
         };
         let view = from.view_box();
         let (width, height) = (view.width / framing.zoom, view.height / framing.zoom);
-        let frame = Rect::new(
-            framing.x - width / 2.0,
-            framing.y - height / 2.0,
-            width,
-            height,
-        );
+        let frame = |depth: f64| {
+            let drift = camera::drift(framing, view, depth);
+            Rect::new(
+                framing.x - drift.x - width / 2.0,
+                framing.y - drift.y - height / 2.0,
+                width,
+                height,
+            )
+        };
         let instances = &from.exit_state().instances;
         let faded = |id: &str| {
             let first = instances.get_key_value(id).map(|(key, _)| key.as_str());
@@ -241,12 +244,12 @@ impl Reframe {
             .iter()
             .filter(|(id, instance)| {
                 let (shown, zoom) = if instance.fixed {
-                    (&view, 1.0)
+                    (view, 1.0)
                 } else {
-                    (&frame, framing.zoom)
+                    (frame(instance.depth), framing.zoom)
                 };
                 let painted = libm::fmaximum_num(instance.bounds.width, instance.bounds.height) * zoom;
-                painted >= 0.5 && instance.bounds.intersects(shown) && !faded(id)
+                painted >= 0.5 && instance.bounds.intersects(&shown) && !faded(id)
             })
             .map(|(id, _)| Diagnostic {
                 code: DiagnosticCode::StillOnScreen,
@@ -776,10 +779,9 @@ fn hand_over(
     let scene = scenes[index].as_ref();
     let prefix = format!("s{index}-");
     let mut shown_until = end;
+    let exit = format!("{prefix}{}", scene.exit_camera_track());
     if let Some(Join::Camera(camera)) = joins.get(index)
-        && let Some(track) = timeline
-            .tracks
-            .get_mut(&format!("{prefix}{}", scene.exit_camera_track()))
+        && timeline.tracks.contains_key(&exit)
     {
         let framing = |scene: &dyn Scene, state: &SceneState| {
             state
@@ -791,17 +793,15 @@ fn hand_over(
             framing(scene, scene.exit_state()),
             framing(next, next.entry_state()),
         );
-        camera::append(track, view_box, &camera::moving(moved, (end, camera)));
+        let shots = camera::moving(moved, (end, camera));
+        camera::append(&mut timeline.tracks, &exit, view_box, &shots);
         shown_until += camera.duration.as_secs_f64();
     }
     if let Some(Join::Reframe(reframe)) = joins.get(index) {
         reframe.fade_instances(scene, &mut timeline.tracks, &prefix, end);
-        if reframe.to.is_some()
-            && let Some(track) = timeline
-                .tracks
-                .get_mut(&format!("{prefix}{}", scene.exit_camera_track()))
-        {
-            camera::append(track, view_box, &reframe.closing_shots(scene, end));
+        if reframe.to.is_some() {
+            let shots = reframe.closing_shots(scene, end);
+            camera::append(&mut timeline.tracks, &exit, view_box, &shots);
         }
         shown_until += reframe.switch();
     }
@@ -813,10 +813,9 @@ fn hand_over(
         return (shown_from, shown_until);
     };
     let entry = format!("{prefix}{}", scene.entry_camera_track());
-    if let Some(from) = reframe.from
-        && let Some(track) = timeline.tracks.get_mut(&entry)
-    {
-        camera::lead(track, view_box, from, (shown_from, &reframe.camera));
+    if let Some(from) = reframe.from {
+        let shot = (shown_from, &reframe.camera);
+        camera::lead(&mut timeline.tracks, &entry, view_box, from, shot);
     }
     if let (Some(to), Some(_)) = (reframe.to, &reframe.dissolve.fade_in) {
         let previous = scenes[index - 1].as_ref();

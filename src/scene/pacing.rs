@@ -244,6 +244,11 @@ fn flatten<'t>(
     }
 }
 
+/// Whether `track`, of id `id`, moves a group as the camera does.
+fn frames(id: &str, track: &Track) -> bool {
+    id == CAMERA_ID || track.depth.is_some()
+}
+
 /// Measures a track gives each picture, its pose's and two for each corner of its outline.
 fn measures(track: &Track) -> usize {
     POSE_MEASURES
@@ -454,8 +459,9 @@ impl Compositor<'_> {
     }
 
     /// The elements of `timeline`, its definitions below the camera, each tracked one with the
-    /// instance whose drawing holds it, and the camera's place among them.
-    pub(super) fn tree<'t>(&self, timeline: &'t Timeline) -> (Vec<Node<'t>>, Option<usize>) {
+    /// instance whose drawing holds it, and, for each instance drawn under the camera, the place
+    /// among them of the innermost group the camera moves that holds it.
+    pub(super) fn tree<'t>(&self, timeline: &'t Timeline) -> (Vec<Node<'t>>, Vec<Option<usize>>) {
         let mut nodes = Vec::new();
         flatten(&timeline.root, None, &timeline.tracks, &mut nodes);
         let camera = nodes
@@ -464,13 +470,21 @@ impl Compositor<'_> {
         for definition in &timeline.defs {
             flatten(definition, camera, &timeline.tracks, &mut nodes);
         }
-        for node in &mut nodes {
-            node.instance = node
-                .track
-                .filter(|(id, _)| *id != CAMERA_ID)
-                .and_then(|(id, _)| self.track_instance(id));
+        let mut framing: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
+        let mut screens: Vec<Option<Option<usize>>> = vec![None; self.instances.len()];
+        for (index, node) in nodes.iter_mut().enumerate() {
+            let around = node.parent.and_then(|parent| framing[parent]);
+            let frames = node.track.is_some_and(|(id, track)| frames(id, track));
+            framing.push(if frames { Some(index) } else { around });
+            if frames {
+                continue;
+            }
+            node.instance = node.track.and_then(|(id, _)| self.track_instance(id));
+            if let Some(instance) = node.instance {
+                screens[instance].get_or_insert(around);
+            }
         }
-        (nodes, camera)
+        (nodes, screens.into_iter().map(Option::flatten).collect())
     }
 
     /// What `timeline` shows at every sample as `told` tells it, and the first and the end
@@ -480,7 +494,7 @@ impl Compositor<'_> {
         timeline: &'t Timeline,
         told: &Told<'_>,
     ) -> (Pictures, Vec<(&'t str, usize, usize)>) {
-        let (nodes, camera) = self.tree(timeline);
+        let (nodes, screens) = self.tree(timeline);
         let mut columns = Vec::new();
         let mut width = 0;
         let mut turns = Vec::new();
@@ -508,14 +522,11 @@ impl Compositor<'_> {
         for &time in &times {
             framed.fill(None);
             pose_nodes(&nodes, told, time, &mut worlds, &mut posing);
-            let mut in_frame = |instance: usize, screen: &Affine| {
+            let mut in_frame = |instance: usize| {
                 *framed[instance].get_or_insert_with(|| {
                     let placed = &self.instances[instance];
-                    let screen = if placed.spec.fixed {
-                        &Affine::default()
-                    } else {
-                        screen
-                    };
+                    let screen =
+                        screens[instance].map_or_else(Affine::default, |group| worlds[group].0);
                     let scene = self
                         .frame(instance, time, &pose)
                         .affine
@@ -523,16 +534,11 @@ impl Compositor<'_> {
                     screen.apply_rect(&scene).intersects(&view)
                 })
             };
-            let screen = camera.map_or_else(Affine::default, |camera| worlds[camera].0);
             for ((node, &(world, shade)), posed) in nodes.iter().zip(&worlds).zip(&posing) {
                 let (Some((_, track)), Some((posed, made))) = (node.track, posed) else {
                     continue;
                 };
-                if shade <= UNSEEN
-                    || node
-                        .instance
-                        .is_some_and(|instance| !in_frame(instance, &screen))
-                {
+                if shade <= UNSEEN || node.instance.is_some_and(|instance| !in_frame(instance)) {
                     values.extend(std::iter::repeat_n(f64::NAN, measures(track)));
                     continue;
                 }
@@ -646,7 +652,7 @@ impl Compositor<'_> {
             {
                 continue;
             }
-            let pair = if id == CAMERA_ID {
+            let pair = if frames(id, track) {
                 (Clock::Within(camera), Clock::Within(camera))
             } else if self.marked(id) {
                 (Clock::Within(lights), Clock::Within(lights))

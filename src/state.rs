@@ -93,6 +93,18 @@ impl PartState {
     }
 }
 
+fn one() -> f64 {
+    1.0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_one(depth: &f64) -> bool {
+    depth.total_cmp(&1.0).is_eq()
+}
+
 /// One visible instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstanceState {
@@ -108,6 +120,10 @@ pub struct InstanceState {
     /// box are in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fixed: bool,
+    /// Depth it answers the camera from, its position and box being those it has while the camera
+    /// frames the whole view.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub depth: f64,
     /// Scene position of the asset origin.
     pub x: f64,
     /// Scene position of the asset origin.
@@ -306,6 +322,8 @@ pub enum DifferenceKind {
     Inside,
     /// Fixed to the frame on one side only.
     Fixed,
+    /// Depth it answers the camera from.
+    Depth,
     /// Slot bindings.
     Slots,
     /// Role bindings.
@@ -503,6 +521,12 @@ fn binding_differences(
         differences.push((
             DifferenceKind::Fixed,
             format!("{} → {}", text(before.fixed), text(after.fixed)),
+        ));
+    }
+    if before.depth.total_cmp(&after.depth).is_ne() {
+        differences.push((
+            DifferenceKind::Depth,
+            format!("depth {} → {}", before.depth, after.depth),
         ));
     }
     if before.slots != after.slots {
@@ -790,6 +814,7 @@ mod tests {
             parent: None,
             inside: None,
             fixed: false,
+            depth: 1.0,
             x,
             y: 0.0,
             scale_x: 1.0,

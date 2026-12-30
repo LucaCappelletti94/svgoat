@@ -246,6 +246,7 @@ fn scene(name: &str) -> ReportScene {
         parent: None,
         inside: None,
         fixed: false,
+        depth: 1.0,
         x: 12.0,
         y: 34.0,
         scale_x: 2.0,
@@ -351,6 +352,7 @@ fn animated_scene(name: &str) -> ReportScene {
             contours: Vec::new(),
             strokes: svgoat::timeline::Strokes::Inherited,
             connector: None,
+            depth: None,
         },
     );
     scene
@@ -520,6 +522,7 @@ fn animated_previews_on_one_page_keep_their_own_keyframes() {
             contours: Vec::new(),
             strokes: svgoat::timeline::Strokes::Inherited,
             connector: None,
+            depth: None,
         },
     );
     let mut gallery = Gallery::new(config());

@@ -326,6 +326,16 @@ pub enum BuildError {
         /// Free instance that carries it.
         carrier: String,
     },
+    /// An instance cannot lie at the depth it states.
+    #[error("scene `{scene}`: `{instance}` {error}")]
+    Depth {
+        /// Scene id.
+        scene: String,
+        /// Instance that states the depth.
+        instance: String,
+        /// Why.
+        error: DepthError,
+    },
     /// A composite step cannot be expanded into scene steps.
     #[error("scene `{scene}`: step {step} cannot expand `{composite}`, {error}")]
     Composite {
@@ -624,6 +634,27 @@ pub enum LightError {
     Param(String),
 }
 
+/// Why an instance cannot lie at the depth it states.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum DepthError {
+    /// The depth is not a positive finite number.
+    #[error("states depth {0}, which is not a positive finite number")]
+    NotPositive(f64),
+    /// The instance is fixed to the frame, itself or through what carries it.
+    #[error("states a depth but is fixed to the frame")]
+    Fixed,
+    /// The instance rides on or lies inside an instance at another depth.
+    #[error("states depth {depth} but rides on or lies inside `{carrier}` at depth {carried}")]
+    Carried {
+        /// Depth it states.
+        depth: f64,
+        /// Free instance that carries it.
+        carrier: String,
+        /// Depth of that instance.
+        carried: f64,
+    },
+}
+
 /// Why the camera cannot frame or move.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum CameraError {
@@ -698,6 +729,9 @@ pub enum PlaceError {
     /// One of the item and the container is fixed to the frame and the other is not.
     #[error("one of the item and the container is fixed to the frame and the other is not")]
     Fixed,
+    /// The item and the container lie at different depths.
+    #[error("the item and the container lie at different depths")]
+    Depth,
 }
 
 /// Why a `release` step cannot swap.

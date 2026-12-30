@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Point, ViewBox};
+use crate::geom::{Point, Rect, ViewBox};
 use crate::scene::Scene;
 use crate::sequence::CameraMove;
 use crate::state::CameraState;
@@ -25,6 +25,8 @@ pub(crate) const CLIP_ID: &str = "camera--clip";
 /// Id of the group that carries a scene fading in through a dissolve, which no instance, part or
 /// overlay can take.
 pub const FOLLOW_ID: &str = "camera--follow";
+
+pub(crate) const DEPTH_ID: &str = "camera--depth-";
 
 /// Camera samples per second of a move.
 const RATE: f64 = 30.0;
@@ -53,6 +55,15 @@ pub(crate) fn whole(view: ViewBox) -> CameraState {
     }
 }
 
+/// How far from its own place, in scene units, what lies at `depth` shows under `camera` in `view`,
+/// so that it moves on the screen by `1 / depth` of what lies at depth 1 does.
+#[must_use]
+pub(crate) fn drift(camera: CameraState, view: ViewBox, depth: f64) -> Point {
+    let centre = view.center();
+    let share = 1.0 - depth.recip();
+    Point::new((camera.x - centre.x) * share, (camera.y - centre.y) * share)
+}
+
 /// `camera`, or `None` when it shows the whole of `view`.
 pub(crate) fn framed(camera: CameraState, view: ViewBox) -> Option<CameraState> {
     let whole = whole(view);
@@ -79,6 +90,41 @@ impl Shots {
     /// Time the last sample is at.
     pub(crate) fn last(&self) -> f64 {
         self.samples.last().map_or(0.0, |(time, _)| *time)
+    }
+
+    /// Framing at `time`, which is no earlier than the first sample.
+    pub(crate) fn at(&self, time: f64) -> CameraState {
+        let next = self.samples.partition_point(|(sample, _)| *sample <= time);
+        let Some(&(end, to)) = self.samples.get(next) else {
+            return self.closing();
+        };
+        let (start, from) = self.samples[next - 1];
+        between(from, to, (time - start) / (end - start))
+    }
+
+    /// Box of the scene places where what lies still at `depth` shows inside `view` under some
+    /// framing, or under one of the whole of `view`.
+    pub(crate) fn reach(&self, view: ViewBox, depth: f64) -> Rect {
+        self.samples.iter().fold(view, |reach, &(_, camera)| {
+            let (half_width, half_height) = (
+                view.width / camera.zoom / 2.0,
+                view.height / camera.zoom / 2.0,
+            );
+            let left = libm::fmaximum_num(view.x, camera.x - half_width);
+            let right = libm::fminimum_num(view.right(), camera.x + half_width);
+            let top = libm::fmaximum_num(view.y, camera.y - half_height);
+            let bottom = libm::fminimum_num(view.bottom(), camera.y + half_height);
+            if left >= right || top >= bottom {
+                return reach;
+            }
+            let drift = drift(camera, view, depth);
+            reach.union(&Rect::new(
+                left - drift.x,
+                top - drift.y,
+                right - left,
+                bottom - top,
+            ))
+        })
     }
 
     /// Framing the camera opens on.
@@ -119,15 +165,17 @@ impl Shots {
         }
     }
 
-    /// Track of the camera group in `view`.
-    pub(crate) fn track(&self, view: ViewBox) -> Track {
+    /// Track of the camera group in `view`, or of the group in it that holds what lies at `depth`.
+    pub(crate) fn track(&self, view: ViewBox, depth: Option<f64>) -> Track {
         let mut track = Track::new(view.center());
-        for prop in PROPS {
-            let keys = self
-                .samples
-                .iter()
-                .map(|(time, camera)| Key::new(*time, value(prop, *camera, view)))
-                .collect();
+        track.depth = depth;
+        let props = if depth.is_some() {
+            &PROPS[..2]
+        } else {
+            &PROPS[..]
+        };
+        for &prop in props {
+            let keys = self.keys(prop, view, depth).collect();
             let mut channel = Channel::new(prop, Basis::Relative, keys);
             if channel.is_constant() {
                 channel.keys.truncate(1);
@@ -136,9 +184,21 @@ impl Shots {
         }
         track
     }
+
+    /// Keys of `prop` of the track [`Self::track`] gives.
+    fn keys(
+        &self,
+        prop: Prop,
+        view: ViewBox,
+        depth: Option<f64>,
+    ) -> impl Iterator<Item = Key> + '_ {
+        self.samples
+            .iter()
+            .map(move |&(time, camera)| Key::new(time, value(prop, camera, view, depth)))
+    }
 }
 
-/// Props of the camera track.
+/// Props of the camera track, a group at a depth taking only the first two.
 const PROPS: [Prop; 5] = [
     Prop::TranslateX,
     Prop::TranslateY,
@@ -147,8 +207,17 @@ const PROPS: [Prop; 5] = [
     Prop::Stroke,
 ];
 
-/// Value of `prop` that puts the centre of `camera` at the centre of `view` at its zoom.
-fn value(prop: Prop, camera: CameraState, view: ViewBox) -> f64 {
+/// Value of `prop` that puts the centre of `camera` at the centre of `view` at its zoom, or, inside
+/// the group that does, the one that shows what lies at `depth` in its place.
+fn value(prop: Prop, camera: CameraState, view: ViewBox, depth: Option<f64>) -> f64 {
+    if let Some(depth) = depth {
+        let drift = drift(camera, view, depth);
+        return if prop == Prop::TranslateX {
+            drift.x
+        } else {
+            drift.y
+        };
+    }
     let centre = view.center();
     match prop {
         Prop::TranslateX => camera.zoom * (centre.x - camera.x),
@@ -174,41 +243,59 @@ pub(crate) fn moving(
     shots
 }
 
-/// Appends `shots` to camera `track` in `view`, whose keys end when they start.
-pub(crate) fn append(track: &mut Track, view: ViewBox, shots: &Shots) {
-    for channel in &mut track.channels {
-        channel.keys.extend(
-            shots
-                .samples
-                .iter()
-                .map(|(time, camera)| Key::new(*time, value(channel.prop, *camera, view))),
-        );
+/// Whether `track`, of id `id`, is camera track `camera` or that of a group at a depth in the group
+/// it moves.
+fn moves_with(id: &str, track: &Track, camera: &str) -> bool {
+    id == camera
+        || (track.depth.is_some()
+            && camera
+                .strip_suffix(CAMERA_ID)
+                .and_then(|prefix| id.strip_prefix(prefix))
+                .is_some_and(|rest| rest.starts_with(DEPTH_ID)))
+}
+
+/// Appends `shots` in `view` to what camera track `camera` of `tracks` moves, whose keys end when
+/// they start.
+pub(crate) fn append(
+    tracks: &mut BTreeMap<String, Track>,
+    camera: &str,
+    view: ViewBox,
+    shots: &Shots,
+) {
+    for (id, track) in tracks {
+        if moves_with(id, track, camera) {
+            for channel in &mut track.channels {
+                channel
+                    .keys
+                    .extend(shots.keys(channel.prop, view, track.depth));
+            }
+        }
     }
 }
 
-/// Prepends `shots` to camera `track` in `view`, whose keys start when they end.
-fn prepend(track: &mut Track, view: ViewBox, shots: &Shots) {
-    for channel in &mut track.channels {
-        channel.keys.splice(
-            0..0,
-            shots
-                .samples
-                .iter()
-                .map(|(time, camera)| Key::new(*time, value(channel.prop, *camera, view))),
-        );
-    }
-}
-
-/// Prepends to camera `track`, whose keys start when `camera` ends, the move from `from` at
-/// `start` to the framing the track opens on.
+/// Prepends to what camera track `id` of `tracks` moves, whose keys start when `camera` ends, the
+/// move from `from` at `start` to the framing the track opens on.
 pub(crate) fn lead(
-    track: &mut Track,
+    tracks: &mut BTreeMap<String, Track>,
+    id: &str,
     view: ViewBox,
     from: CameraState,
     (start, camera): (f64, &CameraMove),
 ) {
-    let to = framing(track, view, start + camera.duration.as_secs_f64());
-    prepend(track, view, &moving((from, to), (start, camera)));
+    let shots = tracks.get(id).map(|track| {
+        let to = framing(track, view, start + camera.duration.as_secs_f64());
+        moving((from, to), (start, camera))
+    });
+    let Some(shots) = shots else { return };
+    for (other, track) in tracks {
+        if moves_with(other, track, id) {
+            for channel in &mut track.channels {
+                channel
+                    .keys
+                    .splice(0..0, shots.keys(channel.prop, view, track.depth));
+            }
+        }
+    }
 }
 
 /// Makes `timeline` of the next scene stand wherever `closing`, the move over the scene before onto
@@ -235,7 +322,7 @@ pub(crate) fn follow(timeline: &mut Timeline, prefix: &str, closing: &Shots, to:
             })
             .collect(),
     };
-    let track = carried.track(view);
+    let track = carried.track(view, None);
     let id = format!("{prefix}{FOLLOW_ID}");
     let mut root = std::mem::replace(&mut timeline.root, Element::new("g").with("id", id.clone()));
     let fixed = lift_fixed(&mut root, &mut timeline.tracks);
@@ -311,12 +398,16 @@ pub(crate) fn hold(
     let mut clip = scene.timeline().clone();
     let view = clip.view_box;
     clip.duration = duration;
-    let mut shots = Some(shots);
+    let shots = clip
+        .tracks
+        .get(camera)
+        .map(|track| shots(framing(track, view, time)));
     for (id, track) in &mut clip.tracks {
-        if let Some(shots) = shots.take_if(|_| id == camera) {
-            *track = shots(framing(track, view, time)).track(view);
-        } else {
-            freeze(track, time);
+        match &shots {
+            Some(shots) if moves_with(id, track, camera) => {
+                *track = shots.track(view, track.depth);
+            }
+            _ => freeze(track, time),
         }
     }
     clip
