@@ -39,6 +39,7 @@
 " onload=\""
 " class=\""
 " data-default-state=\""
+" data-closure=\"cap\""
 "url("
 "url(#"
 "URL(#"

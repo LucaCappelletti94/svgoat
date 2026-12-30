@@ -336,8 +336,13 @@ fn check_children(
             });
             continue;
         }
+        let closes = child
+            .id()
+            .is_some_and(|id| id.starts_with("part-") || id.starts_with("state-"));
         for (name, value) in &child.attrs {
-            check_attribute(child, name, value, ids, &child_path, offences, arc_budget);
+            if !(closes && name == "data-closure") {
+                check_attribute(child, name, value, ids, &child_path, offences, arc_budget);
+            }
         }
         check_children(child, &child_path, ids, offences, arc_budget);
     }

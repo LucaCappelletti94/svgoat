@@ -3433,6 +3433,7 @@ mod tests {
             anchors: Vec::new(),
             within: None,
             spine: None,
+            closure: None,
             frame: Affine::default(),
         }
     }

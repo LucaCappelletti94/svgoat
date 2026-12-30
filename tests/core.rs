@@ -9,7 +9,7 @@ use svgoat::{
     Params, Point, Rect, Registry, RenderCtx, Repeat, Requirements, Scene, SceneBuilder, Svg,
     SvgAsset, TargetPath, TargetReq, Theme,
     animation::parse_easing,
-    asset::{AssetError, bounds},
+    asset::{AssetError, Closure, ClosureKind, bounds, cut},
     color::Color,
     compile,
     geom::Affine,
@@ -115,6 +115,59 @@ fn malformed_assets_report_the_failed_contract() {
         Err(XmlError::NotSvg("html".into()))
     );
     assert!(matches!(Element::parse("<svg>"), Err(XmlError::Syntax(_))));
+}
+
+#[test]
+fn closure_marks_belong_to_the_innermost_part_and_follow_it_when_it_is_cut_out() {
+    let vial = SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+        <g id="state-full" data-closure="cap"><rect width="20" height="20"/></g>
+        <g id="part-strap">
+          <g id="state-shut" data-closure="plug"><rect width="4" height="4"/>
+            <g id="part-seal"><rect width="2" height="2"/></g></g>
+          <g id="state-pressed" data-closure="plug"><rect width="4" height="3"/></g>
+          <g id="state-open"><rect width="4" height="2"/></g>
+          <g id="part-pin" data-closure="cap"><rect width="1" height="1"/></g>
+          <g id="part-tab"><g id="state-bent" data-closure="cap"><rect width="1" height="1"/></g></g>
+        </g></svg>"#,
+    )
+    .unwrap();
+    let closure = |kind, states: &[&str]| {
+        Some(Closure {
+            kind,
+            states: states.iter().map(|&state| state.to_owned()).collect(),
+        })
+    };
+    let strap = cut(&vial, "strap").unwrap().unwrap();
+    for asset in [&vial, &strap] {
+        let part = |name| asset.info().part(name).unwrap().closure.clone();
+        assert_eq!(part("seal"), None);
+        assert_eq!(part("pin"), closure(ClosureKind::Cap, &[]));
+        assert_eq!(part("tab"), closure(ClosureKind::Cap, &["bent"]));
+        assert!(!asset.render().to_string().contains("data-closure"));
+    }
+    assert_eq!(vial.info().closure, closure(ClosureKind::Cap, &["full"]));
+    let shut = closure(ClosureKind::Plug, &["shut", "pressed"]);
+    assert_eq!(vial.info().part("strap").unwrap().closure, shut);
+    assert_eq!(strap.info().closure, shut);
+    let seal = cut(&vial, "seal").unwrap().unwrap();
+    assert_eq!(seal.info().closure, None);
+    for (owner, mixed) in [
+        ("the drawing", r#"<g id="state-shut" data-closure="plug"/>"#),
+        (
+            "part `strap`",
+            r#"<g id="part-strap" data-closure="cap"><g id="state-shut" data-closure="plug"/></g>"#,
+        ),
+    ] {
+        assert_eq!(
+            SvgAsset::parse(&format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" data-closure="cap">{mixed}</svg>"#
+            ))
+            .unwrap_err()
+            .to_string(),
+            format!("{owner} is marked both `cap` and `plug`")
+        );
+    }
 }
 
 #[test]

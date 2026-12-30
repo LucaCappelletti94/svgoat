@@ -283,18 +283,7 @@ impl<'a> Compositor<'a> {
                 continue;
             }
             let info = placed.asset.info();
-            let initial = placed
-                .spec
-                .state
-                .clone()
-                .or_else(|| info.default_state.clone())
-                .unwrap_or_default();
-            let mut changes: Vec<_> = self
-                .states
-                .iter()
-                .filter(|change| change.target == index)
-                .collect();
-            changes.sort_by(|first, second| first.time.total_cmp(&second.time));
+            let (initial, changes) = self.shown_states(index);
             for lamp in &info.lamps {
                 lamps.push(Lamp {
                     name: format!("{}--{}", placed.key, lamp.name),
@@ -304,7 +293,7 @@ impl<'a> Compositor<'a> {
                     shown: lamp
                         .state
                         .as_deref()
-                        .map(|state| state_channel(state, &initial, &changes)),
+                        .map(|state| state_channel(state, initial, &changes)),
                 });
             }
         }
