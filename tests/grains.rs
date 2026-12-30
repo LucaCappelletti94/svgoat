@@ -112,7 +112,7 @@ fn registry() -> Registry {
 /// The standard beaker at twice its size at `at`, holding things, its origin at the middle of its
 /// foot.
 fn beaker_at(at: [f64; 2]) -> InstanceSpec {
-    InstanceSpec::new("beaker", "beaker", at)
+    InstanceSpec::scene("beaker", "beaker", at)
         .scale(2.0)
         .slot("liquid", "paper")
         .mechanics(Mechanics::default())
@@ -125,7 +125,7 @@ fn beaker() -> InstanceSpec {
 
 /// A mass of `count` grains in the beaker.
 fn sand(count: u32) -> InstanceSpec {
-    InstanceSpec::new("sand", "grain", [0.0, 0.0])
+    InstanceSpec::scene("sand", "grain", [0.0, 0.0])
         .grains(Grains::new(count))
         .inside("beaker")
         .mechanics(Mechanics::default())
@@ -133,7 +133,7 @@ fn sand(count: u32) -> InstanceSpec {
 
 /// A mass of `count` grains of dust in the beaker.
 fn dust(count: u32) -> InstanceSpec {
-    InstanceSpec::new("dust", "dust", [0.0, 0.0])
+    InstanceSpec::scene("dust", "dust", [0.0, 0.0])
         .grains(Grains::new(count))
         .inside("beaker")
         .mechanics(Mechanics::default())
@@ -294,11 +294,11 @@ fn grains_with_more_friction_heap_higher_and_narrower() {
         let built = scene(
             3.0,
             vec![
-                InstanceSpec::new("tray", "tray", [200.0, 290.0]).mechanics(Mechanics {
+                InstanceSpec::scene("tray", "tray", [200.0, 290.0]).mechanics(Mechanics {
                     friction,
                     ..Mechanics::default()
                 }),
-                InstanceSpec::new("sand", "grain", [0.0, 0.0])
+                InstanceSpec::scene("sand", "grain", [0.0, 0.0])
                     .grains(Grains::new(1))
                     .inside("tray")
                     .mechanics(Mechanics {
@@ -342,7 +342,7 @@ fn grains_with_more_friction_heap_higher_and_narrower() {
 #[test]
 fn a_bead_dropped_on_a_heap_rests_on_it_without_crushing_its_grains() {
     let bead = || {
-        InstanceSpec::new("bead", "bead", [200.0, 40.0]).mechanics(Mechanics {
+        InstanceSpec::scene("bead", "bead", [200.0, 40.0]).mechanics(Mechanics {
             density: 8.0,
             ..Mechanics::default()
         })
@@ -431,7 +431,7 @@ fn rod_through(
         vec![
             beaker(),
             sand(60),
-            InstanceSpec::new("rod", "rod", at).mechanics(Mechanics::default()),
+            InstanceSpec::scene("rod", "rod", at).mechanics(Mechanics::default()),
         ],
         &[(
             "tween",
@@ -469,8 +469,8 @@ fn on_cup(
     scene(
         seconds,
         vec![
-            InstanceSpec::new("cup", "cup", [200.0, 200.0]).mechanics(Mechanics::default()),
-            InstanceSpec::new("pile", "footed", [200.0, 190.0])
+            InstanceSpec::scene("cup", "cup", [200.0, 200.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("pile", "footed", [200.0, 190.0])
                 .grains(Grains::new(count))
                 .mechanics(Mechanics::default()),
         ],
@@ -574,11 +574,11 @@ fn a_rod_lowered_into_a_loose_mass_parts_its_grains() {
     let built = scene(
         2.5,
         vec![
-            InstanceSpec::new("cup", "cup", [200.0, 200.0]).mechanics(Mechanics::default()),
-            InstanceSpec::new("pile", "footed", [200.0, 190.0])
+            InstanceSpec::scene("cup", "cup", [200.0, 200.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("pile", "footed", [200.0, 190.0])
                 .grains(Grains::new(30))
                 .mechanics(Mechanics::default()),
-            InstanceSpec::new("rod", "rod", [200.0, 110.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("rod", "rod", [200.0, 110.0]).mechanics(Mechanics::default()),
         ],
         &[(
             "tween",
@@ -998,7 +998,7 @@ fn a_mass_is_refused_when_a_step_or_its_pose_moves_it() {
 fn a_mass_is_refused_when_overfull_miscounted_without_grain_or_in_an_unmodelled_container() {
     let grainless = failure(
         vec![
-            InstanceSpec::new("specks", "speck", [0.0, 0.0])
+            InstanceSpec::scene("specks", "speck", [0.0, 0.0])
                 .grains(Grains::new(10))
                 .inside("beaker")
                 .mechanics(Mechanics::default()),
@@ -1047,7 +1047,7 @@ fn a_mass_is_refused_when_overfull_miscounted_without_grain_or_in_an_unmodelled_
             &theme,
         )
         .instance_spec(
-            InstanceSpec::new("beaker", "beaker", [200.0, 280.0]).slot("liquid", "paper"),
+            InstanceSpec::scene("beaker", "beaker", [200.0, 280.0]).slot("liquid", "paper"),
         )
         .instance_spec(sand(10))
         .build()
@@ -1073,7 +1073,7 @@ fn a_mass_is_refused_when_attached_unscaled_or_out_of_range() {
     };
     assert_eq!(
         refusal(
-            InstanceSpec::new("sand", "grain", [0.0, 0.0])
+            InstanceSpec::scene("sand", "grain", [0.0, 0.0])
                 .grains(Grains::new(10))
                 .attach("beaker", "mouth")
                 .mechanics(Mechanics::default())
@@ -1156,8 +1156,8 @@ fn a_container_jolted_past_a_tenth_of_the_gravity_of_its_own_grains_wakes_them()
         vec![
             beaker(),
             sand(30),
-            InstanceSpec::new("tray", "tray", [200.0, 100.0]).mechanics(Mechanics::default()),
-            InstanceSpec::new("lead", "grain", [0.0, 0.0])
+            InstanceSpec::scene("tray", "tray", [200.0, 100.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("lead", "grain", [0.0, 0.0])
                 .grains(Grains::new(30))
                 .inside("tray")
                 .mechanics(Mechanics::default().gravity(40000.0)),
@@ -1255,7 +1255,7 @@ fn two_masses_in_one_beaker_start_and_end_apart() {
         vec![
             beaker(),
             sand(40),
-            InstanceSpec::new("grit", "grain", [0.0, 0.0])
+            InstanceSpec::scene("grit", "grain", [0.0, 0.0])
                 .grains(Grains::new(40))
                 .inside("beaker")
                 .mechanics(Mechanics::default()),
@@ -1282,7 +1282,7 @@ fn a_powder_painted_by_a_gradient_keeps_it() {
         1.0,
         vec![
             beaker(),
-            InstanceSpec::new("sheen", "sheen", [0.0, 0.0])
+            InstanceSpec::scene("sheen", "sheen", [0.0, 0.0])
                 .grains(Grains::new(100))
                 .inside("beaker")
                 .mechanics(Mechanics::default()),
@@ -1410,7 +1410,7 @@ fn a_powder_takes_the_paint_its_grain_states_on_its_root() {
         1.0,
         vec![
             beaker(),
-            InstanceSpec::new("dust", "inked-dust", [0.0, 0.0])
+            InstanceSpec::scene("dust", "inked-dust", [0.0, 0.0])
                 .grains(Grains::new(100))
                 .inside("beaker")
                 .mechanics(Mechanics::default()),
@@ -1436,7 +1436,7 @@ fn a_powder_takes_the_paint_of_its_grain_before_that_of_the_grain_root() {
         1.0,
         vec![
             beaker(),
-            InstanceSpec::new("dust", "painted-dust", [0.0, 0.0])
+            InstanceSpec::scene("dust", "painted-dust", [0.0, 0.0])
                 .grains(Grains::new(100))
                 .inside("beaker")
                 .mechanics(Mechanics::default()),
@@ -1582,10 +1582,10 @@ fn a_body_breaking_between_keys_leaves_the_grains_moving_as_they_would() {
         let built = scene(
             1.0,
             vec![
-                InstanceSpec::new("sand", "grain", [300.0, 20.0])
+                InstanceSpec::scene("sand", "grain", [300.0, 20.0])
                     .grains(Grains::new(20))
                     .mechanics(Mechanics::default()),
-                InstanceSpec::new("bead", "bead", [40.0, 40.0])
+                InstanceSpec::scene("bead", "bead", [40.0, 40.0])
                     .mechanics(Mechanics::default().fracture(Fracture::new(1.0e5, 2.0))),
             ],
             steps,
@@ -1661,7 +1661,7 @@ fn a_mass_stating_a_fracture_is_refused() {
 
 #[test]
 fn a_resting_loose_grain_a_slow_container_sweeps_in_stays_where_it_lay() {
-    let pile = InstanceSpec::new("pile", "grain", [200.0, 175.0])
+    let pile = InstanceSpec::scene("pile", "grain", [200.0, 175.0])
         .grains(Grains::new(1))
         .heap(Heap {
             grains: vec![GrainState {
@@ -1753,7 +1753,7 @@ fn grains_packed_around_a_body_in_their_container_stay_in_it() {
         vec![
             beaker(),
             sand(100),
-            InstanceSpec::new("bead", "bead", [200.0, 250.0]).mechanics(Mechanics {
+            InstanceSpec::scene("bead", "bead", [200.0, 250.0]).mechanics(Mechanics {
                 density: 8.0,
                 ..Mechanics::default()
             }),
@@ -1779,10 +1779,12 @@ fn a_heavy_rod_dropped_into_grains_settles_alike_from_nearby_starts() {
                 vec![
                     beaker(),
                     sand(100),
-                    InstanceSpec::new("rod", "rod", [200.0 + shift, 180.0]).mechanics(Mechanics {
-                        density: 8.0,
-                        ..Mechanics::default()
-                    }),
+                    InstanceSpec::scene("rod", "rod", [200.0 + shift, 180.0]).mechanics(
+                        Mechanics {
+                            density: 8.0,
+                            ..Mechanics::default()
+                        },
+                    ),
                 ],
                 &[("release", &["rod"], 0.0, 0.0, Params::new())],
             )

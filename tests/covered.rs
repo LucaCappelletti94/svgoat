@@ -99,15 +99,15 @@ fn coded<'a>(
 }
 
 fn tube() -> InstanceSpec {
-    InstanceSpec::new("tube", "tube", FOOT)
+    InstanceSpec::scene("tube", "tube", FOOT)
 }
 
 fn rod() -> InstanceSpec {
-    InstanceSpec::new("rod", "rod", [FOOT[0], 124.0])
+    InstanceSpec::scene("rod", "rod", [FOOT[0], 124.0])
 }
 
 fn plate() -> InstanceSpec {
-    InstanceSpec::new("plate", "plate", [FOOT[0], FOOT[1] - 64.0])
+    InstanceSpec::scene("plate", "plate", [FOOT[0], FOOT[1] - 64.0])
 }
 
 /// Message, instance and seconds of every `Covered` diagnostic of `built`.
@@ -179,7 +179,7 @@ fn an_outline_whose_box_holds_the_code_raises_nothing() {
         [
             rod(),
             tube(),
-            InstanceSpec::new("frame", "frame", [120.0, 170.0]),
+            InstanceSpec::scene("frame", "frame", [120.0, 170.0]),
         ],
     )
     .build()
@@ -227,7 +227,7 @@ fn translucent_paint_covers_once_its_layers_stack_to_half() {
             [
                 rod(),
                 tube(),
-                InstanceSpec::new("plate", asset, [FOOT[0], FOOT[1] - 64.0]),
+                InstanceSpec::scene("plate", asset, [FOOT[0], FOOT[1] - 64.0]),
             ],
         )
         .build()
@@ -256,7 +256,7 @@ fn a_cover_raises_covered_only_past_the_allowed_share() {
             [
                 rod(),
                 tube(),
-                InstanceSpec::new("square", asset, [110.0, 160.0]),
+                InstanceSpec::scene("square", asset, [110.0, 160.0]),
             ],
         )
         .build()
@@ -279,7 +279,7 @@ fn a_sweep_raises_covered_only_past_the_allowed_time() {
             &theme,
         )
         .instance_spec(tube())
-        .instance_spec(InstanceSpec::new("rod", "rod", [-10.0, 200.0]))
+        .instance_spec(InstanceSpec::scene("rod", "rod", [-10.0, 200.0]))
         .step(
             "tween",
             &["rod"],
@@ -330,8 +330,8 @@ fn the_line_reading_a_code_raises_nothing_and_the_same_motion_otherwise_does() {
             &theme,
         )
         .instance_spec(tube())
-        .instance("line", "scan-line", [120.0, 162.0])
-        .instance("bracket", "scan-bracket", [104.0, 154.0])
+        .scene("line", "scan-line", [120.0, 162.0])
+        .scene("bracket", "scan-bracket", [104.0, 154.0])
         .step(animation, targets, 0.2, 1.6, params)
         .build()
         .unwrap();
@@ -369,8 +369,8 @@ fn contents_cover_a_code_behind_the_front_of_their_container_and_never_one_in_it
             &registry,
             &theme,
         )
-        .instance("jar", jar, [120.0, 200.0])
-        .instance_spec(InstanceSpec::new("pebble", "pebble", [0.0, -30.0]).inside("jar"))
+        .scene("jar", jar, [120.0, 200.0])
+        .instance_spec(InstanceSpec::scene("pebble", "pebble", [0.0, -30.0]).inside("jar"))
         .build()
         .unwrap();
         covered(&built)
@@ -399,7 +399,7 @@ fn the_liquid_of_its_own_container_covers_a_code_behind_it() {
         &registry,
         &theme,
     )
-    .instance("jar", "filled-jar", [120.0, 200.0])
+    .scene("jar", "filled-jar", [120.0, 200.0])
     .build()
     .unwrap();
     let raised = covered(&built);
@@ -423,11 +423,11 @@ fn a_shipped_code_label_raises_covered_while_coded_and_never_while_blank() {
                 &theme,
             )
             .instance_spec(
-                InstanceSpec::new("label", label, [120.0, 120.0])
+                InstanceSpec::scene("label", label, [120.0, 120.0])
                     .scale(4.0)
                     .state(state),
             )
-            .instance("plate", "plate", [120.0, 120.0])
+            .scene("plate", "plate", [120.0, 120.0])
             .build()
             .unwrap();
             covered(&built)
@@ -483,7 +483,7 @@ fn a_sloshing_liquid_covers_a_code_behind_it() {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("jar", "sloshing", [120.0, 200.0]).slot("liquid", "ink"))
+    .instance_spec(InstanceSpec::scene("jar", "sloshing", [120.0, 200.0]).slot("liquid", "ink"))
     .step(
         "move",
         &["jar"],
@@ -563,8 +563,8 @@ fn a_connector_across_a_code_raises_covered() {
             [
                 rod(),
                 tube(),
-                InstanceSpec::new("west", "frame", [20.0, height]),
-                InstanceSpec::new("east", "frame", [220.0, height]),
+                InstanceSpec::scene("west", "frame", [20.0, height]),
+                InstanceSpec::scene("east", "frame", [220.0, height]),
             ],
         )
         .step(

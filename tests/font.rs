@@ -39,7 +39,7 @@ fn scene(label: &str) -> StandardScene {
         &registry,
         &theme,
     )
-    .instance("label", "label", [100.0, 30.0])
+    .scene("label", "label", [100.0, 30.0])
     .build()
     .unwrap()
     .output

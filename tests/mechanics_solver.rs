@@ -70,7 +70,7 @@ fn planted(
 
 /// The plant placed at the bottom middle of the scene under `mechanics`.
 fn plant_spec(mechanics: Mechanics) -> InstanceSpec {
-    InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(mechanics)
+    InstanceSpec::scene("plant", "plant", [120.0, 220.0]).mechanics(mechanics)
 }
 
 /// Largest distance the tip of the branch strays from where it is drawn over `seconds`.
@@ -127,7 +127,7 @@ fn a_part_hinged_on_a_welded_part_swings_with_what_carries_that_part() {
         vec![("semaphore", semaphore())],
         1.5,
         vec![
-            InstanceSpec::new("semaphore", "semaphore", [120.0, 40.0]).mechanics(
+            InstanceSpec::scene("semaphore", "semaphore", [120.0, 40.0]).mechanics(
                 Mechanics::default()
                     .hinge("arm", Hinge::new(0.5))
                     .hinge("flag", Hinge::new(6.0)),
@@ -164,7 +164,7 @@ fn fallen(extra: &str) -> Rect {
     scene(
         vec![("load", disc_with(extra))],
         0.5,
-        vec![InstanceSpec::new("load", "load", [120.0, 40.0]).mechanics(Mechanics::default())],
+        vec![InstanceSpec::scene("load", "load", [120.0, 40.0]).mechanics(Mechanics::default())],
         &[("release", &["load"], 0.0, 0.0, Params::new())],
     )
     .expect("The scene builds.")
@@ -193,9 +193,9 @@ fn a_held_instance_released_leaves_its_hold_and_falls_while_its_neighbour_stays_
             vec![("tray", tray())],
             1.0,
             vec![
-                InstanceSpec::new("tray", "tray", [60.0, 40.0])
+                InstanceSpec::scene("tray", "tray", [60.0, 40.0])
                     .mechanics(Mechanics::default().hold(Hold::new(4.0, 0.3))),
-                InstanceSpec::new("neighbour", "tray", [180.0, 40.0])
+                InstanceSpec::scene("neighbour", "tray", [180.0, 40.0])
                     .mechanics(Mechanics::default().hold(Hold::new(4.0, 0.3))),
             ],
             steps,
@@ -281,7 +281,7 @@ fn a_released_instance_drawn_at_no_size_writes_no_motion_it_cannot_place() {
         vec![("load", disc_with(""))],
         0.5,
         vec![
-            InstanceSpec::new("load", "load", [120.0, 40.0])
+            InstanceSpec::scene("load", "load", [120.0, 40.0])
                 .scale(0.0)
                 .mechanics(Mechanics::default()),
         ],
@@ -348,8 +348,8 @@ fn a_block_whose_inside_lies_above_its_mouth_holds_nothing_and_stops_what_falls_
         vec![("load", disc_with("")), ("block", sealed())],
         1.5,
         vec![
-            InstanceSpec::new("block", "block", [120.0, 200.0]).mechanics(Mechanics::default()),
-            InstanceSpec::new("load", "load", [120.0, 60.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("block", "block", [120.0, 200.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("load", "load", [120.0, 60.0]).mechanics(Mechanics::default()),
         ],
         &[("release", &["load"], 0.0, 0.0, Params::new())],
     )

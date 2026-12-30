@@ -54,7 +54,7 @@ fn registry() -> Registry {
 }
 
 fn flower() -> InstanceSpec {
-    InstanceSpec::new("flower", "flower", [100.0, 200.0])
+    InstanceSpec::scene("flower", "flower", [100.0, 200.0])
 }
 
 fn build(registry: &Registry, theme: &Theme, instances: Vec<InstanceSpec>) -> StandardScene {
@@ -169,9 +169,9 @@ fn attachments_take_the_binding_where_they_ride_unless_bound_themselves() {
         &theme,
         vec![
             flower().role("sample").part_role("stem", "accent"),
-            InstanceSpec::new("leaf-tag", "tag", [0.0, 0.0]).attach("flower", "leaf"),
-            InstanceSpec::new("rim-tag", "tag", [0.0, 0.0]).attach("flower", "rim"),
-            InstanceSpec::new("own-tag", "tag", [0.0, 0.0])
+            InstanceSpec::scene("leaf-tag", "tag", [0.0, 0.0]).attach("flower", "leaf"),
+            InstanceSpec::scene("rim-tag", "tag", [0.0, 0.0]).attach("flower", "rim"),
+            InstanceSpec::scene("own-tag", "tag", [0.0, 0.0])
                 .attach("flower", "leaf")
                 .role("ink"),
         ],
@@ -215,7 +215,7 @@ fn a_binding_changed_at_a_join_is_a_roles_difference() {
         &theme,
         vec![
             flower().role("sample"),
-            InstanceSpec::new("rim-tag", "tag", [0.0, 0.0]).attach("flower", "rim"),
+            InstanceSpec::scene("rim-tag", "tag", [0.0, 0.0]).attach("flower", "rim"),
         ],
     );
     let second = SceneBuilder::new("second", VIEW, Duration::from_secs(1), &registry, &theme)

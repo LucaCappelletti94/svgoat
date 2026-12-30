@@ -55,7 +55,7 @@ fn moving(
         theme,
     )
     .caption(identity, "Move marker")
-    .instance("marker", "marker", [start, 50.0])
+    .scene("marker", "marker", [start, 50.0])
     .step(
         "move",
         &["marker"],
@@ -125,7 +125,7 @@ fn camera_moves_leave_the_framing_out_of_the_join_report() {
         &registry,
         &theme,
     )
-    .instance("marker", "marker", [60.0, 50.0])
+    .scene("marker", "marker", [60.0, 50.0])
     .camera("marker", 2.0)
     .build()
     .unwrap()
@@ -220,20 +220,21 @@ fn near_whole_camera_matches_no_camera() {
     let (mut registry, theme) = fixture();
     registry.register_asset("dot", SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle id="anchor-origin" cx="5" cy="5" r="1"/><rect width="10" height="10" fill="role:ink"/></svg>"#).unwrap());
     let view = Rect::new(20.0, 10.0, 200.0, 100.0);
-    let scene = |id: &str, framed: bool| -> Arc<dyn svgoat::Scene> {
-        let builder = SceneBuilder::new(id, view, Duration::from_secs(1), &registry, &theme)
-            .instance("dot", "dot", [120.3, 60.0]);
-        Arc::new(
-            if framed {
-                builder.camera("dot", 1.0)
-            } else {
-                builder
-            }
-            .build()
-            .unwrap()
-            .output,
-        )
-    };
+    let scene =
+        |id: &str, framed: bool| -> Arc<dyn svgoat::Scene> {
+            let builder = SceneBuilder::new(id, view, Duration::from_secs(1), &registry, &theme)
+                .scene("dot", "dot", [120.3, 60.0]);
+            Arc::new(
+                if framed {
+                    builder.camera("dot", 1.0)
+                } else {
+                    builder
+                }
+                .build()
+                .unwrap()
+                .output,
+            )
+        };
     let sequence = SequenceBuilder::new("near-whole")
         .scene(scene("a", true))
         .scene(scene("b", false))

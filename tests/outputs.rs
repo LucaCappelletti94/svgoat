@@ -57,7 +57,7 @@ fn moving(
     Arc::new(
         SceneBuilder::new(identity, VIEW, Duration::from_secs(2), registry, theme)
             .caption(identity, "Move <marker> & stop")
-            .instance("marker", "marker", [start, 50.0])
+            .scene("marker", "marker", [start, 50.0])
             .step(
                 "move",
                 &["marker"],
@@ -151,13 +151,13 @@ fn renders_name_only_animated_and_referenced_elements_and_drop_inert_wrappers() 
     let (mut registry, theme) = fixture();
     registry.register_asset("jar", SvgAsset::parse(JAR).unwrap());
     let scene = SceneBuilder::new("pour", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance("jar", "jar", [60.0, 90.0])
+        .scene("jar", "jar", [60.0, 90.0])
         .instance_spec(
-            InstanceSpec::new("marker", "marker", [60.0, 80.0])
+            InstanceSpec::scene("marker", "marker", [60.0, 80.0])
                 .inside("jar")
                 .scale(2.0),
         )
-        .instance("loose", "marker", [150.0, 50.0])
+        .scene("loose", "marker", [150.0, 50.0])
         .step(
             "move",
             &["loose"],

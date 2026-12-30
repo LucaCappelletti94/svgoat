@@ -39,7 +39,7 @@ fn build(
         &THEME.build(),
     )
     .allowances(UNPACED)
-    .instance("subject", "box", [110.0, 130.0])
+    .scene("subject", "box", [110.0, 130.0])
     .values(values)
     .step(name, &["subject"], 1.0, 4.0, params)
     .build()
@@ -262,7 +262,7 @@ fn unknown_indicator_drawing_reports_its_name() {
             &registry,
             &THEME.build(),
         )
-        .instance("subject", "box", [110.0, 130.0])
+        .scene("subject", "box", [110.0, 130.0])
         .step(
             name,
             &["subject"],
@@ -306,7 +306,7 @@ fn timer_colors_face_and_hand_slots_and_preserves_definitions() {
         &THEME.build(),
     )
     .allowances(UNPACED)
-    .instance("subject", "box", [110.0, 130.0])
+    .scene("subject", "box", [110.0, 130.0])
     .step(
         "timer",
         &["subject"],
@@ -357,7 +357,7 @@ fn flurry(intensity: f64, scale: f64, from: f64, to: f64) -> svgoat::scene::Stan
         &registry,
         &THEME.build(),
     )
-    .instance_spec(InstanceSpec::new("subject", "box", [110.0, 130.0]).scale(scale))
+    .instance_spec(InstanceSpec::scene("subject", "box", [110.0, 130.0]).scale(scale))
     .step(
         "cold",
         &["subject"],
@@ -540,7 +540,7 @@ fn cold_paints_the_slots_of_a_swapped_flake_in_its_role() {
         &THEME.build(),
     )
     .allowances(UNPACED)
-    .instance("subject", "box", [110.0, 130.0])
+    .scene("subject", "box", [110.0, 130.0])
     .step(
         "cold",
         &["subject"],

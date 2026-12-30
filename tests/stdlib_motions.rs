@@ -66,12 +66,12 @@ fn scenario(motion: &str, params: Params) -> StandardScene {
         &theme,
     )
     .allowances(UNPACED)
-    .instance(
+    .scene(
         "subject",
         if motion == "snap" { "phone" } else { "tube" },
         [120.0, 130.0],
     )
-    .instance("destination", "tube", [220.0, 210.0])
+    .scene("destination", "tube", [220.0, 210.0])
     .step(motion, &targets, 0.5, 3.5, params)
     .build()
     .unwrap();
@@ -221,7 +221,7 @@ fn required_parts_fail_before_applying() {
             &registry,
             &theme,
         )
-        .instance("subject", "tube", [120.0, 130.0])
+        .scene("subject", "tube", [120.0, 130.0])
         .step(
             motion,
             &["subject"],
@@ -248,7 +248,7 @@ fn fixed_part_requirements_reject_empty_assets() {
         &registry,
         &theme,
     )
-    .instance("subject", "empty", [120.0, 130.0])
+    .scene("subject", "empty", [120.0, 130.0])
     .step("wither", &["subject"], 0.0, 1.0, Params::new())
     .build();
     assert!(
@@ -271,7 +271,7 @@ fn wither_without_dried_state_crossfades_solid_copy() {
         &registry,
         &theme,
     )
-    .instance("subject", "plain", [120.0, 130.0])
+    .scene("subject", "plain", [120.0, 130.0])
     .step("wither", &["subject"], 0.0, 1.0, Params::new())
     .build()
     .unwrap();
@@ -309,8 +309,8 @@ fn variant(
         &registry,
         &theme,
     )
-    .instance("subject", "variant", [120.0, 130.0])
-    .instance("destination", "variant", [20.0, 210.0])
+    .scene("subject", "variant", [120.0, 130.0])
+    .scene("destination", "variant", [20.0, 210.0])
     .step(motion, targets, 0.5, 3.5, params)
     .build()
 }
@@ -598,7 +598,7 @@ fn scan_draws_its_check_without_bundled_indicator_assets() {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("subject", "sample-code", [120.0, 130.0]).state("blank"))
+    .instance_spec(InstanceSpec::scene("subject", "sample-code", [120.0, 130.0]).state("blank"))
     .step("scan", &["subject"], 0.5, 3.5, Params::new())
     .build()
     .unwrap();
@@ -644,7 +644,7 @@ fn scan_sweeps_each_standard_code_label_across_its_width() {
             &registry,
             &theme,
         )
-        .instance_spec(InstanceSpec::new("subject", name, [120.0, 130.0]).state("blank"))
+        .instance_spec(InstanceSpec::scene("subject", name, [120.0, 130.0]).state("blank"))
         .step("scan", &["subject"], 0.5, 3.5, Params::new())
         .build()
         .unwrap();
@@ -688,7 +688,7 @@ fn scan_on_a_container_label_anchor_leaves_a_stateless_container_as_it_was() {
     )
     .allowances(UNPACED)
     .instance_spec(
-        InstanceSpec::new("subject", "tube", [120.0, 130.0])
+        InstanceSpec::scene("subject", "tube", [120.0, 130.0])
             .slot("liquid", "paper")
             .slot("powder", "paper")
             .slot("solid", "paper"),
@@ -723,7 +723,7 @@ fn packet(steps: &[(&str, f64, f64, Params)]) -> Result<StandardScene, BuildErro
         &registry,
         &theme,
     )
-    .instance("packet", "packet", [100.0, 100.0]);
+    .scene("packet", "packet", [100.0, 100.0]);
     for (motion, start, end, params) in steps {
         builder = builder.step(*motion, &["packet"], *start, *end, params.clone());
     }
@@ -971,8 +971,10 @@ fn closed(
         &theme,
     )
     .allowances(UNPACED)
-    .instance("container", container, [120.0, 230.0])
-    .instance_spec(InstanceSpec::new("closure", closure, [0.0, 0.0]).attach("container", "mouth"));
+    .scene("container", container, [120.0, 230.0])
+    .instance_spec(
+        InstanceSpec::scene("closure", closure, [0.0, 0.0]).attach("container", "mouth"),
+    );
     for (motion, start, end, params) in steps {
         builder = builder.step(*motion, &["closure"], *start, *end, params.clone());
     }
@@ -1259,9 +1261,9 @@ fn scan_with_a_label_target_codes_the_label_riding_the_subject() {
                 &standard,
                 &theme,
             )
-            .instance("subject", "tube", [120.0, 230.0])
+            .scene("subject", "tube", [120.0, 230.0])
             .instance_spec(
-                InstanceSpec::new("label", label, [0.0, 0.0])
+                InstanceSpec::scene("label", label, [0.0, 0.0])
                     .attach("subject", "label")
                     .state("blank"),
             )
@@ -1304,7 +1306,7 @@ fn staged(
     )
     .allowances(UNPACED);
     for (id, at) in instances {
-        builder = builder.instance(*id, "tube", *at);
+        builder = builder.scene(*id, "tube", *at);
     }
     let targets: Vec<&str> = instances.iter().map(|(id, _)| *id).collect();
     let built = builder
@@ -1585,7 +1587,7 @@ fn photographed(
     )
     .allowances(UNPACED);
     for (id, asset, at) in instances {
-        builder = builder.instance(*id, *asset, *at);
+        builder = builder.scene(*id, *asset, *at);
     }
     for (motion, targets, (start, end), params) in steps {
         builder = builder.step(*motion, targets, *start, *end, params.clone());
@@ -2016,13 +2018,13 @@ fn cleaned(steps: &[Step<'_>]) -> Result<Built<StandardScene>, BuildError> {
         &theme,
     )
     .allowances(UNPACED)
-    .instance("scalpel", "tube", [200.0, 290.0])
-    .instance("sheet", "tissue", [200.0, 150.0])
-    .instance("drop-0", "drop", [200.0, 60.0])
-    .instance("drop-1", "drop", [200.0, 60.0])
-    .instance("bottle", "tube", [200.0, 240.0]);
+    .scene("scalpel", "tube", [200.0, 290.0])
+    .scene("sheet", "tissue", [200.0, 150.0])
+    .scene("drop-0", "drop", [200.0, 60.0])
+    .scene("drop-1", "drop", [200.0, 60.0])
+    .scene("bottle", "tube", [200.0, 240.0]);
     for (glint, across) in [("glint-0", 80.0), ("glint-1", 120.0), ("glint-2", 160.0)] {
-        builder = builder.instance(glint, "glint", [across, 60.0]);
+        builder = builder.scene(glint, "glint", [across, 60.0]);
     }
     for (motion, targets, (start, end), params) in steps {
         builder = builder.step(*motion, targets, *start, *end, params.clone());

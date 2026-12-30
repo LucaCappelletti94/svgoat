@@ -154,7 +154,7 @@ fn deposit(sediment: &Sediment) -> Deposit {
 
 /// The jar 0.4 full of [`suspension`].
 fn jar() -> InstanceSpec {
-    InstanceSpec::new("jar", "jar", [120.0, 120.0])
+    InstanceSpec::scene("jar", "jar", [120.0, 120.0])
         .slot("liquid", "liquid")
         .slot("debris", "debris")
         .part(
@@ -170,7 +170,7 @@ fn jar() -> InstanceSpec {
 /// The jar riding the rim of the rotor.
 fn mounted() -> [InstanceSpec; 2] {
     [
-        InstanceSpec::new("rotor", "rotor", [120.0, 230.0]),
+        InstanceSpec::scene("rotor", "rotor", [120.0, 230.0]),
         jar().attach("rotor", "right"),
     ]
 }
@@ -636,7 +636,7 @@ fn a_spin_about_an_unknown_axis_does_not_build() {
 #[test]
 fn the_front_descends_at_the_settling_speed_where_the_inside_narrows() {
     let half_the_depth_in_two_seconds = 39.0 / 2.0 / 2.0;
-    let cone = InstanceSpec::new("jar", "cone", [120.0, 120.0])
+    let cone = InstanceSpec::scene("jar", "cone", [120.0, 120.0])
         .slot("liquid", "liquid")
         .slot("debris", "debris")
         .liquid(Liquid {
@@ -913,7 +913,7 @@ fn still() -> Liquid {
 /// The instance `id` of `asset` at `at`, `amount` full of a clear liquid, with the slots a liquid
 /// carrying what [`suspension`] carries paints.
 fn holding(id: &str, asset: &str, at: [f64; 2], amount: f64) -> InstanceSpec {
-    InstanceSpec::new(id, asset, at)
+    InstanceSpec::scene(id, asset, at)
         .slot("liquid", "liquid")
         .slot("debris", "debris")
         .part(

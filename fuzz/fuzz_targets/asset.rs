@@ -254,7 +254,7 @@ fuzz_target!(|bytes: &[u8]| {
 
 /// The asset placed once in a static scene, every slot bound to `ink`, when the theme accepts its paints.
 fn composed(asset: SvgAsset) -> Option<String> {
-    let mut instance = InstanceSpec::new("item", "drawing", [50.0, 50.0]);
+    let mut instance = InstanceSpec::scene("item", "drawing", [50.0, 50.0]);
     for slot in &asset.info().slots {
         instance = instance.slot(slot.as_str(), "ink");
     }

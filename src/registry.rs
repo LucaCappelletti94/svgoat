@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use crate::animation::Animation;
 use crate::asset::{Asset, AssetError, cut};
 use crate::composite::Composite;
+use crate::mechanics::rig::nested;
 
 type CutPart = OnceLock<Result<Option<Arc<dyn Asset>>, AssetError>>;
 
@@ -74,6 +75,19 @@ impl Registry {
     #[must_use]
     pub fn asset(&self, name: &str) -> Option<&dyn Asset> {
         self.try_asset(name).ok().flatten()
+    }
+
+    /// Registry name of part `part` of the drawing named `drawing`, itself an asset or a part of
+    /// one, absent when that drawing holds no such part.
+    pub(crate) fn part_name(&self, drawing: &str, part: &str) -> Option<String> {
+        let (name, holds) = if let Some(asset) = self.assets.get(drawing) {
+            (drawing, asset.info().part(part).is_some())
+        } else {
+            let (name, outer) = drawing.rsplit_once('/')?;
+            let info = self.assets.get(name)?.info();
+            (name, part != outer && nested(info, part, outer))
+        };
+        holds.then(|| format!("{name}/{part}"))
     }
 
     pub(crate) fn try_asset(&self, name: &str) -> Result<Option<&dyn Asset>, AssetError> {

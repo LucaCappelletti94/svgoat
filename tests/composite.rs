@@ -115,9 +115,9 @@ type Step<'a> = (&'a str, &'a [&'a str], f64, f64, Params);
 fn scene(registry: &Registry, steps: &[Step<'_>]) -> Result<StandardScene, BuildError> {
     let theme = THEME.build();
     let mut builder = SceneBuilder::new("dock", VIEW, Duration::from_secs(4), registry, &theme)
-        .instance("item", "screw-cap", [100.0, 100.0])
-        .instance("dock", "box", [300.0, 100.0])
-        .instance("capper", "capper", [200.0, 250.0])
+        .scene("item", "screw-cap", [100.0, 100.0])
+        .scene("dock", "box", [300.0, 100.0])
+        .scene("capper", "capper", [200.0, 250.0])
         .mark("pier", [250.0, 80.0]);
     for (animation, targets, start, end, params) in steps {
         builder = builder.step(*animation, targets, *start, *end, params.clone());
@@ -654,7 +654,7 @@ fn overlapping_inner_moves_report_the_scene_step() {
     );
     let theme = THEME.build();
     let built = SceneBuilder::new("dock", VIEW, Duration::from_secs(4), &registry, &theme)
-        .instance("item", "box", [100.0, 100.0])
+        .scene("item", "box", [100.0, 100.0])
         .step("confirm", &["item"], 0.0, 1.0, Params::new())
         .step("conflicting", &["item"], 1.0, 3.0, Params::new())
         .build()
@@ -689,7 +689,7 @@ fn composites_target_released_parts_and_reject_unknown_instances() {
     registry.register_asset("flower", SvgAsset::parse(FLOWER).unwrap());
     let build = |target| {
         SceneBuilder::new("release", VIEW, Duration::from_secs(4), &registry, &theme)
-            .instance("flower", "flower", [100.0, 100.0])
+            .scene("flower", "flower", [100.0, 100.0])
             .step(
                 "release",
                 &["flower"],

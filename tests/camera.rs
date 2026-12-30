@@ -71,8 +71,8 @@ fn registry() -> Registry {
 /// A 2 second scene holding `item` and `pin`.
 fn builder<'a>(registry: &'a Registry, theme: &'a Theme) -> SceneBuilder<'a> {
     SceneBuilder::new("shot", VIEW, Duration::from_secs(2), registry, theme)
-        .instance("item", "box", [100.0, 200.0])
-        .instance("pin", "pin", [300.0, 100.0])
+        .scene("item", "box", [100.0, 200.0])
+        .scene("pin", "pin", [300.0, 100.0])
         .mark("dock", [250.0, 100.0])
 }
 
@@ -138,14 +138,14 @@ fn a_scene_opens_on_its_framing_and_clips_its_content_to_the_frame() {
 fn only_instances_that_paint_are_noted_as_never_visible() {
     let (registry, theme) = (registry(), THEME.build());
     let built = builder(&registry, &theme)
-        .instance("rig", "rig", [0.0, 0.0])
+        .scene("rig", "rig", [0.0, 0.0])
         .instance_spec(
-            InstanceSpec::new("hidden", "box", [200.0, 200.0]).pose(PartState {
+            InstanceSpec::scene("hidden", "box", [200.0, 200.0]).pose(PartState {
                 opacity: 0.0,
                 ..PartState::default()
             }),
         )
-        .instance("far", "box", [1000.0, 1000.0])
+        .scene("far", "box", [1000.0, 1000.0])
         .camera("rig", 1.0)
         .build()
         .unwrap();
@@ -256,7 +256,7 @@ fn stroke_widths(svg: &str) -> Vec<f64> {
 fn scaled_instance_overlays_keep_scene_stroke_widths() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance_spec(svgoat::InstanceSpec::new("item", "box", [100.0, 200.0]).scale(2.0))
+        .instance_spec(svgoat::InstanceSpec::scene("item", "box", [100.0, 200.0]).scale(2.0))
         .step("pulse", &["item"], 0.0, 2.0, Params::new())
         .build()
         .unwrap()
@@ -271,7 +271,7 @@ fn strokes_keep_their_scene_width_under_instance_scale_and_zoom() {
     let (registry, theme) = (registry(), THEME.build());
     let scaled = |zoom: f64| {
         SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
-            .instance_spec(svgoat::InstanceSpec::new("item", "box", [100.0, 200.0]).scale(2.0))
+            .instance_spec(svgoat::InstanceSpec::scene("item", "box", [100.0, 200.0]).scale(2.0))
             .camera("item", zoom)
             .build()
             .unwrap()
@@ -328,11 +328,11 @@ fn strokes_that_follow_the_size_grow_with_the_instance_and_the_zoom() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(
-            svgoat::InstanceSpec::new("small", "box", [100.0, 200.0])
+            svgoat::InstanceSpec::scene("small", "box", [100.0, 200.0])
                 .scale(0.5)
                 .strokes_follow_size(),
         )
-        .instance_spec(svgoat::InstanceSpec::new("kept", "box", [140.0, 200.0]).scale(0.5))
+        .instance_spec(svgoat::InstanceSpec::scene("kept", "box", [140.0, 200.0]).scale(0.5))
         .camera("small", 2.0)
         .step(
             "camera",
@@ -361,13 +361,15 @@ fn what_rides_on_a_size_following_instance_keeps_its_own_strokes() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(
-            svgoat::InstanceSpec::new("pin", "pin", [100.0, 200.0])
+            svgoat::InstanceSpec::scene("pin", "pin", [100.0, 200.0])
                 .scale(0.5)
                 .strokes_follow_size(),
         )
-        .instance_spec(svgoat::InstanceSpec::new("kept", "box", [0.0, 0.0]).attach("pin", "focus"))
         .instance_spec(
-            svgoat::InstanceSpec::new("sized", "box", [20.0, 0.0])
+            svgoat::InstanceSpec::scene("kept", "box", [0.0, 0.0]).attach("pin", "focus"),
+        )
+        .instance_spec(
+            svgoat::InstanceSpec::scene("sized", "box", [20.0, 0.0])
                 .attach("pin", "focus")
                 .strokes_follow_size(),
         )
@@ -380,7 +382,7 @@ fn what_rides_on_a_size_following_instance_keeps_its_own_strokes() {
     assert_eq!(rect_stroke(&frame, "sized").0, 2.0);
     let pulsed = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(
-            svgoat::InstanceSpec::new("item", "box", [100.0, 200.0])
+            svgoat::InstanceSpec::scene("item", "box", [100.0, 200.0])
                 .scale(2.0)
                 .strokes_follow_size(),
         )
@@ -602,7 +604,7 @@ fn a_camera_join_moves_the_framing_between_scenes() {
         plain.diagnostics
     );
     let elsewhere = SceneBuilder::new("next", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance("item", "box", [10.0, 200.0])
+        .scene("item", "box", [10.0, 200.0])
         .camera("item", 2.0)
         .build()
         .unwrap()
@@ -670,7 +672,7 @@ fn a_camera_join_clip_holds_the_first_frame_of_the_next_scene() {
     let back = SceneBuilder::new("next", VIEW, Duration::from_secs(1), &registry, &theme)
         .continues(&gone)
         .camera("pin", 2.0)
-        .instance("late", "box", [200.0, 200.0])
+        .scene("late", "box", [200.0, 200.0])
         .step("fade", &["late"], 0.0, 1.0, Params::new().with("to", 1.0))
         .build()
         .unwrap()
@@ -714,7 +716,7 @@ fn styled_and_pixel_strokes_match_numeric_strokes_during_zoom() {
             SvgAsset::parse(&BOX.replace(r#"stroke-width="2""#, width)).unwrap(),
         );
         let scene = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
-            .instance_spec(svgoat::InstanceSpec::new("item", "box", [100.0, 200.0]).scale(2.0))
+            .instance_spec(svgoat::InstanceSpec::scene("item", "box", [100.0, 200.0]).scale(2.0))
             .camera("item", 2.0)
             .step(
                 "camera",
@@ -760,7 +762,7 @@ fn dashed(dashes: &str, zooming: bool) -> StandardScene {
         SvgAsset::parse(&DASHED.replace("DASHES", dashes)).unwrap(),
     );
     let builder = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance("item", "dashed", [100.0, 200.0])
+        .scene("item", "dashed", [100.0, 200.0])
         .step(
             "draw-on",
             &["item"],
@@ -995,7 +997,7 @@ fn a_camera_join_moves_on_its_easing() {
 fn reframed_pair(registry: &Registry, theme: &Theme) -> (Arc<StandardScene>, Arc<StandardScene>) {
     let wide = builder(registry, theme).build().unwrap().output;
     let close = SceneBuilder::new("close", VIEW, Duration::from_secs(1), registry, theme)
-        .instance_spec(svgoat::InstanceSpec::new("small", "box", [200.0, 150.0]).scale(0.5))
+        .instance_spec(svgoat::InstanceSpec::scene("small", "box", [200.0, 150.0]).scale(0.5))
         .build()
         .unwrap()
         .output;
@@ -1240,7 +1242,7 @@ fn a_reframe_seam_compares_the_faded_last_frame_with_the_stated_framing() {
 fn closing_pair(registry: &Registry, theme: &Theme) -> (Arc<StandardScene>, Arc<StandardScene>) {
     let wide = builder(registry, theme).build().unwrap().output;
     let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), registry, theme)
-        .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
+        .instance_spec(svgoat::InstanceSpec::scene("large", "box", [200.0, 170.0]).scale(2.0))
         .build()
         .unwrap()
         .output;
@@ -1572,7 +1574,7 @@ fn a_dissolve_leaves_strokes_that_follow_the_size_out_of_its_carrier() {
     let (wide, _) = closing_pair(&registry, &theme);
     let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
         .instance_spec(
-            svgoat::InstanceSpec::new("large", "box", [200.0, 170.0])
+            svgoat::InstanceSpec::scene("large", "box", [200.0, 170.0])
                 .scale(2.0)
                 .strokes_follow_size(),
         )
@@ -1602,7 +1604,7 @@ fn a_dissolve_holds_the_caption_of_the_next_scene_until_the_switch() {
     let (registry, theme) = (registry(), THEME.build());
     let (wide, _) = closing_pair(&registry, &theme);
     let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
+        .instance_spec(svgoat::InstanceSpec::scene("large", "box", [200.0, 170.0]).scale(2.0))
         .caption("S2", "Closer")
         .build()
         .unwrap()
@@ -1714,7 +1716,7 @@ fn a_dissolve_warns_of_outgoing_instances_left_painting_in_the_closing_frame() {
     let (registry, theme) = (registry(), THEME.build());
     let (_, big) = closing_pair(&registry, &theme);
     let wide = builder(&registry, &theme)
-        .instance("glint", "box", [120.0, 200.0])
+        .scene("glint", "box", [120.0, 200.0])
         .step(
             "tween",
             &["glint"],
@@ -1780,8 +1782,8 @@ fn a_dissolve_cuts_the_next_scene_at_its_frame_while_it_fades_in() {
     let (registry, theme) = (registry(), THEME.build());
     let (wide, big) = closing_pair(&registry, &theme);
     let parked = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
-        .instance_spec(svgoat::InstanceSpec::new("waiting", "pin", [470.0, 150.0]).scale(2.0))
+        .instance_spec(svgoat::InstanceSpec::scene("large", "box", [200.0, 170.0]).scale(2.0))
+        .instance_spec(svgoat::InstanceSpec::scene("waiting", "pin", [470.0, 150.0]).scale(2.0))
         .build()
         .unwrap()
         .output;
@@ -1828,9 +1830,9 @@ const SCREEN: Rect = Rect::new(0.0, 0.0, 200.0, 100.0);
 /// `square` and `outline` fixed to the frame.
 fn zooming_past_fixed<'a>(registry: &'a Registry, theme: &'a Theme) -> SceneBuilder<'a> {
     SceneBuilder::new("hud", SCREEN, Duration::from_secs(2), registry, theme)
-        .instance_spec(svgoat::InstanceSpec::new("square", "square", [20.0, 20.0]).fixed())
-        .instance("subject", "box", [100.0, 60.0])
-        .instance_spec(svgoat::InstanceSpec::new("outline", "outline", [160.0, 20.0]).fixed())
+        .instance_spec(svgoat::InstanceSpec::scene("square", "square", [20.0, 20.0]).fixed())
+        .scene("subject", "box", [100.0, 60.0])
+        .instance_spec(svgoat::InstanceSpec::scene("outline", "outline", [160.0, 20.0]).fixed())
         .step(
             "camera",
             &["subject"],
@@ -1979,8 +1981,8 @@ fn a_dissolve_keeps_what_the_next_scene_fixes_to_the_frame_in_place() {
     let (registry, theme) = (registry(), THEME.build());
     let (wide, _) = closing_pair(&registry, &theme);
     let big = SceneBuilder::new("big", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance_spec(svgoat::InstanceSpec::new("large", "box", [200.0, 170.0]).scale(2.0))
-        .instance_spec(svgoat::InstanceSpec::new("square", "square", [20.0, 20.0]).fixed())
+        .instance_spec(svgoat::InstanceSpec::scene("large", "box", [200.0, 170.0]).scale(2.0))
+        .instance_spec(svgoat::InstanceSpec::scene("square", "square", [20.0, 20.0]).fixed())
         .build()
         .unwrap()
         .output;
@@ -2024,7 +2026,7 @@ fn a_dissolve_warns_of_outgoing_fixed_instances_left_on_screen() {
     let (registry, theme) = (registry(), THEME.build());
     let (_, big) = closing_pair(&registry, &theme);
     let wide = builder(&registry, &theme)
-        .instance_spec(svgoat::InstanceSpec::new("clock", "square", [20.0, 20.0]).fixed())
+        .instance_spec(svgoat::InstanceSpec::scene("clock", "square", [20.0, 20.0]).fixed())
         .build()
         .unwrap()
         .output;
@@ -2045,12 +2047,12 @@ fn a_dissolve_warns_of_outgoing_fixed_instances_left_on_screen() {
 fn what_rides_a_fixed_instance_is_fixed_and_the_camera_never_frames_one() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = |fixed: bool| {
-        let pin = svgoat::InstanceSpec::new("pin", "pin", [300.0, 100.0]);
+        let pin = svgoat::InstanceSpec::scene("pin", "pin", [300.0, 100.0]);
         SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
-            .instance("item", "box", [100.0, 200.0])
+            .scene("item", "box", [100.0, 200.0])
             .instance_spec(if fixed { pin.fixed() } else { pin })
             .instance_spec(
-                svgoat::InstanceSpec::new("tag", "box", [0.0, 0.0]).attach("pin", "focus"),
+                svgoat::InstanceSpec::scene("tag", "box", [0.0, 0.0]).attach("pin", "focus"),
             )
     };
     let carried = scene(true).build().unwrap().output;
@@ -2065,9 +2067,9 @@ fn what_rides_a_fixed_instance_is_fixed_and_the_camera_never_frames_one() {
         .collect();
     assert_eq!(kinds, [DifferenceKind::Fixed, DifferenceKind::Fixed]);
     let riding = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance("pin", "pin", [300.0, 100.0])
+        .scene("pin", "pin", [300.0, 100.0])
         .instance_spec(
-            svgoat::InstanceSpec::new("tag", "box", [0.0, 0.0])
+            svgoat::InstanceSpec::scene("tag", "box", [0.0, 0.0])
                 .attach("pin", "focus")
                 .fixed(),
         )
@@ -2100,8 +2102,8 @@ fn what_rides_a_fixed_instance_is_fixed_and_the_camera_never_frames_one() {
         camera_error(Some(0))
     );
     let placed = SceneBuilder::new("shot", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance("item", "square", [100.0, 100.0])
-        .instance_spec(svgoat::InstanceSpec::new("tray", "tray", [200.0, 200.0]).fixed())
+        .scene("item", "square", [100.0, 100.0])
+        .instance_spec(svgoat::InstanceSpec::scene("tray", "tray", [200.0, 200.0]).fixed())
         .step("place-into", &["item", "tray"], 0.0, 1.0, Params::new())
         .build()
         .err();
