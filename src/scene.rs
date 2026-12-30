@@ -187,6 +187,7 @@ fn seated<'s>(
 
 /// What an infinitely repeated scene inserts between its last frame and its first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Seam {
     /// Time the last frame stays on screen.
     #[serde(with = "crate::time::seconds")]
@@ -263,6 +264,7 @@ fn is_default_allowances(allowances: &Allowances) -> bool {
 
 /// Step id and one-line description, drawn bottom-left.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Caption {
     /// Step id, such as `A1`.
     pub step: String,
@@ -374,6 +376,7 @@ pub struct InstanceSpec {
 
 /// Where an instance is attached.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Attach {
     /// Parent instance id.
     pub to: String,
@@ -584,6 +587,7 @@ impl InstanceSpec {
 
 /// One animation applied to targets over a time span.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepSpec {
     /// Registry name of the animation.
     pub animation: String,
@@ -611,7 +615,7 @@ fn is_empty_params(params: &Params) -> bool {
 
 /// How a value is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub enum DisplayStyle {
     /// Instrument readout, asset `lcd`.
     Lcd,

@@ -18,7 +18,7 @@ const OPACITY_TOLERANCE: f64 = 0.02;
 
 /// Pose of an animated part, recorded only when it differs from the drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PartState {
     /// Horizontal offset in asset units.
     pub translate_x: f64,

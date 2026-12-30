@@ -1010,6 +1010,102 @@ fn scene_data_round_trip_preserves_fractional_duration_and_rejects_negative_time
     assert!(serde_json::from_str::<svgoat::SceneSpec>(&source.replace("1.125", "-1")).is_err());
 }
 
+#[test]
+fn scene_data_refuses_an_unknown_key_at_every_depth() {
+    let source = serde_json::json!({
+        "id": "full",
+        "view_box": {"x": 0, "y": 0, "width": 20, "height": 10},
+        "duration": 2,
+        "caption": {"step": "A1", "text": "Oven"},
+        "seam": {"hold": 1, "fade": 0.5},
+        "lights": [{"id": "sun", "from": [0, -1], "strength": 0.5}],
+        "instances": [
+            {
+                "id": "item",
+                "placeholder": {"key": "container", "view": "open"},
+                "at": [5, 8],
+                "pose": {"rotate": 10},
+                "parts": {"lid": {"rotate": 10}},
+                "attach": {"to": "table", "anchor": "top"}
+            },
+            {
+                "id": "shelf",
+                "redraw": {"of": ["container"], "drawing": "box", "fits": "any", "reason": "Too small."},
+                "at": [5, 8]
+            },
+            {"id": "table", "drawing": "box", "at": [5, 8]}
+        ],
+        "steps": [{
+            "animation": "shake",
+            "targets": ["item"],
+            "start": 0,
+            "end": 1,
+            "params": {"intensity": {"value": "oven.temperature"}}
+        }],
+        "displays": [{"key": "oven.temperature", "style": {"dial": {"min": 0, "max": 100}}}]
+    });
+    serde_json::from_value::<svgoat::SceneSpec>(source.clone()).unwrap();
+    for (pointer, message) in [
+        ("", "unknown field `mistyped`"),
+        ("/view_box", "unknown field `mistyped`"),
+        ("/caption", "unknown field `mistyped`"),
+        ("/seam", "unknown field `mistyped`"),
+        ("/lights/0", "unknown field `mistyped`"),
+        ("/instances/0", "unknown field `mistyped`"),
+        ("/instances/1", "unknown field `mistyped`"),
+        ("/instances/1/redraw", "unknown field `mistyped`"),
+        ("/instances/2", "unknown field `mistyped`"),
+        (
+            "/instances/0/placeholder",
+            "a placeholder is a key or a table",
+        ),
+        ("/instances/0/pose", "unknown field `mistyped`"),
+        ("/instances/0/parts/lid", "unknown field `mistyped`"),
+        ("/instances/0/attach", "unknown field `mistyped`"),
+        ("/steps/0", "unknown field `mistyped`"),
+        (
+            "/steps/0/params/intensity",
+            "did not match any variant of untagged enum ParamValue",
+        ),
+        ("/displays/0", "unknown field `mistyped`"),
+        ("/displays/0/style/dial", "unknown field `mistyped`"),
+    ] {
+        let mut mistyped = source.clone();
+        mistyped.pointer_mut(pointer).unwrap()["mistyped"] = 1.into();
+        match serde_json::from_value::<svgoat::SceneSpec>(mistyped) {
+            Ok(_) => panic!("`{pointer}` ignores an unknown key"),
+            Err(error) => assert!(error.to_string().contains(message), "{pointer}: {error}"),
+        }
+    }
+}
+
+#[test]
+fn a_light_comes_from_exactly_one_place() {
+    let read = |light| serde_json::from_value::<svgoat::Light>(light);
+    for (written, light) in [
+        (
+            serde_json::json!({"id": "sun", "from": [0.0, -1.0]}),
+            svgoat::Light::distant("sun", [0.0, -1.0]),
+        ),
+        (
+            serde_json::json!({"id": "lamp", "at": [3.0, 4.0]}),
+            svgoat::Light::at("lamp", [3.0, 4.0]),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&light).unwrap(), written);
+        assert_eq!(read(written).unwrap(), light);
+    }
+    for light in [
+        serde_json::json!({"id": "sun"}),
+        serde_json::json!({"id": "sun", "from": [0.0, -1.0], "at": [3.0, 4.0]}),
+    ] {
+        assert_eq!(
+            read(light).unwrap_err().to_string(),
+            "a light needs exactly one of `from` and `at`"
+        );
+    }
+}
+
 struct ParameterMotion;
 
 impl Animation for ParameterMotion {
