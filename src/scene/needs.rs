@@ -64,14 +64,12 @@ impl SceneSpec {
             let Some(drawing) = drawing_of(placeholder, seen, registry) else {
                 continue;
             };
-            match registry.asset(&drawing) {
-                Some(asset) => {
-                    for lack in lacking(needs, asset.info()) {
-                        lacks(&drawing, lack);
-                    }
+            if let Some(asset) = registry.asset(&drawing) {
+                for lack in lacking(needs, asset.info()) {
+                    lacks(&drawing, lack);
                 }
-                None if whole => lacks(&drawing, Lack::Asset),
-                None => {}
+            } else if whole {
+                lacks(&drawing, Lack::Asset);
             }
         }
         Ok(unmet)

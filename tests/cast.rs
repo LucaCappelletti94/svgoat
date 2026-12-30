@@ -635,6 +635,13 @@ fn an_instance_states_one_kind_and_nothing_unknown() {
             instance
         );
     }
+    let error = serde_json::from_value::<Drawn>(json!("plain")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("expected exactly one of `placeholder`"),
+        "{error}"
+    );
     for (keys, message) in [
         (json!({}), "needs one of `placeholder`"),
         (
@@ -678,5 +685,99 @@ fn the_manifest_lists_the_kind_of_every_instance() {
             {"id": "shelf", "drawing": "plain", "kind": "redraw", "of": ["container"], "fits": "any", "reason": "Too small to tell tubes apart."},
             {"id": "check", "drawing": "plain", "kind": "scene"},
         ])
+    );
+}
+
+#[test]
+fn a_builder_places_each_kind_as_a_spec_does() {
+    let (registry, theme) = (registry(), THEME.build());
+    let cast = Cast::new().fill("container", "glass-tube");
+    let built = SceneBuilder::new("s", VIEW, Duration::from_secs(1), &registry, &theme)
+        .placeholder("tube", "container".to_owned(), [100.0, 200.0])
+        .redraw("shelf", redrawn(Fits::Any), [200.0, 200.0])
+        .scene("check", "plain", [300.0, 200.0])
+        .cast(&cast)
+        .build()
+        .unwrap();
+    let shown: Vec<_> = built
+        .output
+        .instances()
+        .iter()
+        .map(|instance| (instance.id.as_str(), instance.drawing.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("tube", "glass-tube"),
+            ("shelf", "plain"),
+            ("check", "plain")
+        ]
+    );
+}
+
+#[test]
+fn a_cast_is_checked_for_the_keys_it_fills_alone() {
+    let view = || Placeholder::new("container").view("above");
+    let scene = moving(vec![
+        InstanceSpec::placeholder("container", view().part("cap"), [100.0, 200.0]),
+        InstanceSpec::placeholder("lid", "lid", [200.0, 200.0]),
+    ]);
+    let registry = registry();
+    assert_eq!(scene.unmet(&Cast::new(), &registry).unwrap(), []);
+    let blind = Cast::new().fill("container", "glass-tube");
+    assert_eq!(
+        scene.unmet(&blind, &registry).unwrap(),
+        [unmet(view(), "glass-tube", Lack::View("above".to_owned()))]
+    );
+    let mut scene = scene;
+    scene.steps = vec![step(
+        "tween",
+        &["container"],
+        Params::new().with("part", "lens").with("rotate", 5.0),
+    )];
+    let seen = Cast::new().fill("container", Fill::new("plain").view("above", "glass-tube"));
+    let lacking = scene.unmet(&seen, &registry).unwrap();
+    assert_eq!(
+        lacking[0].to_string(),
+        "part `cap` of view `above` of placeholder `container`, filled by `glass-tube/cap`, has no part `lens`"
+    );
+    assert_eq!(lacking.len(), 1);
+}
+
+#[test]
+fn steps_that_name_nothing_of_a_drawing_need_nothing_and_unknown_ones_fail() {
+    let registry = registry();
+    let needs = |animation: &str, targets: &[&str], params: Params| {
+        let instances = vec![container([100.0, 200.0])];
+        spec("needs", instances, &[(animation, targets, params)]).needs(&registry)
+    };
+    for (animation, targets) in [
+        ("fragment", &["container"][..]),
+        ("release", &["container"]),
+        ("place-into", &["container"]),
+        ("pull", &["container"]),
+        ("fade", &["container"]),
+        ("hold", &[]),
+    ] {
+        let found = needs(animation, targets, Params::new().with("part", 1.0)).unwrap();
+        assert_eq!(
+            found.placeholders[&"container".into()],
+            DrawingNeeds::default(),
+            "{animation}"
+        );
+    }
+    assert_eq!(
+        needs("vanish", &["container"], Params::new()).unwrap_err(),
+        BuildError::UnknownAnimation {
+            scene: "needs".to_owned(),
+            name: "vanish".to_owned(),
+        }
+    );
+    let excess = needs("wither", &["container", "container"], Params::new()).unwrap();
+    assert!(
+        excess.placeholders[&"container".into()]
+            .parts
+            .iter()
+            .eq(["solid"])
     );
 }
