@@ -9,6 +9,7 @@ use crate::geom::Point;
 
 /// A parameter bound to a value, optionally mapped linearly from `from` to `to`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Binding {
     /// Value key, as in `freezer.temperature`.
     pub value: String,

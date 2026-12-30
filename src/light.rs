@@ -37,6 +37,7 @@ impl Source {
 
 /// A light a scene states.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "LightData")]
 pub struct Light {
     /// Name, `[a-z][a-z0-9-]*`, that `light` steps target.
     pub id: String,
@@ -44,8 +45,36 @@ pub struct Light {
     #[serde(flatten)]
     pub source: Source,
     /// How strongly it shines, from 0 to 1, a shine drawn at that opacity.
-    #[serde(default = "full", skip_serializing_if = "is_full")]
+    #[serde(skip_serializing_if = "is_full")]
     pub strength: f64,
+}
+
+/// [`Light`] as a scene file writes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LightData {
+    id: String,
+    from: Option<[f64; 2]>,
+    at: Option<[f64; 2]>,
+    #[serde(default = "full")]
+    strength: f64,
+}
+
+impl TryFrom<LightData> for Light {
+    type Error = &'static str;
+
+    fn try_from(data: LightData) -> Result<Self, Self::Error> {
+        let source = match (data.from, data.at) {
+            (Some(towards), None) => Source::From(towards),
+            (None, Some(at)) => Source::At(at),
+            _ => return Err("a light needs exactly one of `from` and `at`"),
+        };
+        Ok(Self {
+            id: data.id,
+            source,
+            strength: data.strength,
+        })
+    }
 }
 
 fn full() -> f64 {

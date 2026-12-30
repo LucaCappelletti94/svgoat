@@ -27,6 +27,7 @@ impl Point {
 
 /// An axis-aligned rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rect {
     /// Left edge.
     pub x: f64,
