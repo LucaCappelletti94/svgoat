@@ -356,7 +356,7 @@ fn steepest(built: &Built<StandardScene>) -> f64 {
             let turn = pose.rotate.to_radians();
             let level = (across * libm::cos(turn) - down * libm::sin(turn)).abs();
             let slope = (across * libm::sin(turn) + down * libm::cos(turn)).abs();
-            (level > 1e-9).then(|| slope / level)
+            (level > 1e-9).then_some(slope / level)
         })
         .fold(0.0, libm::fmaximum_num)
 }
