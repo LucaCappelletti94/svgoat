@@ -34,13 +34,13 @@ impl Animation for Move {
         vec![
             ParamSpec::new(
                 "to",
-                ParamKind::Point,
+                ParamKind::Place,
                 None,
                 "Position for the asset origin, in the units the subject is placed in.",
             ),
             ParamSpec::new(
                 "by",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset, used when `to` is absent.",
             ),
@@ -276,13 +276,13 @@ impl Animation for Tween {
             ),
             ParamSpec::new(
                 "scale",
-                ParamKind::Point,
+                ParamKind::Pair,
                 Some(ParamValue::Pair([1.0, 1.0])),
                 "Scale factors along and across a part's `anchor-axis-NAME`, with negative factors flipping.",
             ),
             ParamSpec::new(
                 "translate",
-                ParamKind::Point,
+                ParamKind::Offset,
                 Some(ParamValue::Pair([0.0, 0.0])),
                 "Offset.",
             ),

@@ -6,14 +6,16 @@ use super::bodies::{FRAGMENT, PULL, WIND};
 use super::grains::ADD_GRAINS;
 use super::lights::LIGHT;
 use super::pacing::HOLD;
-use super::{CAMERA, CONTAIN, InstanceSpec, MOUTH, PLACE_INTO, RELEASE, SceneSpec, StepSpec};
+use super::{
+    CAMERA, CONTAIN, InstanceSpec, MOUTH, PLACE_INTO, Position, RELEASE, SceneSpec, StepSpec,
+};
 use crate::asset::AssetInfo;
 use crate::cast::{
     Cast, DrawingNeeds, Drawn, Lack, Needs, Placeholder, Redraw, RedrawError, Unmet,
 };
 use crate::composite::{self, Act};
 use crate::diagnostic::BuildError;
-use crate::params::ParamValue;
+use crate::params::{AnchorPoint, ParamValue};
 use crate::registry::Registry;
 
 const INSIDE: &str = "inside";
@@ -159,7 +161,12 @@ impl SceneSpec {
     fn survey(&self, registry: &Registry, cast: &Cast) -> Result<Needs, BuildError> {
         let mut survey = Survey::default();
         for instance in &self.instances {
-            survey.list(&instance.id, instance.drawn.placeholder());
+            let placeholder = instance.drawn.placeholder();
+            if let (Some(fit), Some(shown)) = (&instance.fit, &placeholder) {
+                let measured = fit.measures(shown);
+                survey.needs.placeholders.entry(measured).or_default();
+            }
+            survey.list(&instance.id, placeholder);
         }
         let expanded = composite::expand(
             &self.id,
@@ -306,6 +313,13 @@ impl<'s> Survey<'s> {
         }
     }
 
+    /// Records that the scene places something at `point`.
+    fn anchor(&mut self, point: &AnchorPoint) {
+        self.of(&point.instance, |needs| {
+            needs.anchors.insert(point.anchor.clone());
+        });
+    }
+
     /// Records what `instance` states of its own drawing and of what carries it.
     fn instance(&mut self, instance: &InstanceSpec) {
         self.of(&instance.id, |needs| {
@@ -324,7 +338,12 @@ impl<'s> Survey<'s> {
             );
             needs.states.extend(instance.state.clone());
             needs.slots.extend(instance.slots.keys().cloned());
+            let aligned = instance.aligned.x.iter().chain(&instance.aligned.y);
+            needs.anchors.extend(aligned.cloned());
         });
+        if let Position::Anchor(point) = &instance.at {
+            self.anchor(point);
+        }
         if let Some(attach) = &instance.attach {
             self.of(&attach.to, |needs| {
                 needs.anchors.insert(attach.anchor.clone());
@@ -346,6 +365,9 @@ impl<'s> Survey<'s> {
             if step.animation != LIGHT {
                 self.of(target, |_| ());
             }
+        }
+        for point in step.params.0.values().flat_map(ParamValue::anchors) {
+            self.anchor(point);
         }
         match step.animation.as_str() {
             WIND | ADD_GRAINS | LIGHT | HOLD | CAMERA => {}
