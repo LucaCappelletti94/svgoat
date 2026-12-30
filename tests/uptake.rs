@@ -115,7 +115,7 @@ fn solid(tube: &InstanceState) -> &Carried {
 }
 
 fn powder(count: u32) -> InstanceSpec {
-    InstanceSpec::new("powder", "grain", [0.0, 0.0])
+    InstanceSpec::scene("powder", "grain", [0.0, 0.0])
         .grains(Grains::new(count))
         .inside("tube")
         .mechanics(Mechanics::default())
@@ -152,7 +152,7 @@ fn filled(
 ) -> Built<StandardScene> {
     let registry = registry();
     let theme = THEME.build();
-    let tube = InstanceSpec::new("tube", "tube", [120.0, 206.0])
+    let tube = InstanceSpec::scene("tube", "tube", [120.0, 206.0])
         .part(
             "liquid",
             PartState {
@@ -170,13 +170,13 @@ fn filled(
         &theme,
     )
     .instance_spec(tube)
-    .instance_spec(InstanceSpec::new("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()))
+    .instance_spec(InstanceSpec::scene("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()))
     .instance_spec(powder(count));
     for (index, &at) in discs.iter().enumerate() {
         let id = format!("disc-{index}");
         scene = scene
             .instance_spec(
-                InstanceSpec::new(&id, "disc", at)
+                InstanceSpec::scene(&id, "disc", at)
                     .mechanics(Mechanics::default().density(8.0).restitution(0.5)),
             )
             .step("release", &[id.as_str()], 0.0, 0.0, Params::new());
@@ -448,7 +448,7 @@ fn a_still_liquid_stating_an_extract_is_drawn_in_its_tint() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("tube", "tube", [120.0, 206.0]).liquid(Liquid {
+        InstanceSpec::scene("tube", "tube", [120.0, 206.0]).liquid(Liquid {
             extracts: vec![Extract {
                 paint: "role:extract".to_owned(),
                 share: 0.25,
@@ -539,11 +539,11 @@ fn refused(liquid: Liquid) -> LiquidError {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("tube", "tube", [120.0, 206.0])
+        InstanceSpec::scene("tube", "tube", [120.0, 206.0])
             .liquid(liquid)
             .mechanics(Mechanics::default()),
     )
-    .instance_spec(InstanceSpec::new("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()))
+    .instance_spec(InstanceSpec::scene("lid", "lid", [120.0, 72.0]).mechanics(Mechanics::default()))
     .instance_spec(powder(40))
     .build();
     match built {

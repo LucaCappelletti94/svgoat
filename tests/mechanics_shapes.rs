@@ -50,7 +50,7 @@ fn cut_free(stem: &str, part: &str, piece: &str) -> Result<Built<StandardScene>,
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("plant", "plant", [120.0, 220.0])
+        InstanceSpec::scene("plant", "plant", [120.0, 220.0])
             .mechanics(Mechanics::default().hinge("load", Hinge::new(1.5))),
     )
     .step(
@@ -265,9 +265,11 @@ fn rest_on(tray: &str) -> f64 {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("tray", "tray", [120.0, 200.0]).mechanics(Mechanics::default()),
+        InstanceSpec::scene("tray", "tray", [120.0, 200.0]).mechanics(Mechanics::default()),
     )
-    .instance_spec(InstanceSpec::new("load", "load", [120.0, 20.0]).mechanics(Mechanics::default()))
+    .instance_spec(
+        InstanceSpec::scene("load", "load", [120.0, 20.0]).mechanics(Mechanics::default()),
+    )
     .step("release", &["load"], 0.0, 0.0, Params::new())
     .build()
     .expect("The scene builds.");
@@ -340,11 +342,11 @@ fn stood(
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("cup", "cup", [200.0, 280.0])
+        InstanceSpec::scene("cup", "cup", [200.0, 280.0])
             .scale(2.0)
             .mechanics(mechanics),
     )
-    .instance_spec(InstanceSpec::new("load", "load", at).mechanics(Mechanics::default()))
+    .instance_spec(InstanceSpec::scene("load", "load", at).mechanics(Mechanics::default()))
     .step("release", &["load"], 0.0, 0.0, Params::new());
     if let Some(turn) = turn {
         builder = builder.step(
@@ -712,7 +714,7 @@ fn scaled_plant(
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("plant", "plant", [120.0, 220.0])
+        InstanceSpec::scene("plant", "plant", [120.0, 220.0])
             .pose(pose)
             .mechanics(Mechanics::default().hinge("load", Hinge::new(1.5))),
     );
@@ -849,14 +851,14 @@ fn keyed_square(
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("still", "still", [120.0, 120.0])
+        InstanceSpec::scene("still", "still", [120.0, 120.0])
             .pose(PartState {
                 rotate: turn,
                 ..PartState::default()
             })
             .mechanics(weightless),
     )
-    .instance_spec(InstanceSpec::new("square", "square", opens).mechanics(square_mechanics));
+    .instance_spec(InstanceSpec::scene("square", "square", opens).mechanics(square_mechanics));
     for &(start, end, offset) in moves {
         builder = builder.step(
             "tween",

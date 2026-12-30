@@ -31,7 +31,7 @@ fn main() {
     let scene = |identity: &str, description: &str, start: f64, finish: f64| {
         SceneBuilder::new(identity, view, Duration::from_secs(3), &registry, &theme)
             .caption(identity, description)
-            .instance_spec(InstanceSpec::new("marker", "marker", [start, 130.0]))
+            .instance_spec(InstanceSpec::scene("marker", "marker", [start, 130.0]))
             .step(
                 "move",
                 &["marker"],

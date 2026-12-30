@@ -72,7 +72,7 @@ impl ParamSpec {
     }
 }
 
-/// Parts and anchors one target must have.
+/// Parts, anchors and states one target must have.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct TargetReq {
     /// Role of the target in the animation, such as `container` or `source`.
@@ -81,16 +81,20 @@ pub struct TargetReq {
     pub parts: Vec<String>,
     /// Required anchor names.
     pub anchors: Vec<String>,
+    /// Required state names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
 }
 
 impl TargetReq {
-    /// A target with no required parts.
+    /// A target of which nothing is required.
     #[must_use]
     pub fn new(role: &'static str) -> Self {
         Self {
             role,
             parts: Vec::new(),
             anchors: Vec::new(),
+            states: Vec::new(),
         }
     }
 
@@ -105,6 +109,13 @@ impl TargetReq {
     #[must_use]
     pub fn anchor(mut self, name: impl Into<String>) -> Self {
         self.anchors.push(name.into());
+        self
+    }
+
+    /// Adds a required state.
+    #[must_use]
+    pub fn state(mut self, name: impl Into<String>) -> Self {
+        self.states.push(name.into());
         self
     }
 }
@@ -193,7 +204,7 @@ pub trait Animation: Send + Sync {
         false
     }
 
-    /// Parts and anchors needed, which may depend on the step's parameters.
+    /// Parts, anchors and states needed, which may depend on the step's parameters.
     fn requirements(&self, params: &Params) -> Requirements;
 
     /// Declared parameters.

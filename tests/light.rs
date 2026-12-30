@@ -182,7 +182,7 @@ fn dropped(
     light: Option<Light>,
 ) -> Built<StandardScene> {
     let mut scene = builder("dropped", 4.0, registry, theme).instance_spec(
-        InstanceSpec::new("tube", "tube", [120.0, 206.0]).mechanics(Mechanics::default()),
+        InstanceSpec::scene("tube", "tube", [120.0, 206.0]).mechanics(Mechanics::default()),
     );
     if let Some(light) = light {
         scene = scene.light(light);
@@ -194,7 +194,7 @@ fn dropped(
     ] {
         scene = scene
             .instance_spec(
-                InstanceSpec::new(id, ball, place).mechanics(Mechanics::default().density(8.0)),
+                InstanceSpec::scene(id, ball, place).mechanics(Mechanics::default().density(8.0)),
             )
             .step("release", &[id], 0.0, 0.0, Params::new());
     }
@@ -247,7 +247,7 @@ fn a_mirrored_ball_keeps_its_shine_towards_the_light() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = builder("mirrored", 1.0, &registry, &theme)
         .light(Light::distant("sun", [-1.0, 0.0]))
-        .instance("ball", "ball", [120.0, 120.0])
+        .scene("ball", "ball", [120.0, 120.0])
         .step(
             "tween",
             &["ball"],
@@ -267,7 +267,7 @@ fn a_light_at_a_place_shines_on_the_side_of_a_body_facing_it() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = builder("lamp", 1.0, &registry, &theme)
         .light(Light::at("lamp", [200.0, 120.0]))
-        .instance("ball", "ball", [120.0, 120.0])
+        .scene("ball", "ball", [120.0, 120.0])
         .build()
         .expect("The scene builds.")
         .output;
@@ -280,7 +280,7 @@ fn a_ball_is_shaded_on_the_side_away_from_the_light() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = builder("shaded", 1.0, &registry, &theme)
         .light(Light::distant("sun", [1.0, 0.0]))
-        .instance("ball", "shaded-ball", [120.0, 120.0])
+        .scene("ball", "shaded-ball", [120.0, 120.0])
         .step(
             "tween",
             &["ball"],
@@ -300,8 +300,8 @@ fn a_ball_is_shaded_on_the_side_away_from_the_light() {
 fn a_candle_lights_a_ball_only_while_it_burns() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = builder("candle", 3.0, &registry, &theme)
-        .instance_spec(InstanceSpec::new("candle", "candle", [60.0, 160.0]).state("lit"))
-        .instance("ball", "ball", [140.0, 126.0])
+        .instance_spec(InstanceSpec::scene("candle", "candle", [60.0, 160.0]).state("lit"))
+        .scene("ball", "ball", [140.0, 126.0])
         .step(
             "set-state",
             &["candle"],
@@ -324,7 +324,7 @@ fn a_light_step_moves_and_dims_the_light_and_the_shine_follows() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = builder("dawn", 3.0, &registry, &theme)
         .light(sun())
-        .instance("ball", "ball", [120.0, 120.0])
+        .scene("ball", "ball", [120.0, 120.0])
         .step(
             "light",
             &["sun"],
@@ -361,7 +361,7 @@ fn a_light_step_starting_before_the_last_on_the_same_light_ends_is_refused() {
     let (registry, theme) = (registry(), THEME.build());
     let error = builder("dawn", 3.0, &registry, &theme)
         .light(sun())
-        .instance("ball", "ball", [120.0, 120.0])
+        .scene("ball", "ball", [120.0, 120.0])
         .step(
             "light",
             &["sun"],
@@ -392,7 +392,7 @@ fn a_continued_scene_keeps_its_lights_and_a_changed_light_is_a_difference() {
     let (registry, theme) = (registry(), THEME.build());
     let first = builder("first", 1.0, &registry, &theme)
         .light(sun())
-        .instance("ball", "ball", [120.0, 120.0])
+        .scene("ball", "ball", [120.0, 120.0])
         .build()
         .expect("The first scene builds.")
         .output;
@@ -428,7 +428,7 @@ fn the_shine_on_a_liquid_stays_on_its_surface_as_its_container_tilts() {
     let scene = builder("tilted", 3.0, &registry, &theme)
         .light(Light::distant("sun", [0.0, -1.0]))
         .instance_spec(
-            InstanceSpec::new("tray", "tray", [120.0, 160.0])
+            InstanceSpec::scene("tray", "tray", [120.0, 160.0])
                 .slot("liquid", "ink")
                 .part(
                     "liquid",
@@ -471,13 +471,13 @@ fn every_grain_of_a_mass_gets_its_own_shine_towards_the_light() {
     let scene = builder("poured", 3.0, &registry, &theme)
         .light(sun())
         .instance_spec(
-            InstanceSpec::new("beaker", "beaker", [120.0, 220.0])
+            InstanceSpec::scene("beaker", "beaker", [120.0, 220.0])
                 .scale(2.0)
                 .slot("liquid", "paper")
                 .mechanics(Mechanics::default()),
         )
         .instance_spec(
-            InstanceSpec::new("sand", "grain", [0.0, 0.0])
+            InstanceSpec::scene("sand", "grain", [0.0, 0.0])
                 .grains(Grains::new(12))
                 .inside("beaker")
                 .mechanics(Mechanics::default()),
@@ -509,7 +509,7 @@ fn the_shine_on_a_bending_stalk_follows_its_bent_outline() {
     let scene = builder("sway", 2.0, &registry, &theme)
         .light(Light::distant("sun", [0.0, -1.0]))
         .instance_spec(
-            InstanceSpec::new("stalk", "stalk", [120.0, 220.0])
+            InstanceSpec::scene("stalk", "stalk", [120.0, 220.0])
                 .mechanics(Mechanics::default().modulus(1.0e9)),
         )
         .step(
@@ -558,13 +558,13 @@ fn lantern_and_ball<'a>(
     lantern: &str,
     state: Option<&str>,
 ) -> SceneBuilder<'a> {
-    let mut spec = InstanceSpec::new("lantern", lantern, [60.0, 160.0]);
+    let mut spec = InstanceSpec::scene("lantern", lantern, [60.0, 160.0]);
     if let Some(state) = state {
         spec = spec.state(state);
     }
     builder("lantern", 1.0, registry, theme)
         .instance_spec(spec)
-        .instance("ball", "ball", [140.0, 130.0])
+        .scene("ball", "ball", [140.0, 130.0])
 }
 
 #[test]
@@ -677,7 +677,7 @@ fn a_shine_squashed_flat_is_not_drawn() {
     );
     let scene = builder("flat", 1.0, &registry, &theme)
         .light(sun())
-        .instance("ball", "flat-ball", [120.0, 120.0])
+        .scene("ball", "flat-ball", [120.0, 120.0])
         .build()
         .expect("The scene builds.")
         .output;
@@ -774,7 +774,7 @@ fn a_mark_keeps_the_opacity_and_style_it_is_drawn_with() {
     ] {
         let rendered = builder("marked", 1.0, &registry, &theme)
             .light(sun())
-            .instance("ball", name, [120.0, 120.0])
+            .scene("ball", name, [120.0, 120.0])
             .build()
             .expect("The scene builds.")
             .output
@@ -802,7 +802,7 @@ fn a_shine_on_a_poured_liquid_keeps_the_paint_of_its_mark_group() {
     let scene = builder("poured", 1.0, &registry, &theme)
         .light(Light::distant("sun", [0.0, -1.0]))
         .instance_spec(
-            InstanceSpec::new("tray", "painted-tray", [120.0, 160.0])
+            InstanceSpec::scene("tray", "painted-tray", [120.0, 160.0])
                 .slot("liquid", "ink")
                 .part(
                     "liquid",
@@ -838,8 +838,8 @@ fn a_scene_light_named_like_a_carried_light_draws_its_own_shine() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = builder("clash", 1.0, &registry, &theme)
         .light(Light::distant("candle-light", [1.0, 0.0]).strength(0.4))
-        .instance_spec(InstanceSpec::new("candle", "candle", [60.0, 160.0]).state("lit"))
-        .instance("ball", "ball", [140.0, 126.0])
+        .instance_spec(InstanceSpec::scene("candle", "candle", [60.0, 160.0]).state("lit"))
+        .scene("ball", "ball", [140.0, 126.0])
         .build()
         .expect("The scene builds.")
         .output;
@@ -954,7 +954,7 @@ fn a_light_moved_onto_the_middle_of_a_ball_leaves_its_shine_dark() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = builder("eclipse", 2.0, &registry, &theme)
         .light(Light::at("lamp", [200.0, 120.0]))
-        .instance("ball", "ball", [120.0, 120.0])
+        .scene("ball", "ball", [120.0, 120.0])
         .step(
             "light",
             &["lamp"],
@@ -1027,13 +1027,13 @@ fn grains_marking_no_shine_or_under_no_light_draw_no_shine() {
     for (grain, light) in [("plain-grain", Some(sun())), ("grain", None)] {
         let mut scene = builder("poured", 1.0, &registry, &theme)
             .instance_spec(
-                InstanceSpec::new("beaker", "beaker", [120.0, 220.0])
+                InstanceSpec::scene("beaker", "beaker", [120.0, 220.0])
                     .scale(2.0)
                     .slot("liquid", "paper")
                     .mechanics(Mechanics::default()),
             )
             .instance_spec(
-                InstanceSpec::new("sand", grain, [0.0, 0.0])
+                InstanceSpec::scene("sand", grain, [0.0, 0.0])
                     .grains(Grains::new(4))
                     .inside("beaker")
                     .mechanics(Mechanics::default()),

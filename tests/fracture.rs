@@ -140,9 +140,9 @@ fn scene(
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
+        InstanceSpec::scene("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
     )
-    .instance_spec(InstanceSpec::new("chip", "chip", [120.0, 571.0]).mechanics(chip));
+    .instance_spec(InstanceSpec::scene("chip", "chip", [120.0, 571.0]).mechanics(chip));
     for spec in extra {
         builder = builder.instance_spec(spec);
     }
@@ -157,7 +157,7 @@ fn dropped(density: f64, height: f64) -> Result<Built<StandardScene>, BuildError
     scene(
         Some(Fracture::new(TOUGHNESS, 2.0)),
         vec![
-            InstanceSpec::new("disc", "disc", [120.0, 556.0 - height])
+            InstanceSpec::scene("disc", "disc", [120.0, 556.0 - height])
                 .mechanics(Mechanics::default().density(density)),
         ],
         &[
@@ -327,7 +327,7 @@ fn a_fragment_step_on_what_states_no_fracture_fails() {
 fn a_piece_named_as_an_instance_fails() {
     let built = scene(
         Some(Fracture::new(TOUGHNESS, 2.0)),
-        vec![InstanceSpec::new("chip-1", "disc", [20.0, 20.0])],
+        vec![InstanceSpec::scene("chip-1", "disc", [20.0, 20.0])],
         &[(
             "fragment",
             &["chip"],
@@ -354,10 +354,10 @@ fn a_lid_breaks_off_its_jar_in_pieces() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
+        InstanceSpec::scene("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
     )
     .instance_spec(
-        InstanceSpec::new("jar", "jar", [120.0, 574.0])
+        InstanceSpec::scene("jar", "jar", [120.0, 574.0])
             .mechanics(Mechanics::default().part_fracture("lid", Fracture::new(TOUGHNESS, 2.0)))
             .part_role("lid", "paper"),
     )
@@ -399,7 +399,7 @@ fn a_breaking_body_on_a_hinge_fails() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("jar", "jar", [120.0, 574.0]).mechanics(
+        InstanceSpec::scene("jar", "jar", [120.0, 574.0]).mechanics(
             Mechanics::default()
                 .hinge("lid", svgoat::Hinge::new(2.0))
                 .part_fracture("lid", Fracture::new(TOUGHNESS, 2.0)),
@@ -432,7 +432,7 @@ fn a_piece_outline_that_is_not_convex_or_not_finite_fails() {
         ],
         vec![[0.0, 0.0], [40.0, 0.0], [40.0, f64::NAN], [0.0, 6.0]],
     ] {
-        let mut chip = InstanceSpec::new("chip", "chip", [120.0, 571.0]);
+        let mut chip = InstanceSpec::scene("chip", "chip", [120.0, 571.0]);
         chip.piece = Some(outline);
         let built = SceneBuilder::new(
             "piece",
@@ -477,7 +477,7 @@ fn a_lid_released_after_it_broke_fails() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("jar", "jar", [120.0, 574.0])
+        InstanceSpec::scene("jar", "jar", [120.0, 574.0])
             .mechanics(Mechanics::default().part_fracture("lid", Fracture::new(TOUGHNESS, 2.0))),
     )
     .step(
@@ -526,12 +526,12 @@ fn a_chip_broken_in_a_beaker_that_then_moves_stays_in_pieces_inside_it() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("beaker", "beaker", [200.0, 280.0])
+        InstanceSpec::scene("beaker", "beaker", [200.0, 280.0])
             .scale(2.0)
             .mechanics(Mechanics::default()),
     )
     .instance_spec(
-        InstanceSpec::new("flake", "flake", [200.0, 100.0])
+        InstanceSpec::scene("flake", "flake", [200.0, 100.0])
             .mechanics(Mechanics::default().fracture(Fracture::new(TOUGHNESS, 2.0))),
     )
     .step("release", &["flake"], 0.0, 0.0, Params::new())
@@ -597,7 +597,7 @@ fn on_slab(
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
+        InstanceSpec::scene("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
     );
     for spec in specs {
         builder = builder.instance_spec(spec);
@@ -610,7 +610,7 @@ fn on_slab(
 
 /// Instance `chip` drawing `asset` on the slab, breaking under blows.
 fn breaking_chip(asset: &str) -> InstanceSpec {
-    InstanceSpec::new("chip", asset, [120.0, 571.0])
+    InstanceSpec::scene("chip", asset, [120.0, 571.0])
         .mechanics(Mechanics::default().fracture(Fracture::new(TOUGHNESS, 2.0)))
 }
 
@@ -671,7 +671,7 @@ fn a_second_fragment_step_on_a_broken_chip_fails() {
 
 #[test]
 fn a_lid_released_before_its_fragment_step_breaks_as_the_instance_it_went_on_as() {
-    let jar = InstanceSpec::new("jar", "jar", [120.0, 574.0])
+    let jar = InstanceSpec::scene("jar", "jar", [120.0, 574.0])
         .mechanics(Mechanics::default().part_fracture("lid", Fracture::new(TOUGHNESS, 2.0)));
     let built = on_slab(
         1,
@@ -699,16 +699,16 @@ fn a_lid_released_before_its_fragment_step_breaks_as_the_instance_it_went_on_as(
 #[test]
 fn bodies_no_crack_can_cut_alone_fail_to_state_a_fracture() {
     let fracture = || Fracture::new(TOUGHNESS, 2.0);
-    let hinged = InstanceSpec::new("jar", "jar", [120.0, 574.0]).mechanics(
+    let hinged = InstanceSpec::scene("jar", "jar", [120.0, 574.0]).mechanics(
         Mechanics::default()
             .hinge("lid", svgoat::Hinge::new(2.0))
             .fracture(fracture()),
     );
-    let beaker = InstanceSpec::new("beaker", "beaker", [120.0, 574.0])
+    let beaker = InstanceSpec::scene("beaker", "beaker", [120.0, 574.0])
         .mechanics(Mechanics::default().fracture(fracture()));
-    let tube = InstanceSpec::new("tube", "tube", [120.0, 574.0])
+    let tube = InstanceSpec::scene("tube", "tube", [120.0, 574.0])
         .mechanics(Mechanics::default().part_fracture("solid", fracture()));
-    let dome = InstanceSpec::new("dome", "dome", [120.0, 574.0])
+    let dome = InstanceSpec::scene("dome", "dome", [120.0, 574.0])
         .mechanics(Mechanics::default().part_fracture("glass", fracture()));
     for (spec, expected) in [
         (hinged, MechanicsError::FractureJointed),
@@ -731,7 +731,7 @@ fn bodies_no_crack_can_cut_alone_fail_to_state_a_fracture() {
 
 #[test]
 fn a_lid_gone_before_the_scene_states_its_fracture_on_a_hinge_freely() {
-    let mut jar = InstanceSpec::new("jar", "jar", [120.0, 574.0]).mechanics(
+    let mut jar = InstanceSpec::scene("jar", "jar", [120.0, 574.0]).mechanics(
         Mechanics::default()
             .hinge("lid", svgoat::Hinge::new(2.0))
             .part_fracture("lid", Fracture::new(TOUGHNESS, 2.0)),
@@ -743,7 +743,7 @@ fn a_lid_gone_before_the_scene_states_its_fracture_on_a_hinge_freely() {
 
 #[test]
 fn a_handle_breaks_off_its_pot_in_pieces() {
-    let pot = InstanceSpec::new("pot", "pot", [120.0, 574.0])
+    let pot = InstanceSpec::scene("pot", "pot", [120.0, 574.0])
         .mechanics(Mechanics::default().part_fracture("handle", Fracture::new(TOUGHNESS, 2.0)));
     let built = on_slab(
         1,
@@ -828,7 +828,7 @@ fn the_pieces_keep_the_state_the_chip_was_set_to() {
 #[test]
 fn a_label_gone_before_the_blow_weighs_nothing_in_the_pieces() {
     let struck = |chip: InstanceSpec| {
-        let disc = InstanceSpec::new("disc", "disc", [120.0, 256.0])
+        let disc = InstanceSpec::scene("disc", "disc", [120.0, 256.0])
             .mechanics(Mechanics::default().density(50.0));
         let built = on_slab(
             2,
@@ -883,7 +883,7 @@ const GRAIN_AREA: f64 = PI * 1.15 * 1.15;
 
 /// The loose mass `dust`, starting with no grains, whose grains are 1 unit in radius.
 fn dust_mass() -> InstanceSpec {
-    InstanceSpec::new("dust", "grain", [40.0, 400.0])
+    InstanceSpec::scene("dust", "grain", [40.0, 400.0])
         .grains(Grains::new(0))
         .mechanics(Mechanics::default())
 }
@@ -891,13 +891,13 @@ fn dust_mass() -> InstanceSpec {
 /// Grit of 30 square units on the slab, too small to halve into pieces of 16, grinding into
 /// `mass`.
 fn grit(mass: &str) -> InstanceSpec {
-    InstanceSpec::new("grit", "grit", [120.0, 571.5])
+    InstanceSpec::scene("grit", "grit", [120.0, 571.5])
         .mechanics(Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into(mass)))
 }
 
 /// A disc of `density` dropped from `height` units above the grit.
 fn disc_over_grit(density: f64, height: f64) -> InstanceSpec {
-    InstanceSpec::new("disc", "disc", [120.0, 557.0 - height])
+    InstanceSpec::scene("disc", "disc", [120.0, 557.0 - height])
         .mechanics(Mechanics::default().density(density))
 }
 
@@ -1033,10 +1033,10 @@ fn pieces_a_blow_breaks_off_grind_into_the_mass_keeping_the_area() {
         2,
         vec![
             dust_mass(),
-            InstanceSpec::new("chip", "chip", [120.0, 571.0]).mechanics(
+            InstanceSpec::scene("chip", "chip", [120.0, 571.0]).mechanics(
                 Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into("dust")),
             ),
-            InstanceSpec::new("disc", "disc", [120.0, 256.0])
+            InstanceSpec::scene("disc", "disc", [120.0, 256.0])
                 .mechanics(Mechanics::default().density(50.0)),
         ],
         &[
@@ -1063,7 +1063,7 @@ fn stroked_grit_ground(asset: &str) -> Vec<GrainState> {
         1,
         vec![
             dust_mass(),
-            InstanceSpec::new("grit", asset, [120.0, 571.0]).mechanics(
+            InstanceSpec::scene("grit", asset, [120.0, 571.0]).mechanics(
                 Mechanics::default().fracture(Fracture::new(TOUGHNESS, 5.0).grinds_into("dust")),
             ),
         ],
@@ -1132,7 +1132,7 @@ fn a_grinding_speck_drawn_over_a_wide_halo_leaves_no_piece_of_its_halo_alone() {
             1,
             vec![
                 dust_mass(),
-                InstanceSpec::new("speck", "haloed-speck", [120.0, 565.0]).mechanics(
+                InstanceSpec::scene("speck", "haloed-speck", [120.0, 565.0]).mechanics(
                     Mechanics::default()
                         .fracture(Fracture::new(TOUGHNESS, 1.0).grinds_into("dust")),
                 ),
@@ -1170,12 +1170,14 @@ fn grit_falling_into_a_beaker_grinds_into_the_powder_of_its_mass_there() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("beaker", "beaker", [200.0, 280.0]).mechanics(Mechanics::default()),
+        InstanceSpec::scene("beaker", "beaker", [200.0, 280.0]).mechanics(Mechanics::default()),
     )
     .instance_spec(dust_mass().inside("beaker"))
-    .instance_spec(InstanceSpec::new("grit", "grit", [200.0, 100.0]).mechanics(
-        Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into("dust")),
-    ))
+    .instance_spec(
+        InstanceSpec::scene("grit", "grit", [200.0, 100.0]).mechanics(
+            Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into("dust")),
+        ),
+    )
     .step("release", &["grit"], 0.0, 0.0, Params::new())
     .build()
     .expect("The scene of the beaker builds.");
@@ -1201,7 +1203,7 @@ fn grit_falling_into_a_beaker_grinds_into_the_powder_of_its_mass_there() {
 
 #[test]
 fn a_fragment_step_on_a_mass_with_a_part_fracture_fails() {
-    let mass = InstanceSpec::new("dust", "grain", [40.0, 400.0])
+    let mass = InstanceSpec::scene("dust", "grain", [40.0, 400.0])
         .grains(Grains::new(0))
         .mechanics(Mechanics::default().part_fracture("chunk", Fracture::new(TOUGHNESS, 4.0)));
     assert!(
@@ -1266,11 +1268,11 @@ fn a_fracture_painting_nothing_fails_without_hanging() {
                 &theme,
             )
             .instance_spec(
-                InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
+                InstanceSpec::scene("slab", "slab", [120.0, 580.0]).mechanics(Mechanics::default()),
             )
             .instance_spec(dust_mass())
             .instance_spec(
-                InstanceSpec::new("ghosted", "ghosted", [120.0, 571.0]).mechanics(mechanics),
+                InstanceSpec::scene("ghosted", "ghosted", [120.0, 571.0]).mechanics(mechanics),
             )
             .step("fragment", &["ghosted"], 0.5, 0.5, params)
             .build();
@@ -1288,12 +1290,12 @@ fn a_fracture_painting_nothing_fails_without_hanging() {
 #[test]
 fn bodies_ground_in_one_frame_get_distinct_grain_sizes() {
     let grit_at = |id: &str, position: f64| {
-        InstanceSpec::new(id, "grit", [position, 571.5]).mechanics(
+        InstanceSpec::scene(id, "grit", [position, 571.5]).mechanics(
             Mechanics::default().fracture(Fracture::new(TOUGHNESS, 4.0).grinds_into("dust")),
         )
     };
     let disc_at = |id: &str, position: f64| {
-        InstanceSpec::new(id, "disc", [position, 257.0])
+        InstanceSpec::scene(id, "disc", [position, 257.0])
             .mechanics(Mechanics::default().density(50.0))
     };
     let built = on_slab(

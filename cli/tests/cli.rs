@@ -275,8 +275,8 @@ fn unknown_assets_and_playlist_scenes_fail_builds() {
     let project = ProjectDirectory::new();
     project.replace(
         "scenes/s1-pour.toml",
-        "asset = \"bottle\"",
-        "asset = \"absent-asset\"",
+        "drawing = \"bottle\"",
+        "drawing = \"absent-asset\"",
     );
     fs::write(project.0.join("playlists.toml"), "").unwrap();
     let output = project.run("build", &["output"]);
@@ -408,7 +408,7 @@ fn project_without_optional_files_builds_standard_assets() {
     fs::create_dir(project.0.join("scenes")).unwrap();
     fs::write(
         project.0.join("scenes/minimal.toml"),
-        "id = \"minimal\"\nview_box = { x = 0.0, y = 0.0, width = 480.0, height = 270.0 }\nduration = 1.0\n[[instances]]\nid = \"vessel\"\nasset = \"bottle\"\nat = [140.0, 230.0]\nslots = { liquid = \"fluid\" }\n[[steps]]\nanimation = \"hold\"\ntargets = []\nstart = 0.0\nend = 1.0\n",
+        "id = \"minimal\"\nview_box = { x = 0.0, y = 0.0, width = 480.0, height = 270.0 }\nduration = 1.0\n[[instances]]\nid = \"vessel\"\ndrawing = \"bottle\"\nat = [140.0, 230.0]\nslots = { liquid = \"fluid\" }\n[[steps]]\nanimation = \"hold\"\ntargets = []\nstart = 0.0\nend = 1.0\n",
     )
     .unwrap();
     fs::write(project.0.join("scenes/ignored.txt"), "not a scene").unwrap();
@@ -435,7 +435,7 @@ fn project_lights_shine_in_scenes_that_state_none() {
     let scene = |id: &str, lights: &str| {
         fs::write(
             project.0.join(format!("scenes/{id}.toml")),
-            format!("id = \"{id}\"\nview_box = {{ x = 0.0, y = 0.0, width = 480.0, height = 270.0 }}\nduration = 1.0\n{lights}[[instances]]\nid = \"vessel\"\nasset = \"bottle\"\nat = [140.0, 230.0]\nslots = {{ liquid = \"fluid\" }}\n"),
+            format!("id = \"{id}\"\nview_box = {{ x = 0.0, y = 0.0, width = 480.0, height = 270.0 }}\nduration = 1.0\n{lights}[[instances]]\nid = \"vessel\"\ndrawing = \"bottle\"\nat = [140.0, 230.0]\nslots = {{ liquid = \"fluid\" }}\n"),
         )
         .unwrap();
     };
@@ -482,7 +482,7 @@ fn visually_different_frames_warn_even_when_states_join() {
         fs::write(
             project.0.join(format!("scenes/{identifier}.toml")),
             format!(
-                "id = \"{identifier}\"\nview_box = {{ x = 0.0, y = 0.0, width = 480.0, height = 270.0 }}\nduration = 1.0\n[[instances]]\nid = \"panel\"\nasset = \"flask\"\nat = [0.0, 0.0]\nparts = {{ panel = {{ opacity = {opacity} }} }}\n[[steps]]\nanimation = \"hold\"\ntargets = []\nstart = 0.0\nend = 1.0\n"
+                "id = \"{identifier}\"\nview_box = {{ x = 0.0, y = 0.0, width = 480.0, height = 270.0 }}\nduration = 1.0\n[[instances]]\nid = \"panel\"\ndrawing = \"flask\"\nat = [0.0, 0.0]\nparts = {{ panel = {{ opacity = {opacity} }} }}\n[[steps]]\nanimation = \"hold\"\ntargets = []\nstart = 0.0\nend = 1.0\n"
             ),
         )
         .unwrap();
@@ -613,8 +613,8 @@ fn continuation_of_a_failed_scene_is_skipped_without_a_second_error() {
     let project = ProjectDirectory::new();
     project.replace(
         "scenes/s1-pour.toml",
-        "asset = \"bottle\"",
-        "asset = \"absent-asset\"",
+        "drawing = \"bottle\"",
+        "drawing = \"absent-asset\"",
     );
     fs::write(project.0.join("playlists.toml"), "").unwrap();
     let output = project.run("build", &["output"]);
@@ -958,4 +958,30 @@ fn strict_check_reports_every_playlist_warning() {
         diagnostics(&output).matches("StateMismatch").count(),
         diagnostics(&loose).matches("StateMismatch").count()
     );
+}
+
+#[test]
+fn a_cast_file_fills_the_placeholders_of_a_project() {
+    let project = ProjectDirectory::new();
+    let plain = project.run("build", &["plain"]);
+    assert!(plain.status.success(), "{}", diagnostics(&plain));
+    project.replace(
+        "scenes/s1-pour.toml",
+        "drawing = \"flask\"",
+        "placeholder = \"container\"",
+    );
+    let unfilled = project.run("check", &[]);
+    assert_failure(&unfilled, "the cast fills no `container`");
+    project.replace("project.toml", "assets =", "cast = \"cast.toml\"\nassets =");
+    fs::write(
+        project.0.join("cast.toml"),
+        "[container]\ndrawing = \"flask\"\nviews = { above = \"dot\" }\n",
+    )
+    .unwrap();
+    let filled = project.run("build", &["filled"]);
+    assert!(filled.status.success(), "{}", diagnostics(&filled));
+    for scene in ["s1-pour", "s2-mix"] {
+        let read = |out: &str| fs::read(project.0.join(format!("{out}/scenes/{scene}.svg")));
+        assert_eq!(read("plain").unwrap(), read("filled").unwrap(), "{scene}");
+    }
 }

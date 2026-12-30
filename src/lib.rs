@@ -3,6 +3,7 @@
 pub mod animation;
 pub mod asset;
 pub mod camera;
+pub mod cast;
 pub mod color;
 pub mod compile;
 pub mod composite;
@@ -38,6 +39,10 @@ pub use animation::{
     Requirements, Showing, TargetPath, TargetPoint, TargetReq,
 };
 pub use asset::{Asset, AssetInfo, SvgAsset};
+pub use cast::{
+    Cast, DrawingNeeds, Drawn, DrawnInstance, Fill, Fits, Lack, Needs, Placeholder, Redraw,
+    RedrawError, Unmet,
+};
 pub use compile::{RenderCtx, Repeat};
 pub use composite::{Composite, CompositeStep};
 pub use diagnostic::{

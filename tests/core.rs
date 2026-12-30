@@ -323,7 +323,7 @@ fn scene_errors_identify_invalid_instances_states_parts_and_spans() {
     for identifier in ["", "UPPER", "1box", "box_name", "ov", "ov123"] {
         assert_eq!(
             scene(&registry, &palette)
-                .instance(identifier, "box", [30.0, 30.0])
+                .scene(identifier, "box", [30.0, 30.0])
                 .build()
                 .unwrap_err()
                 .to_string(),
@@ -333,8 +333,8 @@ fn scene_errors_identify_invalid_instances_states_parts_and_spans() {
         );
     }
     let duplicate = scene(&registry, &palette)
-        .instance("box", "box", [30.0, 30.0])
-        .instance("box", "box", [40.0, 40.0])
+        .scene("box", "box", [30.0, 30.0])
+        .scene("box", "box", [40.0, 40.0])
         .build()
         .unwrap_err();
     assert!(matches!(
@@ -343,7 +343,7 @@ fn scene_errors_identify_invalid_instances_states_parts_and_spans() {
     ));
     assert_eq!(
         scene(&registry, &palette)
-            .instance("item", "absent", [0.0, 0.0])
+            .scene("item", "absent", [0.0, 0.0])
             .build()
             .unwrap_err()
             .to_string(),
@@ -351,7 +351,7 @@ fn scene_errors_identify_invalid_instances_states_parts_and_spans() {
     );
     assert_eq!(
         scene(&registry, &palette)
-            .instance_spec(InstanceSpec::new("item", "box", [30.0, 30.0]).state("open"))
+            .instance_spec(InstanceSpec::scene("item", "box", [30.0, 30.0]).state("open"))
             .build()
             .unwrap_err()
             .to_string(),
@@ -360,7 +360,7 @@ fn scene_errors_identify_invalid_instances_states_parts_and_spans() {
     assert_eq!(
         scene(&registry, &palette)
             .instance_spec(
-                InstanceSpec::new("item", "box", [30.0, 30.0]).part("lid", PartState::default())
+                InstanceSpec::scene("item", "box", [30.0, 30.0]).part("lid", PartState::default())
             )
             .build()
             .unwrap_err()
@@ -440,7 +440,7 @@ fn animation_requirements_report_missing_targets_and_anchors() {
         registry.register_animation("required", RequiredAnimation(requirements));
         assert_eq!(
             scene(&registry, &palette)
-                .instance("item", "box", [30.0, 30.0])
+                .scene("item", "box", [30.0, 30.0])
                 .step("required", &targets, 0.0, 1.0, Params::new())
                 .build()
                 .unwrap_err()
@@ -456,7 +456,7 @@ fn styles_resolve_slots_and_diagnostics_identify_unbound_content() {
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\" style=\"fill:slot:sample;stroke:none;stroke-width:2\"/><text>{missing}</text><text>{missing}</text>"));
     let built = scene(&registry, &palette)
-        .instance("item", "box", [30.0, 30.0])
+        .scene("item", "box", [30.0, 30.0])
         .element_limit(1)
         .build()
         .unwrap();
@@ -492,7 +492,7 @@ fn styles_resolve_slots_and_diagnostics_identify_unbound_content() {
     registry.register_asset("bad", asset("<rect style=\"fill:role:absent\"/>"));
     assert_eq!(
         scene(&registry, &palette)
-            .instance("item", "bad", [30.0, 30.0])
+            .scene("item", "bad", [30.0, 30.0])
             .build()
             .unwrap_err()
             .to_string(),
@@ -814,7 +814,7 @@ fn state_differences_distinguish_asset_opacity_slots_and_parts() {
     let mut registry = Registry::empty();
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
     let before = scene(&registry, &palette)
-        .instance("item", "box", [30.0, 30.0])
+        .scene("item", "box", [30.0, 30.0])
         .build()
         .unwrap()
         .output
@@ -913,7 +913,7 @@ fn custom_animation_channels_reject_nonexistent_destinations() {
         registry.register_animation("invalid", InvalidChannel(path));
         assert_eq!(
             scene(&registry, &palette)
-                .instance("item", "box", [30.0, 30.0])
+                .scene("item", "box", [30.0, 30.0])
                 .step("invalid", &["item"], 0.0, 1.0, Params::new())
                 .build()
                 .unwrap_err()
@@ -953,7 +953,7 @@ fn anchored_dials_report_placement_and_clamp_their_needles() {
     for (value, angle) in [(-10.0, "-120"), (75.0, "60"), (150.0, "120")] {
         let values = svgoat::Values::new().with("temperature", svgoat::Value::Number(value));
         let built = scene(&registry, &palette)
-            .instance_spec(InstanceSpec::new("item", "box", [30.0, 30.0]).scale(2.0))
+            .instance_spec(InstanceSpec::scene("item", "box", [30.0, 30.0]).scale(2.0))
             .display(display())
             .values(&values)
             .build()
@@ -982,7 +982,7 @@ fn anchored_dials_report_placement_and_clamp_their_needles() {
     missing.anchor = Some("absent".into());
     assert_eq!(
         scene(&registry, &palette)
-            .instance("item", "box", [30.0, 30.0])
+            .scene("item", "box", [30.0, 30.0])
             .display(missing)
             .build()
             .unwrap_err()
@@ -1002,7 +1002,7 @@ fn anchored_dials_report_placement_and_clamp_their_needles() {
 
 #[test]
 fn scene_data_round_trip_preserves_fractional_duration_and_rejects_negative_time() {
-    let source = r#"{"id":"fractional","view_box":{"x":0,"y":0,"width":20,"height":10},"duration":1.125,"instances":[{"id":"item","asset":"box","at":[5,8]}]}"#;
+    let source = r#"{"id":"fractional","view_box":{"x":0,"y":0,"width":20,"height":10},"duration":1.125,"instances":[{"id":"item","drawing":"box","at":[5,8]}]}"#;
     let specification: svgoat::SceneSpec = serde_json::from_str(source).unwrap();
     assert_eq!(specification.duration, Duration::from_millis(1125));
     let encoded = serde_json::to_value(&specification).unwrap();
@@ -1060,8 +1060,8 @@ fn custom_motion_parameters_drive_all_variadic_targets_and_report_locations() {
         );
     let values = svgoat::Values::new().with("distance", svgoat::Value::Number(12.0));
     let built = scene(&registry, &palette)
-        .instance("first", "box", [30.0, 30.0])
-        .instance("second", "box", [60.0, 60.0])
+        .scene("first", "box", [30.0, 30.0])
+        .scene("second", "box", [60.0, 60.0])
         .step("motion", &["first", "second"], 0.5, 1.5, parameters)
         .values(&values)
         .build()
@@ -1089,7 +1089,7 @@ fn custom_motion_parameters_drive_all_variadic_targets_and_report_locations() {
     assert_eq!(built.output.steps()[0].targets, ["first", "second"]);
     assert_eq!(
         scene(&registry, &palette)
-            .instance("item", "box", [30.0, 30.0])
+            .scene("item", "box", [30.0, 30.0])
             .step(
                 "motion",
                 &["item"],
@@ -1116,7 +1116,7 @@ fn patterned_fills_include_only_referenced_definitions() {
         asset("<rect width=\"20\" height=\"20\" fill=\"role:ink\" stroke=\"role:paper\"/><circle r=\"4\" style=\"fill:role:ink\"/>"),
     );
     let built = scene(&registry, &palette)
-        .instance("item", "box", [30.0, 30.0])
+        .scene("item", "box", [30.0, 30.0])
         .build()
         .unwrap();
     let root = compile::frame_element(built.output.timeline(), 0.0, &unprefixed());
@@ -1177,7 +1177,7 @@ fn storyboard_png_preserves_sheet_dimensions_and_scene_pixels() {
         asset("<rect width=\"20\" height=\"20\" fill=\"role:ink\"/>"),
     );
     let built = scene(&registry, &palette)
-        .instance_spec(InstanceSpec::new("item", "box", [50.0, 100.0]).scale(5.0))
+        .instance_spec(InstanceSpec::scene("item", "box", [50.0, 100.0]).scale(5.0))
         .build()
         .unwrap();
     let renderer = svgoat::render::Renderer::new();
@@ -1247,7 +1247,7 @@ fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
         ),
     );
     let built = scene(&registry, &palette)
-        .instance("item", "box", [30.0, 30.0])
+        .scene("item", "box", [30.0, 30.0])
         .step("cue", &["item"], 0.0, 1.0, Params::new())
         .build()
         .unwrap();
@@ -1275,7 +1275,7 @@ fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
     );
     assert_eq!(
         scene(&registry, &palette)
-            .instance("item", "box", [30.0, 30.0])
+            .scene("item", "box", [30.0, 30.0])
             .step("cue", &["item"], 0.0, 1.0, Params::new())
             .build()
             .unwrap_err()
@@ -1288,7 +1288,7 @@ fn asset_overlays_resolve_sources_states_and_draw_behind_their_parent() {
     );
     assert_eq!(
         scene(&registry, &palette)
-            .instance("item", "box", [30.0, 30.0])
+            .scene("item", "box", [30.0, 30.0])
             .step("cue", &["item"], 0.0, 1.0, Params::new())
             .build()
             .unwrap_err()
@@ -1315,7 +1315,7 @@ fn overlay_order_changes_are_reported_in_both_directions() {
         .with("temperature", svgoat::Value::Number(10.0))
         .with("pressure", svgoat::Value::Number(20.0));
     let before = scene(&registry, &palette)
-        .instance("item", "box", [30.0, 30.0])
+        .scene("item", "box", [30.0, 30.0])
         .display(first)
         .display(second)
         .values(&values)
@@ -1379,7 +1379,7 @@ fn hidden_parents_hide_their_overlays_and_report_never_visible() {
     registry.register_asset("box", asset("<rect width=\"20\" height=\"20\"/>"));
     registry.register_animation("hide", HiddenParent);
     let built = scene(&registry, &palette)
-        .instance("item", "box", [30.0, 30.0])
+        .scene("item", "box", [30.0, 30.0])
         .step("hide", &["item"], 0.0, 2.0, Params::new())
         .build()
         .unwrap();

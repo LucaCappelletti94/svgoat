@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::animation::{AnimationKind, ParamSpec, Requirements};
 use crate::asset::AssetInfo;
+use crate::cast::{Drawn, DrawnInstance, Fits};
 use crate::composite::Composite;
 use crate::geom::ViewBox;
 use crate::params::Params;
@@ -65,8 +66,70 @@ pub struct SceneEntry {
     pub element_count: usize,
     /// Registry names of drawn assets.
     pub assets_used: Vec<String>,
+    /// Instances with what each is drawn by.
+    pub instances: Vec<InstanceEntry>,
     /// Steps with their parameters.
     pub steps: Vec<StepSpec>,
+}
+
+/// One instance of a scene.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstanceEntry {
+    /// Instance id.
+    pub id: String,
+    /// Registry name of the drawing shown.
+    pub drawing: String,
+    /// Why it shows that drawing.
+    #[serde(flatten)]
+    pub kind: InstanceKind,
+}
+
+/// The kind of an instance.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum InstanceKind {
+    /// The drawing fills a placeholder.
+    Placeholder {
+        /// Key of the placeholder.
+        key: String,
+        /// View of the fill, `null` for its main drawing.
+        view: Option<String>,
+        /// Part shown alone, `null` for all of the drawing.
+        part: Option<String>,
+    },
+    /// The drawing is the scene's own, in place of placeholders.
+    Redraw {
+        /// Keys of the placeholders.
+        of: Vec<String>,
+        /// Fills it is a true picture of.
+        fits: Fits,
+        /// Why the scene does not show the fills.
+        reason: String,
+    },
+    /// The drawing stands for nothing recorded.
+    Scene,
+}
+
+impl From<&DrawnInstance> for InstanceEntry {
+    fn from(instance: &DrawnInstance) -> Self {
+        Self {
+            id: instance.id.clone(),
+            drawing: instance.drawing.clone(),
+            kind: match &instance.drawn {
+                Drawn::Placeholder(placeholder) => InstanceKind::Placeholder {
+                    key: placeholder.key.clone(),
+                    view: placeholder.view.clone(),
+                    part: placeholder.part.clone(),
+                },
+                Drawn::Redraw(redraw) => InstanceKind::Redraw {
+                    of: redraw.of.clone(),
+                    fits: redraw.fits.clone(),
+                    reason: redraw.reason.clone(),
+                },
+                Drawn::Scene(_) => InstanceKind::Scene,
+            },
+        }
+    }
 }
 
 /// One playlist.
@@ -200,6 +263,7 @@ impl Manifest {
             exit: scene.exit_state().clone(),
             element_count: scene.element_count(),
             assets_used: scene.assets_used().into_iter().map(str::to_owned).collect(),
+            instances: scene.instances().iter().map(InstanceEntry::from).collect(),
             steps: scene.steps().to_vec(),
         });
         self

@@ -24,7 +24,7 @@ const THEME: ThemeFixture = ThemeFixture {
 
 /// The standard beaker drawn at twice its size with its bottom at 280, `full` of `liquid`.
 fn beaker(full: f64, liquid: Liquid) -> InstanceSpec {
-    InstanceSpec::new("beaker", "beaker", [200.0, 280.0])
+    InstanceSpec::scene("beaker", "beaker", [200.0, 280.0])
         .scale(2.0)
         .slot("liquid", "liquid")
         .part(
@@ -59,7 +59,7 @@ fn scene(
     if let Some((density, at)) = disc {
         builder = builder
             .instance_spec(
-                InstanceSpec::new("disc", "disc", at)
+                InstanceSpec::scene("disc", "disc", at)
                     .mechanics(Mechanics::default().density(density)),
             )
             .step("release", &["disc"], 0.0, 0.0, Params::new());
@@ -342,7 +342,7 @@ fn risen_in_a_falling(beaker: InstanceSpec) -> f64 {
     )
     .instance_spec(beaker)
     .instance_spec(
-        InstanceSpec::new("disc", "disc", [197.0, 255.0])
+        InstanceSpec::scene("disc", "disc", [197.0, 255.0])
             .mechanics(Mechanics::default().density(1.5)),
     )
     .step("release", &["disc"], 0.0, 0.0, Params::new())
@@ -446,7 +446,7 @@ fn a_modelled_beaker_that_starts_settled_keeps_its_pellet() {
 fn a_settled_vial_dropped_into_a_beaker_keeps_its_pellet() {
     let theme = THEME.build();
     let registry = Registry::standard();
-    let vial = InstanceSpec::new("vial", "beaker", [200.0, 120.0])
+    let vial = InstanceSpec::scene("vial", "beaker", [200.0, 120.0])
         .slot("liquid", "liquid")
         .part(
             "liquid",
@@ -505,7 +505,7 @@ fn a_liquid_in_a_hinged_part_of_a_modelled_instance_sloshes_as_the_part_swings()
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("lamp", "lamp", [120.0, 220.0])
+        InstanceSpec::scene("lamp", "lamp", [120.0, 220.0])
             .slot("liquid", "liquid")
             .mechanics(Mechanics::default().hinge("cup", Hinge::new(1.5))),
     )

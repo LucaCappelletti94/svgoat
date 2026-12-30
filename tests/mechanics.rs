@@ -50,7 +50,7 @@ fn planted(
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(mechanics));
+    .instance_spec(InstanceSpec::scene("plant", "plant", [120.0, 220.0]).mechanics(mechanics));
     for (animation, start, end, params) in steps {
         builder = builder.step(*animation, &["plant"], *start, *end, params.clone());
     }
@@ -262,7 +262,7 @@ fn swaying(damping: f64) -> Vec<f64> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("stalk", "stalk", [120.0, 220.0])
+        InstanceSpec::scene("stalk", "stalk", [120.0, 220.0])
             .mechanics(Mechanics::default().damping(damping)),
     )
     .step(
@@ -360,10 +360,12 @@ fn landing(fall: f64) -> (f64, f64) {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("tray", "tray", [120.0, 38.0 + fall])
+        InstanceSpec::scene("tray", "tray", [120.0, 38.0 + fall])
             .mechanics(Mechanics::default().hold(Hold::new(4.0, 0.3))),
     )
-    .instance_spec(InstanceSpec::new("load", "load", [120.0, 20.0]).mechanics(Mechanics::default()))
+    .instance_spec(
+        InstanceSpec::scene("load", "load", [120.0, 20.0]).mechanics(Mechanics::default()),
+    )
     .step("release", &["load"], 0.0, 0.0, Params::new())
     .build()
     .expect("The scene builds.");
@@ -404,8 +406,8 @@ fn bounce(fall: f64, restitution: f64) -> (Vec<f64>, Vec<DiagnosticCode>) {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("slab", "slab", [120.0, 580.0]).mechanics(mechanics()))
-    .instance_spec(InstanceSpec::new("disc", "disc", [120.0, rest - fall]).mechanics(mechanics()))
+    .instance_spec(InstanceSpec::scene("slab", "slab", [120.0, 580.0]).mechanics(mechanics()))
+    .instance_spec(InstanceSpec::scene("disc", "disc", [120.0, rest - fall]).mechanics(mechanics()))
     .step("release", &["disc"], 0.0, 0.0, Params::new())
     .build()
     .expect("The scene builds.");
@@ -613,7 +615,7 @@ fn blown_berry(blown: Option<&str>) -> f64 {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
+    .instance_spec(InstanceSpec::scene("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
     .step("release", &["plant"], start, end, params);
     if let Some(target) = blown {
         builder = builder.step(
@@ -655,7 +657,7 @@ fn a_disc_released_above_a_beaker_falls_in_and_rests_on_its_bottom() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("beaker", "beaker", [200.0, 280.0])
+        InstanceSpec::scene("beaker", "beaker", [200.0, 280.0])
             .scale(2.0)
             .part(
                 "liquid",
@@ -667,7 +669,7 @@ fn a_disc_released_above_a_beaker_falls_in_and_rests_on_its_bottom() {
             .mechanics(Mechanics::default()),
     )
     .instance_spec(
-        InstanceSpec::new("load", "load", [197.0, 100.0]).mechanics(Mechanics::default()),
+        InstanceSpec::scene("load", "load", [197.0, 100.0]).mechanics(Mechanics::default()),
     )
     .step("release", &["load"], 0.0, 0.0, Params::new())
     .build()
@@ -689,7 +691,7 @@ fn a_disc_released_in_one_scene_keeps_falling_in_the_scene_continuing_it() {
     registry.register_asset("load".to_owned(), disc(12.0));
     let first = SceneBuilder::new("fall", frame, Duration::from_millis(300), &registry, &theme)
         .instance_spec(
-            InstanceSpec::new("load", "load", [200.0, 100.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("load", "load", [200.0, 100.0]).mechanics(Mechanics::default()),
         )
         .step("release", &["load"], 0.0, 0.0, Params::new())
         .build()
@@ -724,14 +726,14 @@ fn soft_landing(seconds: f64, aside: f64) -> StandardScene {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("tray", "tray", [120.0, 198.0]).mechanics(
+        InstanceSpec::scene("tray", "tray", [120.0, 198.0]).mechanics(
             Mechanics::default()
                 .hold(Hold::new(2.0, 0.05))
                 .friction(1.0),
         ),
     )
     .instance_spec(
-        InstanceSpec::new("load", "load", [120.0 + aside, 20.0])
+        InstanceSpec::scene("load", "load", [120.0 + aside, 20.0])
             .mechanics(Mechanics::default().friction(1.0)),
     )
     .step("release", &["load"], 0.0, 0.0, Params::new())
@@ -794,11 +796,11 @@ fn bottled(x: f64) -> bool {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("bottle", "bottle", [200.0, 380.0])
+        InstanceSpec::scene("bottle", "bottle", [200.0, 380.0])
             .scale(2.0)
             .mechanics(Mechanics::default()),
     )
-    .instance_spec(InstanceSpec::new("load", "load", [x, 60.0]).mechanics(Mechanics::default()))
+    .instance_spec(InstanceSpec::scene("load", "load", [x, 60.0]).mechanics(Mechanics::default()))
     .step("release", &["load"], 0.0, 0.0, Params::new())
     .build()
     .expect("The scene builds.");
@@ -862,7 +864,7 @@ fn whirled(seconds: f64) -> StandardScene {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("plant", "plant", [120.0, 220.0])
+        InstanceSpec::scene("plant", "plant", [120.0, 220.0])
             .mechanics(Mechanics::default().hinge("load", Hinge::new(0.5))),
     )
     .step(
@@ -1067,7 +1069,7 @@ fn a_part_to_be_cut_off_rides_a_rigidly_pulled_stem_as_one_never_cut_does() {
             &theme,
         )
         .instance_spec(
-            InstanceSpec::new("sprout", "sprout", [120.0, 220.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("sprout", "sprout", [120.0, 220.0]).mechanics(Mechanics::default()),
         )
         .step("pull", &["sprout"], 0.5, 1.0, tip([5.0, 0.0]))
         .step("pull", &["sprout"], 1.0, 1.5, tip([0.0, 0.0]));
@@ -1110,7 +1112,7 @@ fn a_critically_damped_stem_follows_a_rigid_pull_of_its_top_and_holds_still() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("sprout", "sprout", [120.0, 220.0])
+        InstanceSpec::scene("sprout", "sprout", [120.0, 220.0])
             .mechanics(Mechanics::default().damping(1.0)),
     )
     .step("pull", &["sprout"], 0.5, 1.0, top([5.0, 0.0]))
@@ -1166,7 +1168,7 @@ fn a_rigid_pull_beyond_the_reach_of_a_stem_draws_it_out_to_its_reach_and_holds_i
             &registry,
             &theme,
         )
-        .instance_spec(InstanceSpec::new("sprout", "sprout", [120.0, 220.0]).mechanics(mechanics))
+        .instance_spec(InstanceSpec::scene("sprout", "sprout", [120.0, 220.0]).mechanics(mechanics))
         .step("pull", &["sprout"], 0.5, 1.0, tip([60.0, 0.0]))
         .step("pull", &["sprout"], 1.0, 1.5, tip([0.0, 0.0]));
         if cut {
@@ -1279,20 +1281,22 @@ fn a_pull_on_a_plant_without_mechanics_a_piece_or_a_part_cut_off_before_fails_th
         other => panic!("the pull builds as {:?}", other.map(|_| ())),
     };
     let unmodelled = scene(2)
-        .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]))
+        .instance_spec(InstanceSpec::scene("plant", "plant", [120.0, 220.0]))
         .step("pull", &["plant"], 0.5, 1.0, grip())
         .build();
     assert_eq!(refused(unmodelled), PullError::Unmodelled);
     assert!(matches!(
         scene(2)
-            .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
+            .instance_spec(
+                InstanceSpec::scene("plant", "plant", [120.0, 220.0]).mechanics(hinged())
+            )
             .step("pull", &[], 0.5, 1.0, grip())
             .build(),
         Err(BuildError::TargetCount { got: 0, .. })
     ));
     let (_, start, end, params) = cut_at_one();
     let piece = scene(2)
-        .instance_spec(InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
+        .instance_spec(InstanceSpec::scene("plant", "plant", [120.0, 220.0]).mechanics(hinged()))
         .step("release", &["plant"], start, end, params)
         .step("pull", &["berry"], 1.2, 1.5, grip())
         .build();

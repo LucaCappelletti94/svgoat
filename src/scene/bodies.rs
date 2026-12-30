@@ -135,6 +135,8 @@ struct Cue {
 /// A piece a body broke into, an instance of its own once the model is stepped.
 struct Made<'a> {
     spec: InstanceSpec,
+    /// Registry name of `asset`.
+    drawing: String,
     asset: &'a dyn Asset,
     placement: Placement,
     /// When it breaks off.
@@ -144,6 +146,8 @@ struct Made<'a> {
 /// What every piece of one broken body has in common.
 struct Template<'a> {
     spec: InstanceSpec,
+    /// Registry name of `asset`.
+    drawing: String,
     asset: &'a dyn Asset,
     /// Asset units to scene units as the broken body was drawn.
     placement: Placement,
@@ -1924,10 +1928,11 @@ impl<'a> Compositor<'a> {
                     cut: BTreeMap::new(),
                 },
             );
-            self.assets_used.insert(made.spec.asset.clone());
+            self.assets_used.insert(made.drawing.clone());
             self.instances.push(Placed {
                 key: made.spec.id.clone(),
                 spec: made.spec,
+                drawing: made.drawing,
                 asset: made.asset,
                 placement: made.placement,
                 mount: None,
@@ -2455,9 +2460,9 @@ impl<'a> Compositor<'a> {
         time: f64,
     ) -> Result<Template<'a>, BuildError> {
         let base = self.instances.len();
-        let (spec, asset, placement) = if let Some(made) = owner.checked_sub(base) {
+        let (spec, drawing, asset, placement) = if let Some(made) = owner.checked_sub(base) {
             let made = &shards.made[made];
-            (&made.spec, made.asset, made.placement)
+            (&made.spec, &made.drawing, made.asset, made.placement)
         } else {
             let rigged = self
                 .model
@@ -2466,7 +2471,12 @@ impl<'a> Compositor<'a> {
                 .find(|cut| cut.piece == owner)
                 .map_or(owner, |cut| cut.source);
             let placed = &self.instances[owner];
-            (&placed.spec, placed.asset, self.instances[rigged].placement)
+            (
+                &placed.spec,
+                &placed.drawing,
+                placed.asset,
+                self.instances[rigged].placement,
+            )
         };
         let mechanics = spec
             .mechanics
@@ -2496,11 +2506,10 @@ impl<'a> Compositor<'a> {
                 .map(|change| change.state.clone())
                 .or(piece.state);
         }
-        let (asset, prefix) = match part {
-            None => (asset, spec.id.clone()),
+        let (drawing, asset, prefix) = match part {
+            None => (drawing.clone(), asset, spec.id.clone()),
             Some(part) => {
-                let name = format!("{}/{part}", spec.asset);
-                let cut = self.part_asset(&spec.asset, part)?;
+                let (name, cut) = self.part_asset(drawing, part)?;
                 let info = cut.info();
                 piece.mechanics = Some(part_mechanics(mechanics, part, info));
                 piece.released.retain(|gone| info.part(gone).is_some());
@@ -2508,8 +2517,8 @@ impl<'a> Compositor<'a> {
                 piece
                     .part_roles
                     .retain(|name, _| name != part && info.part(name).is_some());
-                piece.asset = name;
-                (cut, format!("{}-{part}", spec.id))
+                piece.drawn = spec.drawn.piece(part, &name);
+                (name, cut, format!("{}-{part}", spec.id))
             }
         };
         let origin = asset.info().origin;
@@ -2521,6 +2530,7 @@ impl<'a> Compositor<'a> {
         piece.at = [placement.at.x, placement.at.y];
         Ok(Template {
             spec: piece,
+            drawing,
             asset,
             placement,
             prefix,
@@ -2547,6 +2557,7 @@ impl<'a> Compositor<'a> {
         let base = self.instances.len();
         let Template {
             spec: mut piece_spec,
+            drawing,
             asset,
             placement,
             prefix,
@@ -2621,6 +2632,7 @@ impl<'a> Compositor<'a> {
                     piece: Some(outline.iter().map(|point| [point.x, point.y]).collect()),
                     ..piece_spec.clone()
                 },
+                drawing: drawing.clone(),
                 asset,
                 placement,
                 time,

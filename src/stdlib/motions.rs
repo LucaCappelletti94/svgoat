@@ -190,8 +190,12 @@ impl Animation for CrossFade {
 pub struct SetState;
 
 impl Animation for SetState {
-    fn requirements(&self, _: &Params) -> Requirements {
-        Requirements::at_least(vec![TargetReq::new("subject")])
+    fn requirements(&self, params: &Params) -> Requirements {
+        let subject = TargetReq::new("subject");
+        Requirements::at_least(vec![match params.get("to") {
+            Some(ParamValue::Text(state)) => subject.state(state),
+            _ => subject,
+        }])
     }
 
     fn params(&self) -> Vec<ParamSpec> {

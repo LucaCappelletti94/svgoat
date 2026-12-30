@@ -34,8 +34,8 @@ fn stage<'a>(registry: &'a Registry, theme: &'a Theme) -> SceneBuilder<'a> {
         registry,
         theme,
     )
-    .instance("square", "square", [20.0, 60.0])
-    .instance("wheel", "wheel", [120.0, 160.0])
+    .scene("square", "square", [20.0, 60.0])
+    .scene("wheel", "wheel", [120.0, 160.0])
 }
 
 /// The messages of every diagnostic of `built` of code `code`.
@@ -246,8 +246,8 @@ fn steps_holding_one_focus_play_at_once() {
         &registry,
         &theme,
     )
-    .instance("square", "square", [60.0, 120.0])
-    .instance_spec(InstanceSpec::new("wheel", "wheel", [0.0, 0.0]).attach("square", "origin"))
+    .scene("square", "square", [60.0, 120.0])
+    .instance_spec(InstanceSpec::scene("wheel", "wheel", [0.0, 0.0]).attach("square", "origin"))
     .step("tween", &["square"], 0.0, 1.0, slide(20.0))
     .step("tween", &["wheel"], 0.0, 1.0, turn(90.0))
     .build()

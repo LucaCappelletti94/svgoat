@@ -44,8 +44,8 @@ fn paced<'a>(
         registry,
         theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance("wheel", "wheel", [120.0, 150.0])
+    .scene("square", "square", [40.0, 60.0])
+    .scene("wheel", "wheel", [120.0, 150.0])
     .step(
         "tween",
         &["square"],
@@ -206,8 +206,8 @@ fn what_turns_out_of_the_frame_ends_no_rest() {
         &registry,
         &theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance("wheel", "wheel", [120.0, 150.0])
+    .scene("square", "square", [40.0, 60.0])
+    .scene("wheel", "wheel", [120.0, 150.0])
     .camera("square", 4.0)
     .step(
         "tween",
@@ -232,8 +232,8 @@ fn what_turns_fixed_to_the_frame_ends_a_rest_the_camera_zooms_away_from() {
         &registry,
         &theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance_spec(InstanceSpec::new("wheel", "wheel", [120.0, 150.0]).fixed())
+    .scene("square", "square", [40.0, 60.0])
+    .instance_spec(InstanceSpec::scene("wheel", "wheel", [120.0, 150.0]).fixed())
     .camera("square", 4.0)
     .step(
         "tween",
@@ -338,7 +338,7 @@ fn a_liquid_sloshing_once_its_container_stops_ends_no_rest() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("bottle", "bottle", [120.0, 210.0])
+        InstanceSpec::scene("bottle", "bottle", [120.0, 210.0])
             .scale(1.8)
             .slot("liquid", "liquid")
             .part(
@@ -384,10 +384,10 @@ fn a_body_falling_once_released_ends_a_rest_until_it_lies_still() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("slab", "slab", [120.0, 220.0]).mechanics(Mechanics::default()),
+        InstanceSpec::scene("slab", "slab", [120.0, 220.0]).mechanics(Mechanics::default()),
     )
     .instance_spec(
-        InstanceSpec::new("square", "square", [120.0, 40.0])
+        InstanceSpec::scene("square", "square", [120.0, 40.0])
             .mechanics(Mechanics::default().restitution(0.6)),
     )
     .step("release", &["square"], 0.0, 0.0, Params::new())
@@ -467,8 +467,8 @@ fn slid_then(
         registry,
         theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance("wheel", "wheel", [120.0, 150.0])
+    .scene("square", "square", [40.0, 60.0])
+    .scene("wheel", "wheel", [120.0, 150.0])
     .step(
         "tween",
         &["square"],
@@ -555,7 +555,7 @@ fn an_aesthetic_step_on_an_instance_the_one_before_reaches_waits_for_it() {
 #[test]
 fn a_step_on_what_the_one_before_carries_could_start_with_it() {
     let (registry, theme) = (registry(), MECHANICS.build());
-    let carried = InstanceSpec::new("wheel", "wheel", [0.0, 0.0]).attach("square", "origin");
+    let carried = InstanceSpec::scene("wheel", "wheel", [0.0, 0.0]).attach("square", "origin");
     let built = SceneBuilder::new(
         "carried",
         Rect::new(0.0, 0.0, 240.0, 240.0),
@@ -563,7 +563,7 @@ fn a_step_on_what_the_one_before_carries_could_start_with_it() {
         &registry,
         &theme,
     )
-    .instance("square", "square", [60.0, 120.0])
+    .scene("square", "square", [60.0, 120.0])
     .instance_spec(carried)
     .step(
         "tween",
@@ -613,8 +613,8 @@ fn followed_by(
         registry,
         theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance("wheel", "wheel", [120.0, 150.0])
+    .scene("square", "square", [40.0, 60.0])
+    .scene("wheel", "wheel", [120.0, 150.0])
     .step(
         "tween",
         &["square"],
@@ -702,8 +702,8 @@ fn read_then_slid(characters: Option<usize>) -> Vec<String> {
         &registry,
         &theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance("sign", "sign", [160.0, 200.0])
+    .scene("square", "square", [40.0, 60.0])
+    .scene("sign", "sign", [160.0, 200.0])
     .step_spec(StepSpec {
         animation: "fade".to_owned(),
         targets: vec!["sign".to_owned()],
@@ -754,8 +754,8 @@ fn turning_over_a_part_brings_none_of_its_text_into_view() {
         &registry,
         &theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance("label", "label", [160.0, 200.0])
+    .scene("square", "square", [40.0, 60.0])
+    .scene("label", "label", [160.0, 200.0])
     .step(
         "tween",
         &["label"],
@@ -797,9 +797,9 @@ fn text_shown_elsewhere_while_a_step_plays_owes_it_no_reading_time() {
         &registry,
         &theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance("wheel", "wheel", [120.0, 150.0])
-    .instance("sign", "sign", [160.0, 200.0])
+    .scene("square", "square", [40.0, 60.0])
+    .scene("wheel", "wheel", [120.0, 150.0])
+    .scene("sign", "sign", [160.0, 200.0])
     .step(
         "tween",
         &["square"],
@@ -877,9 +877,9 @@ fn revealed_then_turned(characters: Option<usize>) -> Vec<String> {
         &registry,
         &theme,
     )
-    .instance("square", "square", [40.0, 60.0])
-    .instance("wheel", "wheel", [120.0, 150.0])
-    .instance("notice", "notice", [120.0, 220.0])
+    .scene("square", "square", [40.0, 60.0])
+    .scene("wheel", "wheel", [120.0, 150.0])
+    .scene("notice", "notice", [120.0, 220.0])
     .step_spec(StepSpec {
         animation: "reveal".to_owned(),
         targets: vec!["notice".to_owned(), "square".to_owned()],

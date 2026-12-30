@@ -39,7 +39,7 @@ fn scene(horizontal: f64, destination: Option<f64>, caption: &str) -> StandardSc
         &theme,
     )
     .caption("step", caption)
-    .instance("subject", "square", [horizontal, 40.0]);
+    .scene("subject", "square", [horizontal, 40.0]);
     if let Some(destination) = destination {
         builder = builder.step(
             "move",
@@ -140,7 +140,7 @@ fn raster_frames_paint_theme_colours() {
         &registry,
         &theme,
     )
-    .instance("chip", "swatch", [50.0, 60.0])
+    .scene("chip", "swatch", [50.0, 60.0])
     .build()
     .unwrap()
     .output;
@@ -212,7 +212,7 @@ fn draw_on_rasterises_each_shape_at_its_drawn_fraction() {
                 &registry,
                 &theme,
             )
-            .instance("drawing", "drawing", [50.0, 100.0]);
+            .scene("drawing", "drawing", [50.0, 100.0]);
             if animate {
                 builder = builder.step(
                     "draw-on",

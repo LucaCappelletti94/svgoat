@@ -16,8 +16,9 @@ use crate::asset::{
     Asset, AssetInfo, GEOMETRY, PaintedHull, Part, covering_outlines, paint_attributes, shape_hull,
 };
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, FIXED_ID, Shots};
+use crate::cast::{Cast, Drawn, DrawnInstance, Placeholder, Redraw};
 use crate::compile::{self, RenderCtx, Repeat};
-use crate::composite;
+use crate::composite::{self, Act};
 use crate::connector::{Connector, ControlPoint, Dashes, Fill, Width};
 use crate::diagnostic::{
     BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, MechanicsError,
@@ -47,6 +48,7 @@ mod covered;
 mod grains;
 mod hectic;
 mod lights;
+mod needs;
 mod pacing;
 mod timing;
 
@@ -86,6 +88,11 @@ pub trait Scene: Send + Sync {
     }
     /// Registry names of every asset drawn, for the caller's version records.
     fn assets_used(&self) -> Vec<&str>;
+    /// Its instances with their drawings, when it has a data description, those a step or a
+    /// break makes included.
+    fn instances(&self) -> &[DrawnInstance] {
+        &[]
+    }
     /// Number of SVG elements.
     fn element_count(&self) -> usize {
         self.timeline().root.count()
@@ -272,8 +279,9 @@ pub struct Caption {
 pub struct InstanceSpec {
     /// Instance id, `[a-z][a-z0-9-]*`; scenes chain by matching ids.
     pub id: String,
-    /// Registry name of the asset.
-    pub asset: String,
+    /// What it is drawn by.
+    #[serde(flatten)]
+    pub drawn: Drawn,
     /// Scene position of the asset origin, or its offset in the parent's asset units from the anchor
     /// it is attached at or from the container's `inside` anchor.
     pub at: [f64; 2],
@@ -382,12 +390,33 @@ fn one() -> f64 {
 }
 
 impl InstanceSpec {
-    /// Places `asset` at `at` with scale 1 and its default state.
+    /// Places what fills `placeholder` at `at` with scale 1 and its default state.
     #[must_use]
-    pub fn new(id: impl Into<String>, asset: impl Into<String>, at: [f64; 2]) -> Self {
+    pub fn placeholder(
+        id: impl Into<String>,
+        placeholder: impl Into<Placeholder>,
+        at: [f64; 2],
+    ) -> Self {
+        Self::drawn(id, Drawn::Placeholder(placeholder.into()), at)
+    }
+
+    /// Places the drawing of `redraw` at `at` with scale 1 and its default state.
+    #[must_use]
+    pub fn redraw(id: impl Into<String>, redraw: Redraw, at: [f64; 2]) -> Self {
+        Self::drawn(id, Drawn::Redraw(redraw), at)
+    }
+
+    /// Places `drawing`, which stands for nothing recorded, at `at` with scale 1 and its default
+    /// state.
+    #[must_use]
+    pub fn scene(id: impl Into<String>, drawing: impl Into<String>, at: [f64; 2]) -> Self {
+        Self::drawn(id, Drawn::Scene(drawing.into()), at)
+    }
+
+    fn drawn(id: impl Into<String>, drawn: Drawn, at: [f64; 2]) -> Self {
         Self {
             id: id.into(),
-            asset: asset.into(),
+            drawn,
             at,
             scale: 1.0,
             state: None,
@@ -634,6 +663,13 @@ pub struct DisplaySpec {
     pub scale: f64,
 }
 
+impl DisplaySpec {
+    /// Anchor of the instance it is drawn at.
+    fn anchor(&self) -> &str {
+        self.anchor.as_deref().unwrap_or("display")
+    }
+}
+
 /// A scene as data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -695,6 +731,7 @@ pub struct SceneBuilder<'a> {
     registry: &'a Registry,
     theme: &'a Theme,
     values: Option<&'a Values>,
+    cast: Option<&'a Cast>,
     previous: Option<&'a StandardScene>,
 }
 
@@ -739,6 +776,7 @@ impl<'a> SceneBuilder<'a> {
             registry,
             theme,
             values: None,
+            cast: None,
             previous: None,
         }
     }
@@ -775,13 +813,38 @@ impl<'a> SceneBuilder<'a> {
         self
     }
 
-    /// Places an asset at `at` with default scale and state.
+    /// Fills the placeholders of the scene, those of the instances it takes over from a continued
+    /// one included.
     #[must_use]
-    pub fn instance(self, id: impl Into<String>, asset: impl Into<String>, at: [f64; 2]) -> Self {
-        self.instance_spec(InstanceSpec::new(id, asset, at))
+    pub fn cast(mut self, cast: &'a Cast) -> Self {
+        self.cast = Some(cast);
+        self
     }
 
-    /// Places an asset.
+    /// Places what fills `placeholder` at `at` with default scale and state.
+    #[must_use]
+    pub fn placeholder(
+        self,
+        id: impl Into<String>,
+        placeholder: impl Into<Placeholder>,
+        at: [f64; 2],
+    ) -> Self {
+        self.instance_spec(InstanceSpec::placeholder(id, placeholder, at))
+    }
+
+    /// Places the drawing of `redraw` at `at` with default scale and state.
+    #[must_use]
+    pub fn redraw(self, id: impl Into<String>, redraw: Redraw, at: [f64; 2]) -> Self {
+        self.instance_spec(InstanceSpec::redraw(id, redraw, at))
+    }
+
+    /// Places `drawing`, which stands for nothing recorded, at `at` with default scale and state.
+    #[must_use]
+    pub fn scene(self, id: impl Into<String>, drawing: impl Into<String>, at: [f64; 2]) -> Self {
+        self.instance_spec(InstanceSpec::scene(id, drawing, at))
+    }
+
+    /// Adds an instance.
     #[must_use]
     pub fn instance_spec(mut self, instance: InstanceSpec) -> Self {
         self.spec.instances.push(instance);
@@ -897,15 +960,18 @@ impl<'a> SceneBuilder<'a> {
     ///
     /// # Errors
     /// [`BuildError`] for unknown names, missing parts, invalid spans or ids, colours outside the theme,
-    /// animations that reject their input, a continued scene not given and a removal of an instance
-    /// it does not end with.
+    /// animations that reject their input, placeholders the cast does not fill or fills with
+    /// drawings lacking what the scene needs, redraws that do not fit, a continued scene not given
+    /// and a removal of an instance it does not end with.
     pub fn build(self) -> Result<Built<StandardScene>, BuildError> {
         let spec = self.resolved()?;
         let inherited = self
             .previous
             .filter(|_| spec.continues.is_some())
             .and_then(|previous| previous.exit.camera);
-        Compositor::new(&spec, self.registry, self.theme, self.values)?.run(spec.clone(), inherited)
+        let drawings = spec.resolve(self.cast.unwrap_or(&Cast::new()), self.registry)?;
+        Compositor::new(&spec, &drawings, self.registry, self.theme, self.values)?
+            .run(spec.clone(), inherited)
     }
 
     /// The spec with the instances of the continued scene filled in.
@@ -967,6 +1033,7 @@ pub struct StandardScene {
     entry: SceneState,
     exit: SceneState,
     assets_used: Vec<String>,
+    instances: Vec<DrawnInstance>,
     caption: Option<Caption>,
     /// Its instances visible at the last frame, placed and posed as they are there.
     continued: Vec<InstanceSpec>,
@@ -1011,6 +1078,10 @@ impl Scene for StandardScene {
 
     fn assets_used(&self) -> Vec<&str> {
         self.assets_used.iter().map(String::as_str).collect()
+    }
+
+    fn instances(&self) -> &[DrawnInstance] {
+        &self.instances
     }
 
     fn steps(&self) -> &[StepSpec] {
@@ -1095,6 +1166,8 @@ struct Placed<'a> {
     /// Base of its element ids, its id or, for the copy a release leaves in place, `ID--heldN`.
     key: String,
     spec: InstanceSpec,
+    /// Registry name of `asset`.
+    drawing: String,
     asset: &'a dyn Asset,
     /// Asset units to the parent's units, the scene's or, when attached, the parent's asset units.
     placement: Placement,
@@ -2493,6 +2566,7 @@ impl<'a> Compositor<'a> {
     /// Mount of `instance` on the instance it is attached to or contained in, if any.
     fn parent_mount(
         spec: &SceneSpec,
+        drawings: &[String],
         registry: &Registry,
         scene: &str,
         instance: &InstanceSpec,
@@ -2508,11 +2582,12 @@ impl<'a> Compositor<'a> {
             (None, Some(container)) => (container.as_str(), "inside", true),
             (None, None) => return Ok(None),
         };
-        Self::mount(spec, registry, to, anchor, contained).map(Some)
+        Self::mount(spec, drawings, registry, to, anchor, contained).map(Some)
     }
 
     fn new(
         spec: &'a SceneSpec,
+        drawings: &[String],
         registry: &'a Registry,
         theme: &'a Theme,
         values: Option<&'a Values>,
@@ -2525,28 +2600,27 @@ impl<'a> Compositor<'a> {
         let mut instances = Vec::with_capacity(spec.instances.len());
         let mut channels = Vec::new();
         let mut assets_used = BTreeSet::new();
-        for instance in &spec.instances {
+        for (instance, drawing) in spec.instances.iter().zip(drawings) {
             if !usable_id(&instance.id) || !seen.insert(instance.id.as_str()) {
                 return Err(BuildError::InvalidInstanceId {
                     scene,
                     id: instance.id.clone(),
                 });
             }
-            let asset =
-                registry
-                    .asset(&instance.asset)
-                    .ok_or_else(|| BuildError::UnknownAsset {
-                        scene: scene.clone(),
-                        name: instance.asset.clone(),
-                    })?;
+            let asset = registry
+                .asset(drawing)
+                .ok_or_else(|| BuildError::UnknownAsset {
+                    scene: scene.clone(),
+                    name: drawing.clone(),
+                })?;
             Self::check_drawn(&scene, instance, asset)?;
-            assets_used.insert(instance.asset.clone());
+            assets_used.insert(drawing.clone());
             let mut placement = Placement {
                 at: Point::new(instance.at[0], instance.at[1]),
                 scale: instance.scale,
                 origin: asset.info().origin,
             };
-            let mount = Self::parent_mount(spec, registry, &scene, instance)?;
+            let mount = Self::parent_mount(spec, drawings, registry, &scene, instance)?;
             if let Some(mount) = &mount {
                 placement.at = Point::new(
                     mount.anchor.x + placement.at.x,
@@ -2569,6 +2643,7 @@ impl<'a> Compositor<'a> {
             instances.push(Placed {
                 key: instance.id.clone(),
                 spec: Self::slotted_liquid(&scene, instance)?,
+                drawing: drawing.clone(),
                 asset,
                 placement,
                 mount,
@@ -2648,16 +2723,16 @@ impl<'a> Compositor<'a> {
     /// or drawn inside it when `contained`.
     fn mount(
         spec: &SceneSpec,
+        drawings: &[String],
         registry: &Registry,
         to: &str,
         anchor: &str,
         contained: bool,
     ) -> Result<Mount, BuildError> {
-        let (parent, candidate) = spec
+        let parent = spec
             .instances
             .iter()
-            .enumerate()
-            .find(|(_, candidate)| candidate.id == to)
+            .position(|candidate| candidate.id == to)
             .ok_or_else(|| BuildError::UnknownInstance {
                 scene: spec.id.clone(),
                 step: usize::MAX,
@@ -2665,10 +2740,10 @@ impl<'a> Compositor<'a> {
             })?;
         let parent_asset =
             registry
-                .asset(&candidate.asset)
+                .asset(&drawings[parent])
                 .ok_or_else(|| BuildError::UnknownAsset {
                     scene: spec.id.clone(),
-                    name: candidate.asset.clone(),
+                    name: drawings[parent].clone(),
                 })?;
         Mount::on(parent_asset.info(), parent, anchor, contained).ok_or_else(|| {
             BuildError::MissingPart {
@@ -2964,13 +3039,16 @@ impl<'a> Compositor<'a> {
         let mut acts: BTreeMap<_, _> = self
             .instances
             .iter()
-            .map(|placed| (placed.spec.id.as_str(), placed.asset.info().act.as_deref()))
+            .map(|placed| {
+                let act = placed.asset.info().act.as_deref();
+                (placed.spec.id.as_str(), act.map_or(Act::Absent, Act::Named))
+            })
             .collect();
         for step in &spec.steps {
             if step.animation == RELEASE
                 && let Some(ParamValue::Text(name)) = step.params.get("as")
             {
-                acts.entry(name.as_str()).or_insert(None);
+                acts.entry(name.as_str()).or_insert(Act::Absent);
             }
         }
         composite::expand(
@@ -2981,6 +3059,7 @@ impl<'a> Compositor<'a> {
             &spec.marks,
             &acts,
         )
+        .map(|expanded| expanded.steps)
     }
 
     fn run(
@@ -3055,6 +3134,16 @@ impl<'a> Compositor<'a> {
         let exit = self.state_at(&timeline, self.duration, self.shots.closing());
         let continued = self.continued(&timeline, &exit);
         let assets_used = self.assets_used.iter().cloned().collect();
+        let instances = self
+            .instances
+            .iter()
+            .filter(|placed| placed.key == placed.spec.id)
+            .map(|placed| DrawnInstance {
+                id: placed.spec.id.clone(),
+                drawn: placed.spec.drawn.clone(),
+                drawing: placed.drawing.clone(),
+            })
+            .collect();
         let values = self.values;
         let caption = spec.caption.as_ref().map(|caption| Caption {
             step: caption.step.clone(),
@@ -3072,6 +3161,7 @@ impl<'a> Compositor<'a> {
                 entry,
                 exit,
                 assets_used,
+                instances,
                 caption,
                 continued,
             },
@@ -3214,12 +3304,17 @@ impl<'a> Compositor<'a> {
                 .iter()
                 .find(|part| info.part(part).is_none())
                 .map(|name| ("part", name));
+            let missing_state = requirement
+                .states
+                .iter()
+                .find(|state| !info.has_state(state))
+                .map(|name| ("state", name));
             let missing_anchor = requirement
                 .anchors
                 .iter()
                 .find(|anchor| !info.anchors.contains_key(*anchor))
                 .map(|name| ("anchor", name));
-            if let Some((kind, name)) = missing_part.or(missing_anchor) {
+            if let Some((kind, name)) = missing_part.or(missing_anchor).or(missing_state) {
                 return Err(BuildError::MissingPart {
                     scene: scene(),
                     animation: step.animation.clone(),
@@ -3281,7 +3376,7 @@ impl<'a> Compositor<'a> {
                 let placed = &self.instances[index];
                 Target {
                     instance: &placed.spec.id,
-                    asset_name: &placed.spec.asset,
+                    asset_name: &placed.drawing,
                     asset: placed.asset,
                     placement: placed.placement,
                     slots: &placed.spec.slots,
@@ -3522,7 +3617,7 @@ impl<'a> Compositor<'a> {
         let parent = &self.instances[index];
         let name = &parent.spec.id;
         let parent_asset = parent.asset;
-        let anchor = display.anchor.as_deref().unwrap_or("display");
+        let anchor = display.anchor();
         let point = parent_asset
             .info()
             .anchors
@@ -4955,22 +5050,25 @@ impl<'a> Compositor<'a> {
         Ok(())
     }
 
-    /// Asset `asset` cut down to its part `part`, as the registry names it `asset/part`.
-    fn part_asset(&self, asset: &str, part: &str) -> Result<&'a dyn Asset, BuildError> {
-        let name = format!("{asset}/{part}");
+    /// Drawing `asset` cut down to its part `part`, with the name the registry holds that under.
+    fn part_asset(&self, asset: &str, part: &str) -> Result<(String, &'a dyn Asset), BuildError> {
         let registry = self.registry;
-        registry
+        let name = registry.part_name(asset, part);
+        let cut = registry
             .try_asset(&name)
             .map_err(|error| BuildError::PartCut {
                 scene: self.scene.clone(),
                 asset: asset.to_owned(),
                 part: part.to_owned(),
                 error,
-            })?
-            .ok_or_else(|| BuildError::UnknownAsset {
+            })?;
+        match cut {
+            Some(cut) => Ok((name, cut)),
+            None => Err(BuildError::UnknownAsset {
                 scene: self.scene.clone(),
                 name,
-            })
+            }),
+        }
     }
 
     /// Hides `part` of instance `target` at `time`, shows its stump, and puts a free instance
@@ -5003,8 +5101,7 @@ impl<'a> Compositor<'a> {
                 id: new_id.to_owned(),
             });
         }
-        let asset_name = format!("{}/{part}", self.instances[target].spec.asset);
-        let asset = self.part_asset(&self.instances[target].spec.asset, part)?;
+        let (drawing, asset) = self.part_asset(&self.instances[target].drawing, part)?;
         let (carried, riders) = self.carried_with(target, part);
         let mut slots = self.carriers(target);
         slots.push(Slot::Root(target));
@@ -5023,9 +5120,6 @@ impl<'a> Compositor<'a> {
         let (placement, root_pose) = free_pose(&world, asset.info());
         let source = &self.instances[target].spec;
         let spec = InstanceSpec {
-            id: new_id.to_owned(),
-            asset: asset_name.clone(),
-            at: [placement.at.x, placement.at.y],
             scale: placement.scale,
             slots: source.slots.clone(),
             role: self.part_role(target, part).map(str::to_owned),
@@ -5037,7 +5131,11 @@ impl<'a> Compositor<'a> {
                 .collect(),
             strokes_follow_size: source.strokes_follow_size,
             fixed: source.fixed,
-            ..InstanceSpec::new(new_id, asset_name.clone(), [0.0, 0.0])
+            ..InstanceSpec::drawn(
+                new_id,
+                source.drawn.piece(part, &drawing),
+                [placement.at.x, placement.at.y],
+            )
         };
         let index = self.instances.len();
         for name in carried.iter().filter(|name| *name != part) {
@@ -5051,12 +5149,13 @@ impl<'a> Compositor<'a> {
         self.instances.push(Placed {
             key: new_id.to_owned(),
             spec,
+            drawing: drawing.clone(),
             asset,
             placement,
             mount: None,
             from: None,
         });
-        self.assets_used.insert(asset_name);
+        self.assets_used.insert(drawing);
         if self.modelled(target) {
             self.cut_bodies(target, part, index, time);
         }
@@ -5219,6 +5318,7 @@ impl<'a> Compositor<'a> {
         self.instances.push(Placed {
             key: spec.id.clone(),
             spec,
+            drawing: self.instances[source].drawing.clone(),
             asset,
             placement,
             mount,
@@ -6326,7 +6426,7 @@ impl<'a> Compositor<'a> {
             instances.insert(
                 instance.id.clone(),
                 InstanceState {
-                    asset: instance.asset.clone(),
+                    asset: placed.drawing.clone(),
                     parent: mounted(false),
                     inside: mounted(true),
                     fixed: instance.fixed,
@@ -6525,7 +6625,7 @@ mod tests {
             );
             let spec: SceneSpec =
                 serde_json::from_str(&serde_json::to_string(&builder.spec).unwrap()).unwrap();
-            let compositor = Compositor::new(&spec, &registry, &theme, None).unwrap();
+            let compositor = Compositor::new(&spec, &[], &registry, &theme, None).unwrap();
             let samples = compositor.sample_times(20.0);
             assert_eq!(samples.len(), 1_000_001);
             assert_eq!(samples.first(), Some(&0.0));
