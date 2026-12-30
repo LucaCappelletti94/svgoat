@@ -40,25 +40,25 @@ pub use animation::{
 };
 pub use asset::{Asset, AssetInfo, SvgAsset};
 pub use cast::{
-    Cast, DrawingNeeds, Drawn, DrawnInstance, Fill, Fits, Lack, Needs, Placeholder, Redraw,
-    RedrawError, Unmet,
+    Cast, DrawingNeeds, Drawn, DrawnInstance, Fill, Fit, FitError, Fits, Lack, Measured, Needs,
+    Placeholder, Redraw, RedrawError, Unmet,
 };
 pub use compile::{RenderCtx, Repeat};
 pub use composite::{Composite, CompositeStep};
 pub use diagnostic::{
     BuildError, Built, CameraError, CompositeError, DepthError, Diagnostic, DiagnosticCode,
-    LightError, MechanicsError, PlaceError, PullError, ReleaseError, Severity,
+    LightError, MechanicsError, PlaceError, PlacingError, PullError, ReleaseError, Severity,
 };
 pub use font::{Font, FontError};
 pub use geom::{Point, Rect, ViewBox};
 pub use grains::{GrainState, Grains, Heap};
 pub use light::{Light, LightState, Source};
 pub use mechanics::{Bodies, Fracture, Hinge, Hold, JointState, Mechanics, PartMechanics};
-pub use params::{Binding, ParamValue, Params, Value, Values};
+pub use params::{AnchorPoint, Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;
 pub use scene::{
-    Allowances, Caption, DisplaySpec, InstanceSpec, Scene, SceneBuilder, SceneSpec, Seam,
-    StandardScene, StepSpec,
+    Aligned, Allowances, Caption, DisplaySpec, InstanceSpec, Position, Scene, SceneBuilder,
+    SceneSpec, Seam, StandardScene, StepSpec,
 };
 pub use sequence::{
     CameraMove, Dissolve, Fade, FadeOut, Join, MismatchPolicy, MoveFade, MoveFadeOut, Reframe,

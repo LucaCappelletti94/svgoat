@@ -230,6 +230,16 @@ pub(super) struct Model {
     pub(super) liquids: BTreeMap<usize, Modelled>,
 }
 
+impl Model {
+    /// The model of a scene `entered` instances enter with, before its steps ask anything of it.
+    pub(super) fn entering(entered: usize) -> Self {
+        Self {
+            entered,
+            ..Self::default()
+        }
+    }
+}
+
 /// The liquid of a container through the scene, as the model of bodies and the liquids stepped
 /// together move it.
 #[derive(Clone)]
@@ -254,7 +264,7 @@ struct Holder {
 }
 
 /// The bodies, grains and liquids stepped together, with what happened to them.
-struct Run<'a> {
+pub(super) struct Run<'a> {
     /// Modelled instances among those the scene enters with.
     sources: Vec<usize>,
     world: World,
@@ -278,6 +288,16 @@ struct Run<'a> {
     /// Area the liquid of each container moved and the bodies lying in it take at the end, in
     /// the units of its inside, by instance.
     occupied: BTreeMap<usize, f64>,
+    /// Pose at the end of each slot the bodies move.
+    pub(super) posed: BTreeMap<Slot, Pose>,
+}
+
+impl Run<'_> {
+    /// Instance and part of each body that broke, the part absent for the drawing outside parts.
+    pub(super) fn broken(&self) -> impl Iterator<Item = (usize, Option<&String>)> {
+        let broke = self.shards.broke.iter();
+        broke.map(|broke| (broke.owner, broke.part.as_ref()))
+    }
 }
 
 /// Placings of every body at the last three frame boundaries stepped, the oldest first.
@@ -1090,7 +1110,7 @@ impl<'a> Compositor<'a> {
         clippy::too_many_lines,
         reason = "one pass from the steps' events to the stepped world"
     )]
-    fn stepped(&self, entry: usize, until: f64) -> Result<Option<Run<'a>>, BuildError> {
+    pub(super) fn stepped(&self, entry: usize, until: f64) -> Result<Option<Run<'a>>, BuildError> {
         let sources: Vec<usize> = (0..entry).filter(|&index| self.modelled(index)).collect();
         let masses: Vec<usize> = (0..entry).filter(|&index| self.mass(index)).collect();
         let vessels = (0..self.instances.len()).any(|index| self.container(index).is_some());
@@ -1772,6 +1792,13 @@ impl<'a> Compositor<'a> {
             .enumerate()
             .map(|(position, vessel)| (vessel.index, flow.occupied(&sloshed, position)))
             .collect();
+        let posed = live
+            .iter()
+            .map(|(slot, live)| {
+                let keyed = track_pose(slot, duration);
+                (slot.clone(), live.pose(&history.borrow(), duration, keyed))
+            })
+            .collect();
         let sloshings = flow.finish(&sloshed);
         let liquids = moving
             .iter()
@@ -1802,6 +1829,7 @@ impl<'a> Compositor<'a> {
             overloaded,
             liquids,
             occupied,
+            posed,
         }))
     }
 
@@ -2000,7 +2028,7 @@ impl<'a> Compositor<'a> {
                 .as_ref()
                 .map_or(Point::default(), |(mount, _, _)| mount.anchor);
             let spec = InstanceSpec {
-                at: [placement.at.x - anchor.x, placement.at.y - anchor.y],
+                at: [placement.at.x - anchor.x, placement.at.y - anchor.y].into(),
                 scale: placement.scale,
                 attach: None,
                 inside: holder
@@ -2527,7 +2555,7 @@ impl<'a> Compositor<'a> {
             scale: placement.scale,
             origin,
         };
-        piece.at = [placement.at.x, placement.at.y];
+        piece.at = [placement.at.x, placement.at.y].into();
         Ok(Template {
             spec: piece,
             drawing,

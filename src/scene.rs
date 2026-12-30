@@ -16,7 +16,7 @@ use crate::asset::{
     Asset, AssetInfo, GEOMETRY, PaintedHull, Part, covering_outlines, paint_attributes, shape_hull,
 };
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, DEPTH_ID, FIXED_ID, Shots};
-use crate::cast::{Cast, Drawn, DrawnInstance, Placeholder, Redraw};
+use crate::cast::{Cast, Drawn, DrawnInstance, Fit, Placeholder, Redraw};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite::{self, Act};
 use crate::connector::{Connector, ControlPoint, Dashes, Fill, Width};
@@ -50,11 +50,13 @@ mod hectic;
 mod lights;
 mod needs;
 mod pacing;
+mod places;
 mod timing;
 
 use bodies::{FRAGMENT, Model, PULL, WIND, bend};
 use grains::ADD_GRAINS;
 use pacing::HOLD;
+pub use places::{Aligned, Position};
 
 /// A playable, chainable unit.
 pub trait Scene: Send + Sync {
@@ -295,12 +297,17 @@ pub struct InstanceSpec {
     /// What it is drawn by.
     #[serde(flatten)]
     pub drawn: Drawn,
-    /// Scene position of the asset origin, or its offset in the parent's asset units from the anchor
-    /// it is attached at or from the container's `inside` anchor.
-    pub at: [f64; 2],
-    /// Uniform scale.
+    /// Where the asset origin, or the anchors it is `aligned` by, start.
+    pub at: Position,
+    /// Anchors of its own drawing that `at` places instead of the origin, posed as it starts.
+    #[serde(default, skip_serializing_if = "Aligned::is_origin")]
+    pub aligned: Aligned,
+    /// Uniform scale, on top of the one `fit` comes to.
     #[serde(default = "one")]
     pub scale: f64,
+    /// Room the drawing filling its placeholder is scaled to, its own size when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<Fit>,
     /// Initial state; the asset default when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
@@ -415,30 +422,36 @@ impl InstanceSpec {
     pub fn placeholder(
         id: impl Into<String>,
         placeholder: impl Into<Placeholder>,
-        at: [f64; 2],
+        at: impl Into<Position>,
     ) -> Self {
         Self::drawn(id, Drawn::Placeholder(placeholder.into()), at)
     }
 
     /// Places the drawing of `redraw` at `at` with scale 1 and its default state.
     #[must_use]
-    pub fn redraw(id: impl Into<String>, redraw: Redraw, at: [f64; 2]) -> Self {
+    pub fn redraw(id: impl Into<String>, redraw: Redraw, at: impl Into<Position>) -> Self {
         Self::drawn(id, Drawn::Redraw(redraw), at)
     }
 
     /// Places `drawing`, which stands for nothing recorded, at `at` with scale 1 and its default
     /// state.
     #[must_use]
-    pub fn scene(id: impl Into<String>, drawing: impl Into<String>, at: [f64; 2]) -> Self {
+    pub fn scene(
+        id: impl Into<String>,
+        drawing: impl Into<String>,
+        at: impl Into<Position>,
+    ) -> Self {
         Self::drawn(id, Drawn::Scene(drawing.into()), at)
     }
 
-    fn drawn(id: impl Into<String>, drawn: Drawn, at: [f64; 2]) -> Self {
+    fn drawn(id: impl Into<String>, drawn: Drawn, at: impl Into<Position>) -> Self {
         Self {
             id: id.into(),
             drawn,
-            at,
+            at: at.into(),
+            aligned: Aligned::default(),
             scale: 1.0,
+            fit: None,
             state: None,
             slots: BTreeMap::new(),
             parts: BTreeMap::new(),
@@ -463,6 +476,27 @@ impl InstanceSpec {
             piece: None,
             covers: BTreeSet::new(),
         }
+    }
+
+    /// Scales what fills its placeholder to the room of `fit`.
+    #[must_use]
+    pub fn fit(mut self, fit: Fit) -> Self {
+        self.fit = Some(fit);
+        self
+    }
+
+    /// Places its own `anchor` horizontally in place of its origin.
+    #[must_use]
+    pub fn aligned_x(mut self, anchor: impl Into<String>) -> Self {
+        self.aligned.x = Some(anchor.into());
+        self
+    }
+
+    /// Places its own `anchor` vertically in place of its origin.
+    #[must_use]
+    pub fn aligned_y(mut self, anchor: impl Into<String>) -> Self {
+        self.aligned.y = Some(anchor.into());
+        self
     }
 
     /// Lets it draw over the readable marks of instance `covered`.
@@ -861,20 +895,25 @@ impl<'a> SceneBuilder<'a> {
         self,
         id: impl Into<String>,
         placeholder: impl Into<Placeholder>,
-        at: [f64; 2],
+        at: impl Into<Position>,
     ) -> Self {
         self.instance_spec(InstanceSpec::placeholder(id, placeholder, at))
     }
 
     /// Places the drawing of `redraw` at `at` with default scale and state.
     #[must_use]
-    pub fn redraw(self, id: impl Into<String>, redraw: Redraw, at: [f64; 2]) -> Self {
+    pub fn redraw(self, id: impl Into<String>, redraw: Redraw, at: impl Into<Position>) -> Self {
         self.instance_spec(InstanceSpec::redraw(id, redraw, at))
     }
 
     /// Places `drawing`, which stands for nothing recorded, at `at` with default scale and state.
     #[must_use]
-    pub fn scene(self, id: impl Into<String>, drawing: impl Into<String>, at: [f64; 2]) -> Self {
+    pub fn scene(
+        self,
+        id: impl Into<String>,
+        drawing: impl Into<String>,
+        at: impl Into<Position>,
+    ) -> Self {
         self.instance_spec(InstanceSpec::scene(id, drawing, at))
     }
 
@@ -1003,8 +1042,11 @@ impl<'a> SceneBuilder<'a> {
             .previous
             .filter(|_| spec.continues.is_some())
             .and_then(|previous| previous.exit.camera);
-        let drawings = spec.resolve(self.cast.unwrap_or(&Cast::new()), self.registry)?;
-        Compositor::new(&spec, &drawings, self.registry, self.theme, self.values)?
+        let empty = Cast::new();
+        let cast = self.cast.unwrap_or(&empty);
+        let drawings = spec.resolve(cast, self.registry)?;
+        let sized = spec.sized(cast, self.registry)?;
+        Compositor::new(&sized, &drawings, self.registry, self.theme, self.values)?
             .run(spec.clone(), inherited)
     }
 
@@ -2653,7 +2695,7 @@ impl<'a> Compositor<'a> {
             Self::check_drawn(&scene, instance, asset)?;
             assets_used.insert(drawing.clone());
             let mut placement = Placement {
-                at: Point::new(instance.at[0], instance.at[1]),
+                at: instance.at.numbers(),
                 scale: instance.scale,
                 origin: asset.info().origin,
             };
@@ -2696,7 +2738,8 @@ impl<'a> Compositor<'a> {
                 error,
             })?;
         }
-        Ok(Self {
+        let entered = instances.len();
+        let mut compositor = Self {
             scene,
             view_box: spec.view_box,
             duration: spec.duration.as_secs_f64(),
@@ -2719,10 +2762,12 @@ impl<'a> Compositor<'a> {
             camera_steps: Vec::new(),
             liquids: Liquids::default(),
             camera_end: 0.0,
-            model: Model::default(),
+            model: Model::entering(entered),
             holds: Vec::new(),
             lights: lights::scene_lights(spec)?,
-        })
+        };
+        compositor.settle()?;
+        Ok(compositor)
     }
 
     /// Channels of `instance`'s starting part poses and of its released parts, hidden, `index`
@@ -3135,7 +3180,6 @@ impl<'a> Compositor<'a> {
         inherited: Option<CameraState>,
     ) -> Result<Built<StandardScene>, BuildError> {
         let entry_instances = self.instances.len();
-        self.model.entered = entry_instances;
         let steps = self.expanded_steps(&spec)?;
         let mut order: Vec<usize> = (0..steps.len()).collect();
         order.sort_by(|&first, &second| Self::step_order(&steps[first].1, &steps[second].1));
@@ -3289,7 +3333,7 @@ impl<'a> Compositor<'a> {
                     state.parts.clone()
                 };
                 Some(InstanceSpec {
-                    at,
+                    at: at.into(),
                     state: state.state.clone(),
                     parts,
                     pose: PartState {
@@ -3400,6 +3444,8 @@ impl<'a> Compositor<'a> {
         index: usize,
         step: &StepSpec,
     ) -> Result<(), BuildError> {
+        let placed = self.placed_step(index, step)?;
+        let step = &*placed;
         let scene = self.scene.clone();
         if step.animation == WIND {
             return self.wind(index, step);
@@ -4866,7 +4912,7 @@ impl<'a> Compositor<'a> {
         let world = self.frame(target, time, &pose);
         let (placement, root_pose) = free_pose(&world, self.instances[target].asset.info());
         let spec = InstanceSpec {
-            at: [placement.at.x, placement.at.y],
+            at: [placement.at.x, placement.at.y].into(),
             scale: placement.scale,
             attach: None,
             inside: None,
@@ -5086,7 +5132,8 @@ impl<'a> Compositor<'a> {
             at: [
                 placement.at.x - mount.anchor.x,
                 placement.at.y - mount.anchor.y,
-            ],
+            ]
+            .into(),
             scale: placement.scale,
             inside: Some(self.instances[mount.parent].spec.id.clone()),
             ..self.instances[item].spec.clone()
@@ -6172,7 +6219,12 @@ impl<'a> Compositor<'a> {
     /// Centre of the framing that shows the [`Self::focus`] of instance `index` at `time` in the
     /// middle of the frame, whatever its depth.
     fn aim(&self, index: usize, time: f64) -> Point {
-        let focus = self.focus(index, time);
+        self.centred(self.focus(index, time), index)
+    }
+
+    /// Centre of the framing that shows `focus`, a scene point of instance `index`, in the middle
+    /// of the frame, whatever its depth.
+    fn centred(&self, focus: Point, index: usize) -> Point {
         let centre = self.view_box.center();
         let depth = self.instances[index].spec.shown_depth();
         if depth.total_cmp(&1.0).is_eq() {
@@ -6262,6 +6314,7 @@ impl<'a> Compositor<'a> {
                 .iter()
                 .map(|point| match point {
                     ParamValue::Pair([x, y]) => Ok(Point::new(*x, *y)),
+                    ParamValue::Anchor(point) => self.via_anchor(index, step, point),
                     _ => Err(param("via")),
                 })
                 .collect::<Result<Vec<_>, _>>()?,

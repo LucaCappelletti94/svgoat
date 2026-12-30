@@ -375,7 +375,7 @@ impl Animation for DropIn {
             ),
             ParamSpec::new(
                 "tip",
-                ParamKind::Point,
+                ParamKind::Pair,
                 Some(TIPPED.into()),
                 "Offset the load tips to before it falls.",
             ),
@@ -442,13 +442,13 @@ impl Animation for Seat {
         vec![
             ParamSpec::new(
                 "from",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset from its seat at which the lid waits.",
             ),
             ParamSpec::new(
                 "hover",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset from its seat at which the lid hovers.",
             ),
@@ -761,7 +761,7 @@ impl Animation for Print {
         vec![
             ParamSpec::new(
                 "from",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset from its place at which the card appears.",
             ),
@@ -933,7 +933,7 @@ impl Animation for Wet {
         vec![
             ParamSpec::new(
                 "from",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset from its place at which the bottle waits.",
             ),
@@ -1089,7 +1089,7 @@ impl Animation for Wipe {
         vec![
             ParamSpec::new(
                 "stroke",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset the cloth goes by in a stroke.",
             ),
@@ -1200,7 +1200,7 @@ impl Animation for Toss {
         vec![
             ParamSpec::new(
                 "back",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset the subject draws back by before it is thrown.",
             ),
@@ -1212,7 +1212,7 @@ impl Animation for Toss {
             ),
             ParamSpec::new(
                 "to",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset from where it stood at which the subject ends.",
             ),
@@ -1325,7 +1325,7 @@ impl Animation for Slice {
         vec![
             ParamSpec::new(
                 "reach",
-                ParamKind::Point,
+                ParamKind::Offset,
                 None,
                 "Offset the blade goes by to what it cuts.",
             ),
@@ -1337,7 +1337,7 @@ impl Animation for Slice {
             ),
             ParamSpec::new(
                 "press",
-                ParamKind::Point,
+                ParamKind::Pair,
                 None,
                 "Offset the blade presses in by.",
             ),
@@ -1349,13 +1349,13 @@ impl Animation for Slice {
             ),
             ParamSpec::new(
                 "draw",
-                ParamKind::Point,
+                ParamKind::Pair,
                 None,
                 "Offset the blade draws through by.",
             ),
             ParamSpec::new(
                 "lift",
-                ParamKind::Point,
+                ParamKind::Pair,
                 None,
                 "Offset the blade lifts off by.",
             ),

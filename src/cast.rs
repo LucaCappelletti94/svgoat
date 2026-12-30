@@ -7,6 +7,8 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::geom::ViewBox;
+
 /// What an instance is drawn by, in a scene file exactly one of the keys `placeholder`, `redraw`
 /// and `drawing`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +200,100 @@ impl fmt::Display for Placeholder {
         }
         write!(formatter, "placeholder `{}`", self.key)
     }
+}
+
+/// Room the drawing filling a placeholder takes at most, in the units the instance is placed in.
+/// The whole drawing is scaled about its origin to the largest size within it, its proportions
+/// kept, and a part shown alone takes the scale of the drawing it is taken from.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fit {
+    /// Greatest width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Greatest height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Drawing of the fill whose size is measured, the one shown when absent, so views drawn at
+    /// one scale come out at one scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured: Option<Measured>,
+}
+
+/// A drawing of a fill, in a scene file `"main"` or a table of `view`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Measured {
+    /// Its main drawing.
+    Main,
+    /// Its view of this name.
+    View(String),
+}
+
+impl Fit {
+    /// At most `width` wide.
+    #[must_use]
+    pub fn width(width: f64) -> Self {
+        Self {
+            width: Some(width),
+            ..Self::default()
+        }
+    }
+
+    /// At most `height` high.
+    #[must_use]
+    pub fn height(height: f64) -> Self {
+        Self {
+            height: Some(height),
+            ..Self::default()
+        }
+    }
+
+    /// At most `width` wide and `height` high.
+    #[must_use]
+    pub fn within(width: f64, height: f64) -> Self {
+        Self {
+            width: Some(width),
+            height: Some(height),
+            measured: None,
+        }
+    }
+
+    /// Measures `measured` in place of the drawing shown.
+    #[must_use]
+    pub fn measured(mut self, measured: Measured) -> Self {
+        self.measured = Some(measured);
+        self
+    }
+
+    /// Factor that brings a drawing of `view_box` to the room.
+    pub(crate) fn ratio(&self, view_box: ViewBox) -> Result<f64, FitError> {
+        let sides = [(self.width, view_box.width), (self.height, view_box.height)];
+        let mut ratio: Option<f64> = None;
+        for (room, side) in sides {
+            let Some(room) = room else { continue };
+            if !(room.is_finite() && room > 0.0) {
+                return Err(FitError::NotPositive(room));
+            }
+            let own = room / side;
+            ratio = Some(ratio.map_or(own, |other| libm::fminimum_num(other, own)));
+        }
+        ratio.ok_or(FitError::Empty)
+    }
+}
+
+/// Why a `fit` gives no size.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+pub enum FitError {
+    /// It states neither a width nor a height.
+    #[error("states neither a width nor a height")]
+    Empty,
+    /// A side is not a positive finite number.
+    #[error("states a side of {0}, which is not positive and finite")]
+    NotPositive(f64),
+    /// The instance shows a drawing of the scene or a redraw, whose size is known.
+    #[error("is given to a drawing that fills no placeholder")]
+    NotOpen,
 }
 
 /// A drawing of the scene's own that stands for placeholders without showing their fills.

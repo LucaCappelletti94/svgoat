@@ -34,8 +34,15 @@ pub enum ParamKind {
     Bool,
     /// A string.
     Text,
-    /// An `[x, y]` pair in scene units.
-    Point,
+    /// A place in the units the first target is placed in, as `[x, y]` or as an
+    /// [`AnchorPoint`](crate::params::AnchorPoint).
+    Place,
+    /// A shift of the first target from where its origin stands as the step starts, as `[x, y]` in
+    /// the units it is placed in or as the [`AnchorPoint`](crate::params::AnchorPoint) it brings
+    /// the origin to. A shift of a part is only an `[x, y]`.
+    Offset,
+    /// Two numbers that are neither, as `[x, y]`.
+    Pair,
     /// An easing name such as `quad-in-out` or `steps-4`.
     Easing,
 }
@@ -608,7 +615,8 @@ impl<'a> AnimationContext<'a> {
         }
     }
 
-    /// Point parameter.
+    /// Point parameter, an anchor given for a [`ParamKind::Place`] or a [`ParamKind::Offset`]
+    /// already resolved to the numbers it stands for.
     #[must_use]
     pub fn point(&self, name: &str) -> Option<Point> {
         match self.params.get(name) {
