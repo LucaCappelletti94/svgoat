@@ -21,6 +21,79 @@ pub struct Binding {
     pub to: Option<[f64; 2]>,
 }
 
+/// A point of another instance, in a scene file a table of `anchor`, written `INSTANCE/NAME`, and
+/// `by`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "AnchorTable", into = "AnchorTable")]
+pub struct AnchorPoint {
+    /// Instance the anchor is drawn on, in a [`Composite`](crate::composite::Composite) the role
+    /// it is bound to.
+    pub instance: String,
+    /// Anchor of its drawing.
+    pub anchor: String,
+    /// Shift from the anchor, in the units the point is read in.
+    pub by: [f64; 2],
+}
+
+/// [`AnchorPoint`] as a scene file writes it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnchorTable {
+    anchor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<[f64; 2]>,
+}
+
+/// Text that names no anchor of an instance.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is not written `INSTANCE/NAME`")]
+pub struct AnchorNameError(pub String);
+
+impl TryFrom<AnchorTable> for AnchorPoint {
+    type Error = AnchorNameError;
+
+    fn try_from(table: AnchorTable) -> Result<Self, AnchorNameError> {
+        match table.anchor.split_once('/') {
+            Some((instance, anchor)) if !instance.is_empty() && !anchor.is_empty() => {
+                Ok(Self::new(instance, anchor).by(table.by.unwrap_or_default()))
+            }
+            _ => Err(AnchorNameError(table.anchor)),
+        }
+    }
+}
+
+impl From<AnchorPoint> for AnchorTable {
+    fn from(point: AnchorPoint) -> Self {
+        Self {
+            anchor: format!("{}/{}", point.instance, point.anchor),
+            by: point
+                .by
+                .iter()
+                .any(|shift| shift.abs() > 0.0)
+                .then_some(point.by),
+        }
+    }
+}
+
+impl AnchorPoint {
+    /// The place of `anchor` of `instance`.
+    #[must_use]
+    pub fn new(instance: impl Into<String>, anchor: impl Into<String>) -> Self {
+        Self {
+            instance: instance.into(),
+            anchor: anchor.into(),
+            by: [0.0; 2],
+        }
+    }
+
+    /// Shifts it by `by`.
+    #[must_use]
+    pub fn by(mut self, by: [f64; 2]) -> Self {
+        self.by = by;
+        self
+    }
+}
+
 /// One parameter value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -33,6 +106,8 @@ pub enum ParamValue {
     Text(String),
     /// A point or a pair.
     Pair([f64; 2]),
+    /// The place of an anchor of another instance as the step starts.
+    Anchor(AnchorPoint),
     /// A number read from the scene's values.
     Bind(Binding),
     /// Several values.
@@ -42,6 +117,23 @@ pub enum ParamValue {
 impl From<f64> for ParamValue {
     fn from(value: f64) -> Self {
         Self::Number(value)
+    }
+}
+
+impl ParamValue {
+    /// The anchors it names, itself or in its values.
+    pub(crate) fn anchors(&self) -> Vec<&AnchorPoint> {
+        match self {
+            Self::Anchor(point) => vec![point],
+            Self::List(values) => values.iter().flat_map(Self::anchors).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl From<AnchorPoint> for ParamValue {
+    fn from(value: AnchorPoint) -> Self {
+        Self::Anchor(value)
     }
 }
 

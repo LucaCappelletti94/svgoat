@@ -2,8 +2,8 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use svgoat::{
-    Animation, Built, InstanceSpec, ParamKind, ParamValue, Params, Rect, Registry, Scene,
-    SceneBuilder, SequenceBuilder, StandardScene, Theme, ThemeSpec,
+    Animation, Built, InstanceSpec, ParamKind, ParamSpec, ParamValue, Params, Rect, Registry,
+    Scene, SceneBuilder, SequenceBuilder, StandardScene, Theme, ThemeSpec,
     gallery::{Gallery, GalleryConfig},
     theme::Role,
 };
@@ -366,6 +366,18 @@ fn photographic<'a>(
     })
 }
 
+/// Value a demo gives `parameter` when it takes two numbers.
+fn demo_pair(parameter: &ParamSpec) -> Option<[f64; 2]> {
+    match parameter.kind {
+        ParamKind::Place | ParamKind::Offset | ParamKind::Pair => Some(if parameter.name == "by" {
+            [70.0, -20.0]
+        } else {
+            [290.0, 230.0]
+        }),
+        _ => None,
+    }
+}
+
 fn demo(
     name: &str,
     animation: &dyn Animation,
@@ -380,15 +392,8 @@ fn demo(
     for parameter in &specifications {
         if let Some(value) = &parameter.default {
             params = params.with(parameter.name, value.clone());
-        } else if parameter.kind == ParamKind::Point {
-            params = params.with(
-                parameter.name,
-                if parameter.name == "by" {
-                    [70.0, -20.0]
-                } else {
-                    [290.0, 230.0]
-                },
-            );
+        } else if let Some(pair) = demo_pair(parameter) {
+            params = params.with(parameter.name, pair);
         }
     }
     let requirements = animation.requirements(&params);

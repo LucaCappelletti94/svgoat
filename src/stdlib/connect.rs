@@ -63,7 +63,7 @@ impl Animation for Connect {
             ),
             ParamSpec::new(
                 "offset-N",
-                ParamKind::Point,
+                ParamKind::Pair,
                 None,
                 "Shift of the point on target N in scene units.",
             ),

@@ -182,7 +182,7 @@ fn a_continued_scene_keeps_the_attachment() {
         .iter()
         .find(|instance| instance.id == "tag")
         .unwrap();
-    assert_eq!(continued.at, [10.0, 0.0]);
+    assert_eq!(continued.at, [10.0, 0.0].into());
     assert!(near(&second.exit_state().instances["tag"], 170.0, 120.0));
     SequenceBuilder::new("joined")
         .scene(std::sync::Arc::new(first))

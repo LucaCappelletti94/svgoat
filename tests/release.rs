@@ -582,7 +582,7 @@ fn a_join_that_detaches_an_instance_is_a_parent_difference() {
         let tag = InstanceSpec::scene("tag", "tag", [100.0, 120.0]).scale(2.0);
         let tag = if attached {
             InstanceSpec {
-                at: [0.0, 0.0],
+                at: [0.0, 0.0].into(),
                 scale: 1.0,
                 ..tag
             }

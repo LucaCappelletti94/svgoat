@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostic::{BuildError, CompositeError};
-use crate::params::{ParamValue, Params};
+use crate::params::{AnchorPoint, ParamValue, Params};
 use crate::registry::Registry;
 use crate::scene::StepSpec;
 
@@ -35,6 +35,16 @@ pub struct Composite {
     pub steps: Vec<CompositeStep>,
 }
 
+impl Composite {
+    /// The one of `targets`, as many as its roles, that `role` stands for.
+    fn target<'t>(&self, targets: &'t [String], role: &str) -> Option<&'t String> {
+        self.roles
+            .iter()
+            .zip(targets)
+            .find_map(|(declared, target)| (declared == role).then_some(target))
+    }
+}
+
 /// One step of a [`Composite`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +53,8 @@ pub struct CompositeStep {
     pub animation: String,
     /// Roles it acts on, in the order the animation expects.
     pub roles: Vec<String>,
-    /// Parameters, a `param:NAME` value taking the calling step's `NAME`.
+    /// Parameters, a `param:NAME` value taking the calling step's `NAME` and an
+    /// [`AnchorPoint`] naming a role in place of an instance.
     #[serde(default, skip_serializing_if = "is_empty")]
     pub params: Params,
     /// Start in beats.
@@ -192,8 +203,16 @@ impl Expansion<'_> {
                 targets.push(self.bound(name, composite, &step.targets, role)?.clone());
             }
             let mut params = Params::new();
+            let bind = |point: &AnchorPoint| {
+                composite
+                    .target(&step.targets, &point.instance)
+                    .map(|target| {
+                        AnchorPoint::new(target.as_str(), point.anchor.as_str()).by(point.by)
+                    })
+                    .ok_or_else(|| CompositeError::UnknownRole(point.instance.clone()))
+            };
             for (key, value) in &inner.params.0 {
-                let value = given(value, &step.params, &composite.params)
+                let value = given(value, &step.params, &composite.params, &bind)
                     .map_err(|error| self.fail(name, error))?;
                 params.0.insert(key.clone(), value);
             }
@@ -238,10 +257,7 @@ impl Expansion<'_> {
         role: &str,
     ) -> Result<&'t String, BuildError> {
         composite
-            .roles
-            .iter()
-            .position(|declared| declared == role)
-            .map(|position| &targets[position])
+            .target(targets, role)
             .ok_or_else(|| self.fail(name, CompositeError::UnknownRole(role.to_owned())))
     }
 
@@ -290,25 +306,43 @@ impl Expansion<'_> {
     }
 }
 
-/// `value` with every `param:NAME` replaced by `NAME` of the calling step's `params`, or else of the
-/// composite's `defaults`.
+/// Finds the instance the role an anchor names stands for.
+type Bind<'a> = &'a dyn Fn(&AnchorPoint) -> Result<AnchorPoint, CompositeError>;
+
+/// `value` of a composite with every `param:NAME` replaced by `NAME` of the calling step's `params`,
+/// or else of the composite's `defaults`, and every anchor the composite itself writes bound by
+/// `bind`.
 fn given(
     value: &ParamValue,
     params: &Params,
     defaults: &Params,
+    bind: Bind<'_>,
 ) -> Result<ParamValue, CompositeError> {
     match value {
         ParamValue::Text(text) => match text.strip_prefix(PARAM) {
-            Some(name) => params
-                .get(name)
-                .or_else(|| defaults.get(name))
-                .cloned()
-                .ok_or_else(|| CompositeError::MissingParam(name.to_owned())),
+            Some(name) => match (params.get(name), defaults.get(name)) {
+                (Some(passed), _) => Ok(passed.clone()),
+                (None, Some(default)) => bound_anchors(default, bind),
+                (None, None) => Err(CompositeError::MissingParam(name.to_owned())),
+            },
             None => Ok(value.clone()),
         },
         ParamValue::List(values) => values
             .iter()
-            .map(|value| given(value, params, defaults))
+            .map(|value| given(value, params, defaults, bind))
+            .collect::<Result<_, _>>()
+            .map(ParamValue::List),
+        _ => bound_anchors(value, bind),
+    }
+}
+
+/// `value` with every anchor it names bound by `bind`.
+fn bound_anchors(value: &ParamValue, bind: Bind<'_>) -> Result<ParamValue, CompositeError> {
+    match value {
+        ParamValue::Anchor(point) => bind(point).map(ParamValue::Anchor),
+        ParamValue::List(values) => values
+            .iter()
+            .map(|value| bound_anchors(value, bind))
             .collect::<Result<_, _>>()
             .map(ParamValue::List),
         _ => Ok(value.clone()),

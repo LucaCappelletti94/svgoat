@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::cast::{RedrawError, Unmet};
+use crate::cast::{FitError, RedrawError, Unmet};
 use crate::state::{CameraState, StateDifference};
 use crate::theme::PaintError;
 
@@ -202,6 +202,26 @@ pub enum BuildError {
         instance: String,
         /// Why.
         error: RedrawError,
+    },
+    /// The size a placeholder is fitted to cannot be met.
+    #[error("scene `{scene}`: `fit` of `{instance}` {error}")]
+    Fit {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Why.
+        error: FitError,
+    },
+    /// The anchor an instance starts at gives no place.
+    #[error("scene `{scene}`: `at` of `{instance}` {error}")]
+    Start {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Why.
+        error: PlacingError,
     },
     /// No animation is registered under the name.
     #[error("scene `{scene}`: unknown animation `{name}`")]
@@ -677,6 +697,28 @@ pub enum CameraError {
     /// The framing names an instance fixed to the frame, which the camera cannot frame.
     #[error("frames `{0}`, which is fixed to the frame")]
     FixedTarget(String),
+}
+
+/// Why an anchor gives no place.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlacingError {
+    /// The scene has no instance of this id.
+    #[error("names an anchor of unknown instance `{0}`")]
+    Unknown(String),
+    /// Where this instance starts depends in turn on where the one placed by its anchor starts.
+    #[error("depends on where `{0}` starts, which depends on it")]
+    Cycle(String),
+    /// The camera moves this instance otherwise, as it lies at another depth or only one of the
+    /// two is fixed to the frame.
+    #[error("names an anchor of `{0}`, which the camera moves otherwise")]
+    Apart(String),
+    /// What the place is read in is scaled to nothing.
+    #[error("is read in units scaled to nothing")]
+    Flat,
+    /// This instance has broken, is cut from another one that moves as bodies or no longer has
+    /// the part that draws the anchor.
+    #[error("names an anchor of `{0}`, which has come loose")]
+    Loose(String),
 }
 
 /// Why a composite step cannot be expanded.
