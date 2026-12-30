@@ -140,7 +140,7 @@ impl Animation for Indicator {
                 "label",
                 ParamKind::Text,
                 Some("".into()),
-                "Clock label with optional placeholders.",
+                "Clock label, `{key}` standing for a value.",
             ));
         }
         params

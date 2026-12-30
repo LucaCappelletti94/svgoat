@@ -748,11 +748,11 @@ const BADGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 1
   <circle id="anchor-display" cx="5" cy="0" r="1"/>
 </svg>"#;
 
-fn placeholder() -> svgoat::PlaceholderSpec {
-    svgoat::PlaceholderSpec {
+fn display() -> svgoat::DisplaySpec {
+    svgoat::DisplaySpec {
         key: "load.mass".into(),
         unit: String::new(),
-        display: svgoat::scene::DisplayStyle::Lcd,
+        style: svgoat::scene::DisplayStyle::Lcd,
         instance: Some("tag".into()),
         anchor: None,
         at: None,
@@ -761,7 +761,7 @@ fn placeholder() -> svgoat::PlaceholderSpec {
 }
 
 #[test]
-fn placeholder_follows_instance_through_release() {
+fn display_follows_instance_through_release() {
     let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset("badge", SvgAsset::parse(BADGE).unwrap());
     let values = svgoat::Values::new().with("load.mass", svgoat::Value::Number(4242.5));
@@ -770,7 +770,7 @@ fn placeholder_follows_instance_through_release() {
         .instance_spec(stand())
         .instance_spec(InstanceSpec::new("tag", "badge", [0.0, 0.0]).attach("stand", "tip"))
         .step("release", &["tag"], 1.0, 1.0, Params::new())
-        .placeholder(placeholder())
+        .display(display())
         .build()
         .unwrap()
         .output;
@@ -778,7 +778,7 @@ fn placeholder_follows_instance_through_release() {
     let free = root.find("tag").unwrap();
     assert!(
         free.to_string().contains("4242"),
-        "placeholder left in tag--held1"
+        "display left in tag--held1"
     );
     assert!(
         root.find("tag--held1")
@@ -790,7 +790,7 @@ fn placeholder_follows_instance_through_release() {
 }
 
 #[test]
-fn placeholder_size_independent_of_scale_source() {
+fn display_size_independent_of_scale_source() {
     let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset("badge", SvgAsset::parse(BADGE).unwrap());
     let values = svgoat::Values::new().with("load.mass", svgoat::Value::Number(1.0));
@@ -807,7 +807,7 @@ fn placeholder_size_independent_of_scale_source() {
     let free = SceneBuilder::new("free", VIEW, Duration::from_secs(1), &registry, &theme)
         .values(&values)
         .instance_spec(InstanceSpec::new("tag", "badge", [100.0, 100.0]).scale(2.0))
-        .placeholder(placeholder())
+        .display(display())
         .build()
         .unwrap()
         .output;
@@ -815,7 +815,7 @@ fn placeholder_size_independent_of_scale_source() {
         .values(&values)
         .instance_spec(stand())
         .instance_spec(InstanceSpec::new("tag", "badge", [0.0, 0.0]).attach("stand", "top"))
-        .placeholder(placeholder())
+        .display(display())
         .build()
         .unwrap()
         .output;
@@ -859,7 +859,7 @@ fn unknown_parent_asset_reported_as_such() {
 }
 
 #[test]
-fn placeholders_follow_repeated_containment_and_release() {
+fn displays_follow_repeated_containment_and_release() {
     let (mut registry, theme) = (registry(), THEME.build());
     registry.register_asset("badge", SvgAsset::parse(BADGE).unwrap());
     registry.register_asset(
@@ -884,7 +884,7 @@ fn placeholders_follow_repeated_containment_and_release() {
             .step(animation, &["tag", "jar"], 0.5, 1.0, Params::new())
             .step("release", &["tag"], 2.0, 2.0, Params::new())
             .step(animation, &["tag", "jar"], 2.5, 3.0, Params::new())
-            .placeholder(placeholder())
+            .display(display())
             .build()
             .unwrap()
             .output;

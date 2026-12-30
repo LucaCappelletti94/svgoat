@@ -169,7 +169,7 @@ pub struct InstanceState {
     pub piece: Option<Vec<[f64; 2]>>,
 }
 
-/// An indicator, placeholder display or other overlay on screen.
+/// An indicator, value display or other overlay on screen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OverlayState {
     /// Asset name, or the animation that drew it.
@@ -191,7 +191,7 @@ pub struct OverlayState {
     pub skew_x: f64,
     /// Opacity.
     pub opacity: f64,
-    /// Shown placeholder text.
+    /// Shown value text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// Fingerprint of the drawing, asset state, slot bindings and side of the parent it is drawn on.
@@ -249,7 +249,7 @@ pub struct SceneState {
     pub view_box: Rect,
     /// Visible instances by id.
     pub instances: BTreeMap<String, InstanceState>,
-    /// Visible overlays by name, such as `cold:flask:1` or `placeholder:oven.temperature:1`.
+    /// Visible overlays by name, such as `cold:flask:1` or `display:oven.temperature:1`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overlays: BTreeMap<String, OverlayState>,
     /// Framing, `None` when the frame shows the whole view box.

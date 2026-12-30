@@ -105,7 +105,7 @@ fn intensity_resolves_bound_values_and_warns_when_missing() {
     let params = Params::new().with(
         "intensity",
         Binding {
-            placeholder: "strength".into(),
+            value: "strength".into(),
             from: Some([0.0, 100.0]),
             to: Some([1.0, 4.0]),
         },

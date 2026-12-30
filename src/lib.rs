@@ -52,7 +52,7 @@ pub use mechanics::{Bodies, Fracture, Hinge, Hold, JointState, Mechanics, PartMe
 pub use params::{Binding, ParamValue, Params, Value, Values};
 pub use registry::Registry;
 pub use scene::{
-    Allowances, Caption, InstanceSpec, PlaceholderSpec, Scene, SceneBuilder, SceneSpec, Seam,
+    Allowances, Caption, DisplaySpec, InstanceSpec, Scene, SceneBuilder, SceneSpec, Seam,
     StandardScene, StepSpec,
 };
 pub use sequence::{

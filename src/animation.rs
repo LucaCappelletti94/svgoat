@@ -28,7 +28,7 @@ pub enum AnimationKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ParamKind {
-    /// A number, possibly bound to a placeholder.
+    /// A number, possibly bound to a value.
     Number,
     /// A flag.
     Bool,
@@ -553,18 +553,18 @@ impl<'a> AnimationContext<'a> {
         self.params.get(name)
     }
 
-    /// Numeric parameter; bound placeholders are read from the scene's values.
+    /// Numeric parameter; a bound one is read from the scene's values.
     ///
-    /// A missing placeholder value yields `default` and a warning.
+    /// A missing value yields `default` and a warning.
     pub fn number(&mut self, name: &str, default: f64) -> f64 {
         match self.params.get(name) {
             Some(ParamValue::Number(number)) => *number,
             Some(ParamValue::Bind(binding)) => {
-                let Some(crate::params::Value::Number(raw)) = self.values.get(&binding.placeholder)
+                let Some(crate::params::Value::Number(raw)) = self.values.get(&binding.value)
                 else {
                     self.out.warnings.push(format!(
                         "parameter `{name}` is bound to `{}`, which has no numeric value",
-                        binding.placeholder
+                        binding.value
                     ));
                     return default;
                 };

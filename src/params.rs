@@ -1,4 +1,4 @@
-//! Animation parameters and placeholder values, both loaded from caller data.
+//! Animation parameters and values, both loaded from caller data.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::Point;
 
-/// A parameter bound to a placeholder value, optionally mapped linearly from `from` to `to`.
+/// A parameter bound to a value, optionally mapped linearly from `from` to `to`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
-    /// Placeholder key, as in `freezer.temperature`.
-    pub placeholder: String,
+    /// Value key, as in `freezer.temperature`.
+    pub value: String,
     /// Input range of the linear map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<[f64; 2]>,
@@ -32,7 +32,7 @@ pub enum ParamValue {
     Text(String),
     /// A point or a pair.
     Pair([f64; 2]),
-    /// A number read from a placeholder.
+    /// A number read from the scene's values.
     Bind(Binding),
     /// Several values.
     List(Vec<ParamValue>),
@@ -100,7 +100,7 @@ impl Params {
     }
 }
 
-/// A placeholder value set by whoever owns the procedure.
+/// A value set by whoever owns the procedure.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -119,7 +119,7 @@ impl fmt::Display for Value {
     }
 }
 
-/// Placeholder values by key.
+/// Values by key.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Values(pub BTreeMap<String, Value>);
@@ -145,7 +145,7 @@ impl Values {
     }
 }
 
-/// Rendered in place of a missing placeholder value.
+/// Rendered in place of a missing value.
 pub const MISSING: &str = "—";
 
 /// Replaces `{key}` tokens through `lookup`, returning the text and the keys `lookup` lacked.
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn untagged_params_parse_from_json() {
         let params: Params = serde_json::from_str(
-            r#"{"to":[1,2],"n":3,"dir":"left","on":true,"heat":{"placeholder":"oven.t","from":[0,100],"to":[1,5]}}"#,
+            r#"{"to":[1,2],"n":3,"dir":"left","on":true,"heat":{"value":"oven.t","from":[0,100],"to":[1,5]}}"#,
         )
         .unwrap();
         assert_eq!(params.get("to"), Some(&ParamValue::Pair([1.0, 2.0])));

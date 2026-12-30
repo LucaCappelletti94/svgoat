@@ -160,7 +160,7 @@ fn missing_values_warn_and_strict_build_leaves_no_outputs() {
         };
         let output = project.run(command, &arguments);
         assert!(output.status.success(), "{}", diagnostics(&output));
-        assert!(diagnostics(&output).contains("warning[MissingPlaceholder]"));
+        assert!(diagnostics(&output).contains("warning[MissingValue]"));
         assert!(diagnostics(&output).contains("oven.temperature"));
         let strict_arguments = if command == "build" {
             vec!["strict-output", "--deny-warnings"]
@@ -182,7 +182,7 @@ fn one_scene_display_warns_about_mismatched_playlist_states() {
     let project = ProjectDirectory::new();
     let scene = project.0.join("scenes/s2-mix.toml");
     let mut contents = fs::read_to_string(&scene).unwrap();
-    contents.push_str("\n[[placeholders]]\nkey = \"oven.temperature\"\nunit = \" °C\"\ndisplay = \"lcd\"\nat = [30.0, 40.0]\n");
+    contents.push_str("\n[[displays]]\nkey = \"oven.temperature\"\nunit = \" °C\"\nstyle = \"lcd\"\nat = [30.0, 40.0]\n");
     fs::write(scene, contents).unwrap();
     let output = project.run("build", &["output"]);
     assert!(output.status.success(), "{}", diagnostics(&output));
@@ -235,6 +235,38 @@ fn malformed_toml_reports_the_source_file() {
         let output = project.run("check", &[]);
         assert_failure(&output, file);
         assert!(diagnostics(&output).contains("TOML parse error"));
+    }
+}
+
+#[test]
+fn unknown_scene_keys_are_refused_by_name() {
+    let display = "[[displays]]\nkey = \"oven.temperature\"\nstyle = \"lcd\"\nat = [30.0, 40.0]\n";
+    let scene = "scenes/s2-mix.toml";
+    for (original, replacement, named) in [
+        (
+            "[[displays]]",
+            "[[placeholders]]",
+            "unknown field `placeholders`",
+        ),
+        (
+            "style = \"lcd\"",
+            "display = \"lcd\"",
+            "unknown field `display`",
+        ),
+        (
+            "{ value = \"oven",
+            "{ placeholder = \"oven",
+            "{ placeholder = \"oven.temperature\"",
+        ),
+    ] {
+        let project = ProjectDirectory::new();
+        let path = project.0.join(scene);
+        let contents = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{contents}\n{display}")).unwrap();
+        project.replace(scene, original, replacement);
+        let output = project.run("check", &[]);
+        assert_failure(&output, scene);
+        assert_failure(&output, named);
     }
 }
 
