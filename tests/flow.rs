@@ -194,17 +194,84 @@ fn a_bottle_turned_upside_down_pours_out_all_its_liquid() {
 }
 
 #[test]
-fn a_capped_bottle_turned_upside_down_keeps_its_liquid() {
-    let built = turned(Some("screw-cap"), 180.0, 60.0, [120.0, 160.0], 1.0);
-    assert!((ends(&built, "bottle") - 0.6).abs() < 1e-9);
-    assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
-    assert!(
-        !built
-            .output
-            .timeline()
-            .tracks
-            .contains_key("bottle--stream-liquid")
+fn a_closed_bottle_turned_upside_down_keeps_its_liquid() {
+    for cap in ["screw-cap", "vented-cap", "plug-lid"] {
+        let built = turned(Some(cap), 180.0, 60.0, [120.0, 160.0], 1.0);
+        assert!((ends(&built, "bottle") - 0.6).abs() < 1e-9, "{cap}");
+        assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0], "{cap}");
+        assert!(
+            !built
+                .output
+                .timeline()
+                .tracks
+                .contains_key("bottle--stream-liquid"),
+            "{cap}"
+        );
+    }
+}
+
+/// Share of its height the liquid of a vial 0.6 full keeps when it is turned over from 0.2 s to
+/// 1.2 s with a strap, cut out of the same drawing, on its mouth. `part` and `shut` are the
+/// attributes of the strap and of its state `shut`. The strap starts in `state` and changes to the
+/// state of each of `changes` at its time.
+fn strapped(part: &str, shut: &str, state: &str, changes: &[(f64, &str)]) -> f64 {
+    let vial = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -4 60 84"><defs><clipPath id="inner"><path d="M14 0H26V20L40 26V80H0V26L14 20Z"/></clipPath></defs><g id="part-body"><g clip-path="url(#inner)"><g id="part-liquid"><rect x="0" y="2" width="40" height="78" fill="slot:liquid"/></g></g><circle id="anchor-mouth" cx="20" cy="2" r="1"/><circle id="anchor-pivot-body" cx="20" cy="50" r="1"/><circle id="anchor-pivot-liquid" cx="20" cy="80" r="1"/></g><g id="part-strap"{part}><g id="state-shut"{shut}><rect x="12" y="-4" width="16" height="4" fill="role:ink"/></g><g id="state-open"><rect x="44" y="8" width="4" height="16" fill="role:ink"/></g><circle id="anchor-pivot-strap" cx="20" cy="2" r="1"/></g></svg>"#
     );
+    let mut registry = registry();
+    registry.register_asset("vial", SvgAsset::parse(&vial).expect("The vial parses."));
+    let theme = THEME.build();
+    let mut builder = SceneBuilder::new(
+        "strap",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::scene("vial", "vial/body", [120.0, 120.0])
+            .slot("liquid", "liquid")
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::scene("strap", "vial/strap", [0.0, 0.0])
+            .attach("vial", "mouth")
+            .state(state),
+    )
+    .step(
+        "tween",
+        &["vial"],
+        0.2,
+        1.2,
+        Params::new().with("rotate", 180.0),
+    );
+    for &(at, to) in changes {
+        builder = builder.step(
+            "set-state",
+            &["strap"],
+            at,
+            at,
+            Params::new().with("to", to),
+        );
+    }
+    ends(&builder.build().expect("The scene builds."), "vial")
+}
+
+#[test]
+fn a_strap_cut_out_of_the_drawing_of_its_vial_holds_the_liquid_in_the_states_that_close() {
+    const CAP: &str = r#" data-closure="cap""#;
+    let kept = |share: f64| (share - 0.6).abs() < 1e-9;
+    assert!(kept(strapped("", CAP, "shut", &[])));
+    assert!(!kept(strapped("", CAP, "open", &[])));
+    assert!(!kept(strapped("", "", "shut", &[])));
+    for state in ["shut", "open"] {
+        assert!(kept(strapped(CAP, "", state, &[])), "{state}");
+        assert!(kept(strapped(CAP, CAP, state, &[])), "{state}");
+    }
+    assert!(kept(strapped("", CAP, "open", &[(0.1, "shut")])));
+    assert!(!kept(strapped("", CAP, "shut", &[(1.6, "open")])));
+    let resealed = strapped("", CAP, "shut", &[(1.6, "open"), (1.8, "shut")]);
+    assert!(!kept(resealed) && resealed > strapped("", CAP, "shut", &[(1.6, "open")]));
 }
 
 #[test]

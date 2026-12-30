@@ -7,7 +7,7 @@ use crate::animation::{
     AnimError, Animation, AnimationContext, ParamKind, ParamSpec, Requirements, TargetPath,
     TargetReq,
 };
-use crate::asset::AssetInfo;
+use crate::asset::{AssetInfo, ClosureKind};
 use crate::geom::{Affine, Point};
 use crate::params::{ParamValue, Params};
 use crate::registry::Registry;
@@ -1444,7 +1444,11 @@ impl Animation for Cap {
         let before = context.pose_before(&root, start);
         let away = Point::new(before.translate_x, before.translate_y);
         let seated = libm::hypot(away.x, away.y) < ON_SEAT;
-        if info.plug {
+        if info
+            .closure
+            .as_ref()
+            .is_some_and(|closure| closure.kind == ClosureKind::Plug)
+        {
             let (from, to) = match (self.closing, seated) {
                 (false, _) => (Point::default(), Point::new(0.0, -lift)),
                 (true, true) => (Point::new(0.0, -lift), Point::default()),

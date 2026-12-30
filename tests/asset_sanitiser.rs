@@ -103,6 +103,7 @@ fn event_handlers_classes_and_unknown_attributes_are_refused() {
         r#"xlink:title="hint""#,
         r#"requiredFeatures="x""#,
         r#"data-default-state="open""#,
+        r#"data-closure="cap""#,
         r#"tabindex="0""#,
         r##"href="#a""##,
     ] {

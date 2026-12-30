@@ -172,15 +172,26 @@ fn seamed(timeline: &Timeline, seam: Seam) -> Timeline {
     looped
 }
 
-/// Whether one of the instances `closures` sits on its seat at a time, as `pose` poses it.
+/// An instance attached over the mouth of a container, which it shuts while on its seat in some of
+/// its states.
+struct Closing {
+    index: usize,
+    /// Whether the state it shows from each time on shuts the mouth, latest first.
+    shut: Vec<(f64, bool)>,
+}
+
+/// Whether one of `closures` sits on its seat in a state that shuts at a time, as `pose` poses it.
 fn seated<'s>(
-    closures: &'s [usize],
+    closures: &'s [Closing],
     pose: &'s dyn Fn(&Slot, f64) -> Pose,
 ) -> impl Fn(f64) -> bool + 's {
     move |time: f64| {
-        closures.iter().any(|&closure| {
-            let seat = pose(&Slot::Root(closure), time);
-            libm::hypot(seat.translate_x, seat.translate_y) < ON_SEAT
+        closures.iter().any(|closure| {
+            let shut = closure.shut.iter().find(|(from, _)| *from <= time);
+            shut.is_some_and(|&(_, shut)| shut) && {
+                let seat = pose(&Slot::Root(closure.index), time);
+                libm::hypot(seat.translate_x, seat.translate_y) < ON_SEAT
+            }
         })
     }
 }
@@ -2202,7 +2213,7 @@ struct Container<'a> {
     opening: Option<Opening>,
     part: &'a Part,
     /// Closures attached over its mouth.
-    closures: Vec<usize>,
+    closures: Vec<Closing>,
     /// Where it draws liquid up and lets it out, absent unless its asset marks a tip.
     tool: Option<Tool>,
 }
@@ -2228,8 +2239,6 @@ const MOUTH: &str = "mouth";
 const TIP: &str = "tip";
 
 const INTAKE: &str = "intake";
-
-const CLOSURE: &str = "closure";
 
 /// The area a flowing liquid holds through the scene, in the units of its container.
 struct Level {
@@ -4018,29 +4027,34 @@ impl<'a> Compositor<'a> {
         Ok((wrapper, track))
     }
 
-    /// One opacity track per state group of instance `index`, switching at its state changes.
-    fn add_state_tracks(&self, index: usize, tracks: &mut BTreeMap<String, Track>) {
-        let (instance, asset) = (&self.instances[index].spec, self.instances[index].asset);
-        let info = asset.info();
-        if info.states.is_empty() {
-            return;
-        }
-        let initial = instance
+    /// The state instance `index` starts in, empty when it has none, and its changes in order.
+    fn shown_states(&self, index: usize) -> (&str, Vec<&StateChange>) {
+        let placed = &self.instances[index];
+        let initial = placed
+            .spec
             .state
-            .clone()
-            .or_else(|| info.default_state.clone())
+            .as_deref()
+            .or(placed.asset.info().default_state.as_deref())
             .unwrap_or_default();
-        let mut changes: Vec<&StateChange> = self
+        let mut changes: Vec<_> = self
             .states
             .iter()
             .filter(|change| change.target == index)
             .collect();
         changes.sort_by(|first, second| first.time.total_cmp(&second.time));
+        (initial, changes)
+    }
+
+    /// One opacity track per state group of instance `index`, switching at its state changes.
+    fn add_state_tracks(&self, index: usize, tracks: &mut BTreeMap<String, Track>) {
+        let info = self.instances[index].asset.info();
+        if info.states.is_empty() {
+            return;
+        }
+        let (initial, changes) = self.shown_states(index);
         for state in &info.states {
             let mut track = Track::new(Point::default());
-            track
-                .channels
-                .push(state_channel(state, &initial, &changes));
+            track.channels.push(state_channel(state, initial, &changes));
             tracks.insert(state_id(&self.instances[index].key, state), track);
         }
     }
@@ -5784,7 +5798,7 @@ impl<'a> Compositor<'a> {
     }
 
     /// Drawn instances of a closure asset attached over the mouth of instance `index`.
-    fn closures(&self, index: usize) -> Vec<usize> {
+    fn closures(&self, index: usize) -> Vec<Closing> {
         let mouth = self.instances[index]
             .asset
             .info()
@@ -5796,12 +5810,27 @@ impl<'a> Compositor<'a> {
             .enumerate()
             .filter(|&(closure, placed)| {
                 !self.undrawn(closure)
-                    && placed.asset.info().tags.iter().any(|tag| tag == CLOSURE)
                     && placed.mount.as_ref().is_some_and(|mount| {
                         mount.parent == index && !mount.contained && Some(mount.anchor) == mouth
                     })
             })
-            .map(|(closure, _)| closure)
+            .filter_map(|(attached, placed)| {
+                let closure = placed.asset.info().closure.as_ref()?;
+                let (initial, changes) = self.shown_states(attached);
+                let mut shut: Vec<_> = core::iter::once((f64::NEG_INFINITY, initial))
+                    .chain(
+                        changes
+                            .iter()
+                            .map(|change| (change.time, change.state.as_str())),
+                    )
+                    .map(|(from, state)| (from, closure.shuts_in(state)))
+                    .collect();
+                shut.reverse();
+                Some(Closing {
+                    index: attached,
+                    shut,
+                })
+            })
             .collect()
     }
 

@@ -1,6 +1,7 @@
 //! Drawables with named parts, states, anchors and colour slots.
 
 use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -11,6 +12,45 @@ use crate::light::{self, Lamp, Mark, Painted, Taken, is_lamp, mark_kind};
 use crate::path::{self, Segment};
 use crate::time::fmt_num;
 use crate::xml::{Element, Node, XmlError};
+
+/// How a closure moves onto its seat and off it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClosureKind {
+    /// Turns on a thread.
+    Cap,
+    /// Travels straight.
+    Plug,
+}
+
+impl ClosureKind {
+    /// The kind as `data-closure` spells it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cap => "cap",
+            Self::Plug => "plug",
+        }
+    }
+}
+
+/// What `data-closure` marks say of a drawing or part that shuts the mouth it sits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Closure {
+    /// How it moves onto its seat.
+    pub kind: ClosureKind,
+    /// States it shuts the mouth in, empty when it does in every state.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
+}
+
+impl Closure {
+    /// Whether it shuts the mouth it sits on while it shows `state`.
+    #[must_use]
+    pub fn shuts_in(&self, state: &str) -> bool {
+        self.states.is_empty() || self.states.iter().any(|shut| shut == state)
+    }
+}
 
 /// A named group of an asset that animations can move on its own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -33,6 +73,10 @@ pub struct Part {
     /// `spine-NAME` path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spine: Option<Vec<Point>>,
+    /// What it shuts when a scene shows it alone, from `data-closure` on it or on states in it and
+    /// in no part nested in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closure: Option<Closure>,
     /// Map from the units of the group holding the part to asset units, invertible.
     #[serde(skip)]
     pub(crate) frame: Affine,
@@ -78,8 +122,9 @@ pub struct AssetInfo {
     pub anchors: BTreeMap<String, Point>,
     /// `slot:NAME` colour slots a scene binds to theme roles.
     pub slots: Vec<String>,
-    /// Whether `data-closure="plug"` on the root marks a closure that seats and lifts without a turn.
-    pub plug: bool,
+    /// What the drawing shuts, from `data-closure` on the root or on states outside its parts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closure: Option<Closure>,
     /// Registry name of the animation `data-act` on the root says the drawing plays, for a
     /// composite's `act:ROLE` inner steps.
     pub act: Option<String>,
@@ -167,8 +212,11 @@ pub enum AssetError {
     #[error("default state `{0}` has no state group")]
     UnknownDefaultState(String),
     /// `data-closure` names no closure kind.
-    #[error("closure kind `{0}` is not `plug`")]
+    #[error("closure kind `{0}` is neither `cap` nor `plug`")]
     UnknownClosure(String),
+    /// Marks of one closure name different kinds.
+    #[error("{} is marked both `cap` and `plug`", .0.as_ref().map_or_else(|| "the drawing".to_owned(), |part| format!("part `{part}`")))]
+    MixedClosure(Option<String>),
     /// An `inside` or `front` convention id on an element of the wrong kind.
     #[error("`{id}` cannot be a `{element}`")]
     ConventionElement {
@@ -272,9 +320,10 @@ pub enum OffenceKind {
 /// both removed, a group or shape with `id="shine"`, `shine-NAME`, `shade` or `shade-NAME` draws
 /// the reflection of a light on the body it lies on or the side the lights leave dark, as they
 /// look with the light on the side the mark lies on, `data-default-state` on the root
-/// picks the default state, `data-closure="plug"` on the root marks a closure seated without a turn,
-/// `data-act` on the root names the animation the drawing plays, `data-tags` on the root lists
-/// whitespace-separated words the drawing is filed under, and colours use `role:NAME`,
+/// picks the default state, `data-closure` on the root, a part or a state marks what shuts the
+/// `mouth` it is attached to, a state only while it shows, as a `cap` that turns or a `plug` that
+/// does not, `data-act` on the root names the animation the drawing plays, `data-tags` on the root
+/// lists whitespace-separated words the drawing is filed under, and colours use `role:NAME`,
 /// `role:NAME/PCT` or `slot:NAME` tokens.
 /// Loading refuses content outside an element and attribute allow-list (scripts, event handlers,
 /// `<style>`, `<foreignObject>`, links, raster images, SMIL animation) and references that do not
@@ -317,7 +366,7 @@ impl SvgAsset {
             .remove("data-tags")
             .map(|words| words.split_whitespace().map(str::to_owned).collect())
             .unwrap_or_default();
-        let plug = is_plug(&mut root)?;
+        let mut closures = take_closures(&mut root)?;
         let mut inside = None;
         interior(&root, local_transform(&root), &mut inside)?;
         for key in [
@@ -365,6 +414,9 @@ impl SvgAsset {
             }
         }
         let spine = attach_spines(spines, &mut parts, &anchors)?;
+        for part in &mut parts {
+            part.closure = closures.remove(&Some(part.name.clone()));
+        }
         let painted_hulls = painted_hulls(&root, view_box);
         let marks = marks_on(taken, &painted_hulls)?;
         hide_stumps(&mut root, &parts)?;
@@ -397,7 +449,7 @@ impl SvgAsset {
                 default_state,
                 anchors,
                 slots,
-                plug,
+                closure: closures.remove(&None),
                 act,
                 tags,
                 inside,
@@ -760,12 +812,86 @@ pub(crate) const GEOMETRY: [&str; 18] = [
     "pathLength",
 ];
 
-/// Removes the root's `data-closure`, true when it marks a plug.
-fn is_plug(root: &mut Element) -> Result<bool, AssetError> {
-    match root.remove("data-closure") {
-        None => Ok(false),
-        Some(kind) if kind == "plug" => Ok(true),
-        Some(kind) => Err(AssetError::UnknownClosure(kind)),
+/// Removes every `data-closure` from `root`, giving what they mark by the innermost part around
+/// them.
+fn take_closures(root: &mut Element) -> Result<BTreeMap<Option<String>, Closure>, AssetError> {
+    let mut found = BTreeMap::new();
+    read_closures(root, None, None, &mut found)?;
+    root.walk_mut(&mut |element| {
+        element.remove("data-closure");
+    });
+    Ok(found)
+}
+
+/// Records what every `data-closure` in `element`, which lies in `part` and in `state`, marks by
+/// the innermost part around it.
+fn read_closures(
+    element: &Element,
+    part: Option<&str>,
+    state: Option<&str>,
+    found: &mut BTreeMap<Option<String>, Closure>,
+) -> Result<(), AssetError> {
+    if let Some(kind) = element.get("data-closure") {
+        let kind = [ClosureKind::Cap, ClosureKind::Plug]
+            .into_iter()
+            .find(|known| known.as_str() == kind)
+            .ok_or_else(|| AssetError::UnknownClosure(kind.to_owned()))?;
+        let part = part.map(str::to_owned);
+        match found.entry(part.clone()) {
+            Entry::Vacant(entry) => {
+                entry.insert(Closure {
+                    kind,
+                    states: state.map(str::to_owned).into_iter().collect(),
+                });
+            }
+            Entry::Occupied(entry) if entry.get().kind != kind => {
+                return Err(AssetError::MixedClosure(part));
+            }
+            // A mark on the whole comes before those on its states and covers them.
+            Entry::Occupied(mut entry) => {
+                if !entry.get().states.is_empty() {
+                    entry.get_mut().states.extend(state.map(str::to_owned));
+                }
+            }
+        }
+    }
+    for child in element.elements() {
+        let id = child.id().unwrap_or_default();
+        let (part, state) = if let Some(inner) = id.strip_prefix("part-") {
+            (Some(inner), None)
+        } else {
+            (part, id.strip_prefix("state-").or(state))
+        };
+        read_closures(child, part, state, found)?;
+    }
+    Ok(())
+}
+
+/// Marks in `svg`, a drawing cut out of another as `part` with the parts `nested` in it, what they
+/// shut.
+fn mark_closures(svg: &mut Element, part: &Part, nested: &[&Part]) {
+    if let Some(closure) = &part.closure
+        && closure.states.is_empty()
+    {
+        svg.set("data-closure", closure.kind.as_str());
+    }
+    let whole = nested
+        .iter()
+        .filter_map(|inner| Some((format!("part-{}", inner.name), inner.closure.as_ref()?)))
+        .filter(|(_, closure)| closure.states.is_empty());
+    let states = std::iter::once(&part)
+        .chain(nested)
+        .filter_map(|marked| marked.closure.as_ref())
+        .flat_map(|closure| {
+            closure
+                .states
+                .iter()
+                .map(move |state| (format!("state-{state}"), closure))
+        });
+    for (id, closure) in whole.chain(states) {
+        if let Some(group) = svg.find_mut(&id) {
+            group.set("data-closure", closure.kind.as_str());
+        }
     }
 }
 
@@ -904,7 +1030,8 @@ pub(crate) fn covering_outlines(drawing: &Element, name: &str, view_box: Rect) -
     found
 }
 
-/// Cuts part `name` out of `asset`, retaining inherited transforms, paints, definitions and nested parts.
+/// Cuts part `name` out of `asset`, retaining inherited transforms, paints, definitions, nested
+/// parts and what it and they shut.
 ///
 /// Returns `None` when the part has no drawing or bounds.
 ///
@@ -981,6 +1108,7 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
     svg.push(marker("anchor-origin".to_owned(), part.pivot));
     svg.push(marker("anchor-pivot".to_owned(), part.pivot));
     push_spines(&mut svg, part, &nested);
+    mark_closures(&mut svg, part, &nested);
     for carried in std::iter::once(part).chain(nested.iter().copied()) {
         for anchor in &carried.anchors {
             if matches!(anchor.as_str(), "origin" | "pivot")
@@ -1701,6 +1829,7 @@ fn collect_groups(
                     anchors: Vec::new(),
                     within: within.map(str::to_owned),
                     spine: None,
+                    closure: None,
                     frame: transform,
                 });
                 child_within = Some(name);
