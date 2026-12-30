@@ -46,8 +46,8 @@ pub use cast::{
 pub use compile::{RenderCtx, Repeat};
 pub use composite::{Composite, CompositeStep};
 pub use diagnostic::{
-    BuildError, Built, CameraError, CompositeError, Diagnostic, DiagnosticCode, LightError,
-    MechanicsError, PlaceError, PullError, ReleaseError, Severity,
+    BuildError, Built, CameraError, CompositeError, DepthError, Diagnostic, DiagnosticCode,
+    LightError, MechanicsError, PlaceError, PullError, ReleaseError, Severity,
 };
 pub use font::{Font, FontError};
 pub use geom::{Point, Rect, ViewBox};

@@ -15,14 +15,14 @@ use crate::animation::{
 use crate::asset::{
     Asset, AssetInfo, GEOMETRY, PaintedHull, Part, covering_outlines, paint_attributes, shape_hull,
 };
-use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, FIXED_ID, Shots};
+use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, DEPTH_ID, FIXED_ID, Shots};
 use crate::cast::{Cast, Drawn, DrawnInstance, Placeholder, Redraw};
 use crate::compile::{self, RenderCtx, Repeat};
 use crate::composite::{self, Act};
 use crate::connector::{Connector, ControlPoint, Dashes, Fill, Width};
 use crate::diagnostic::{
-    BuildError, Built, CameraError, Diagnostic, DiagnosticCode, Location, MechanicsError,
-    PlaceError, ReleaseError, Severity,
+    BuildError, Built, CameraError, DepthError, Diagnostic, DiagnosticCode, Location,
+    MechanicsError, PlaceError, ReleaseError, Severity,
 };
 use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull, misses};
 use crate::grains::{Grains, Heap};
@@ -336,6 +336,12 @@ pub struct InstanceSpec {
     /// is fixed with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fixed: bool,
+    /// How far away it lies, 1 when absent. The camera moves it on the screen by the inverse of
+    /// this, so a far one passes slowly and a near one fast, and zooms on it as on any other. Its
+    /// place is where it shows while the camera frames the whole view box. What rides on it or
+    /// lies inside it takes its depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
     /// How the liquid of its `liquid` part answers the motion of the instance, when that part
     /// sits in a clip that keeps it inside the container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -435,6 +441,7 @@ impl InstanceSpec {
             exits: false,
             strokes_follow_size: false,
             fixed: false,
+            depth: None,
             liquid: None,
             swing: None,
             sediment: None,
@@ -480,6 +487,18 @@ impl InstanceSpec {
     pub fn fixed(mut self) -> Self {
         self.fixed = true;
         self
+    }
+
+    /// Moves it by `1 / depth` of what the camera moves the rest.
+    #[must_use]
+    pub fn depth(mut self, depth: f64) -> Self {
+        self.depth = Some(depth);
+        self
+    }
+
+    /// Its depth, stated or not.
+    fn shown_depth(&self) -> f64 {
+        self.depth.unwrap_or(1.0)
     }
 
     /// Sets the scale.
@@ -1163,6 +1182,8 @@ struct PlacedOverlay {
     layer: usize,
     /// Instance each point of a connector lies on, by index.
     joins: Vec<usize>,
+    /// Depth it is drawn at when it lies on no instance and beneath none.
+    depth: f64,
 }
 
 /// An instance as the compositor places it.
@@ -2163,10 +2184,13 @@ struct Flowed {
     stream: Option<Vec<Outline>>,
 }
 
+/// An element after the depth it is drawn at.
+type Deep = (f64, Element);
+
 /// Overlays drawn for the scene.
 struct DrawnOverlays {
-    /// Those of the scene itself, each with the free instance it is drawn beneath.
-    scene: Vec<(Option<String>, Element)>,
+    /// Those of the scene itself, each after its index.
+    scene: Vec<(usize, Element)>,
     /// Those behind and those in front of each instance.
     instances: BTreeMap<usize, (Vec<Element>, Vec<Element>)>,
 }
@@ -2655,7 +2679,7 @@ impl<'a> Compositor<'a> {
             });
         }
         Self::check_cycles(&scene, &instances)?;
-        Self::fix_carried(&scene, &mut instances)?;
+        Self::frame_carried(&scene, &mut instances)?;
         for (index, placed) in instances.iter().enumerate() {
             uptake_masses(&instances, index).map_err(|error| BuildError::Liquid {
                 scene: scene.clone(),
@@ -2760,10 +2784,22 @@ impl<'a> Compositor<'a> {
         })
     }
 
-    /// Fixes to the frame every instance that rides on or lies inside, directly or not, a free
-    /// instance fixed to it. Fails when an instance fixed to the frame rides on or lies inside one
-    /// the camera moves.
-    fn fix_carried(scene: &str, instances: &mut [Placed]) -> Result<(), BuildError> {
+    /// Gives every instance that rides on or lies inside a free instance, directly or not, the
+    /// depth of that one, or fixes it to the frame with it. Fails when an instance fixed to the
+    /// frame rides on or lies inside one the camera moves, and when a depth cannot hold.
+    fn frame_carried(scene: &str, instances: &mut [Placed]) -> Result<(), BuildError> {
+        let fail = |placed: &Placed, error| BuildError::Depth {
+            scene: scene.to_owned(),
+            instance: placed.spec.id.clone(),
+            error,
+        };
+        for placed in instances.iter() {
+            if let Some(depth) = placed.spec.depth
+                && !(depth.is_finite() && depth > 0.0)
+            {
+                return Err(fail(placed, DepthError::NotPositive(depth)));
+            }
+        }
         for index in 0..instances.len() {
             let mut carrier = index;
             while let Some(mount) = &instances[carrier].mount {
@@ -2777,7 +2813,25 @@ impl<'a> Compositor<'a> {
                     carrier: instances[carrier].spec.id.clone(),
                 });
             }
+            if let Some(depth) = instances[index].spec.depth {
+                let around = instances[carrier].spec.shown_depth();
+                if fixed {
+                    return Err(fail(&instances[index], DepthError::Fixed));
+                }
+                if depth.total_cmp(&around).is_ne() {
+                    let carrier = instances[carrier].spec.id.clone();
+                    return Err(fail(
+                        &instances[index],
+                        DepthError::Carried {
+                            depth,
+                            carrier,
+                            carried: around,
+                        },
+                    ));
+                }
+            }
             instances[index].spec.fixed = fixed;
+            instances[index].spec.depth = instances[carrier].spec.depth;
         }
         Ok(())
     }
@@ -3498,6 +3552,7 @@ impl<'a> Compositor<'a> {
             if let Some(under) = &overlay.under {
                 self.find_instance(index, under)?;
             }
+            let depth = self.common_depth(indices);
             parented.push(PlacedOverlay {
                 layer: self.overlays.len() + parented.len(),
                 name,
@@ -3508,6 +3563,7 @@ impl<'a> Compositor<'a> {
                 overlay,
                 parent,
                 joins,
+                depth,
             });
         }
         self.channels.extend(placed);
@@ -3745,6 +3801,7 @@ impl<'a> Compositor<'a> {
             at,
             scale,
             joins: Vec::new(),
+            depth: 1.0,
         });
         Ok(())
     }
@@ -4130,13 +4187,16 @@ impl<'a> Compositor<'a> {
             self.add_shines(index, &id, &mut drawing, liquid.as_ref(), &mut tracks);
             self.finish_drawing(&mut drawing, &id, &slots)?;
             if let Some(outlines) = flowing {
+                let mut poured = Vec::new();
                 pour_stream(
                     &drawing,
                     &id,
                     (outlines, liquid.as_ref()),
-                    &mut streams,
+                    &mut poured,
                     &mut tracks,
                 );
+                let depth = self.instances[index].spec.shown_depth();
+                streams.extend(poured.into_iter().map(|stream| (depth, stream)));
             }
             if let Some(poured) = liquid {
                 surfaces.push((id.clone(), poured));
@@ -4173,9 +4233,8 @@ impl<'a> Compositor<'a> {
         add_surface_tracks(surfaces, &mut tracks);
         let (mut free, fixed) = self.nest(pieces, &tracks)?;
         let over = self.slip_under(&mut free, scene_overlays);
-        root.children.extend(free.into_iter().map(Node::Element));
-        root.children.extend(streams.into_iter().map(Node::Element));
-        root.children.extend(over.into_iter().map(Node::Element));
+        let content = free.into_iter().chain(streams).chain(over);
+        root.children = self.at_depths(content, &mut tracks);
         self.add_turnovers(&mut root, &mut tracks);
         self.frame_content(&mut root, fixed, &mut tracks);
         if let Some(caption) = caption {
@@ -4184,6 +4243,45 @@ impl<'a> Compositor<'a> {
             root.push(element);
         }
         Ok((root, tracks))
+    }
+
+    /// The depth of every one of `instances` when they share one and none is fixed to the frame,
+    /// else 1.
+    fn common_depth(&self, instances: &[usize]) -> f64 {
+        let mut depths = instances
+            .iter()
+            .map(|&index| self.instances[index].spec.shown_depth());
+        depths
+            .next()
+            .filter(|first| depths.all(|depth| depth.total_cmp(first).is_eq()))
+            .unwrap_or(1.0)
+    }
+
+    /// `content`, each element after its depth, in its order, every run of one depth other than 1
+    /// in a group that gives it its share of the camera's motion.
+    fn at_depths(
+        &self,
+        content: impl Iterator<Item = Deep>,
+        tracks: &mut BTreeMap<String, Track>,
+    ) -> Vec<Node> {
+        let mut drawn: Vec<Node> = Vec::new();
+        let mut groups = 0_usize;
+        let mut last = 1.0_f64;
+        for (depth, element) in content {
+            let apart = depth.total_cmp(&1.0).is_ne();
+            if apart && depth.total_cmp(&last).is_ne() {
+                groups += 1;
+                let id = format!("{DEPTH_ID}{groups}");
+                drawn.push(Node::Element(Element::new("g").with("id", id.clone())));
+                tracks.insert(id, self.shots.track(self.view_box, Some(depth)));
+            }
+            match drawn.last_mut() {
+                Some(Node::Element(group)) if apart => group.push(element),
+                _ => drawn.push(Node::Element(element)),
+            }
+            last = depth;
+        }
+        drawn
     }
 
     /// Moves what `root` holds into the group the camera moves, puts the groups `fixed` to the
@@ -4205,28 +4303,25 @@ impl<'a> Compositor<'a> {
             root.push(layer);
         }
         root.set("clip-path", format!("url(#{CLIP_ID})"));
-        tracks.insert(CAMERA_ID.to_owned(), self.shots.track(self.view_box));
+        tracks.insert(CAMERA_ID.to_owned(), self.shots.track(self.view_box, None));
     }
 
     /// Puts each of `overlays` directly beneath the group in `free` of the free instance it names,
-    /// returning those naming none there, drawn over every instance the camera moves.
-    fn slip_under(
-        &self,
-        free: &mut Vec<Element>,
-        overlays: Vec<(Option<String>, Element)>,
-    ) -> Vec<Element> {
+    /// at its depth, returning those naming none there, drawn over every instance the camera moves.
+    fn slip_under(&self, free: &mut Vec<Deep>, overlays: Vec<(usize, Element)>) -> Vec<Deep> {
         let mut over = Vec::with_capacity(overlays.len());
-        for (under, element) in overlays {
-            let beneath = under.and_then(|name| {
-                free.iter().position(|group| {
+        for (overlay, element) in overlays {
+            let placed = &self.overlays[overlay];
+            let beneath = placed.overlay.under.as_ref().and_then(|name| {
+                free.iter().position(|(_, group)| {
                     self.instances.iter().any(|placed| {
-                        placed.spec.id == name && group.id() == Some(root_id(&placed.key).as_str())
+                        placed.spec.id == *name && group.id() == Some(root_id(&placed.key).as_str())
                     })
                 })
             });
             match beneath {
-                Some(position) => free.insert(position, element),
-                None => over.push(element),
+                Some(position) => free.insert(position, (free[position].0, element)),
+                None => over.push((placed.depth, element)),
             }
         }
         over
@@ -4267,7 +4362,7 @@ impl<'a> Compositor<'a> {
                         entry.1.push(element);
                     }
                 }
-                None => scene_overlays.push((overlay.under.clone(), element)),
+                None => scene_overlays.push((index, element)),
             }
         }
         Ok(DrawnOverlays {
@@ -4353,13 +4448,13 @@ impl<'a> Compositor<'a> {
     /// Puts each attached instance's group into its parent, in front of the parent's drawing or
     /// inside the carrying part, and each contained one under the container's `front`, and ranks
     /// instances in drawing order, contents before attachments and what the camera moves before
-    /// what is fixed to the frame. Returns the free groups the camera moves and those fixed to the
-    /// frame.
+    /// what is fixed to the frame. Returns the free groups the camera moves, each after its depth,
+    /// and those fixed to the frame.
     fn nest(
         &mut self,
         mut pieces: Vec<Option<(Element, Vec<Element>, usize)>>,
         tracks: &BTreeMap<String, Track>,
-    ) -> Result<(Vec<Element>, Vec<Element>), BuildError> {
+    ) -> Result<(Vec<Deep>, Vec<Element>), BuildError> {
         let depth = |mut index: usize| {
             let mut depth = 0_usize;
             while let Some(mount) = &self.instances[index].mount {
@@ -4441,10 +4536,12 @@ impl<'a> Compositor<'a> {
         let (fixed, framed): (Vec<_>, Vec<_>) = free
             .into_iter()
             .partition(|(index, _)| self.instances[*index].spec.fixed);
-        let groups = |groups: Vec<(usize, Element)>| -> Vec<Element> {
-            groups.into_iter().map(|(_, element)| element).collect()
-        };
-        Ok((groups(framed), groups(fixed)))
+        let framed = framed
+            .into_iter()
+            .map(|(index, element)| (self.instances[index].spec.shown_depth(), element))
+            .collect();
+        let fixed = fixed.into_iter().map(|(_, element)| element).collect();
+        Ok((framed, fixed))
     }
 
     /// Ranks instances in drawing order, free ones by their place among the instances, what the
@@ -4827,6 +4924,10 @@ impl<'a> Compositor<'a> {
         if self.instances[item].spec.fixed != self.instances[container].spec.fixed {
             return Err(fail(PlaceError::Fixed));
         }
+        let depth = |index: usize| self.instances[index].spec.shown_depth();
+        if depth(item).total_cmp(&depth(container)).is_ne() {
+            return Err(fail(PlaceError::Depth));
+        }
         let info = self.instances[container].asset.info();
         let missing = |name: &str| BuildError::MissingPart {
             scene: scene.clone(),
@@ -5135,6 +5236,7 @@ impl<'a> Compositor<'a> {
                 .collect(),
             strokes_follow_size: source.strokes_follow_size,
             fixed: source.fixed,
+            depth: source.depth,
             ..InstanceSpec::drawn(
                 new_id,
                 source.drawn.piece(part, &drawing),
@@ -6038,6 +6140,21 @@ impl<'a> Compositor<'a> {
         self.frame(index, time, &pose).affine.apply(point)
     }
 
+    /// Centre of the framing that shows the [`Self::focus`] of instance `index` at `time` in the
+    /// middle of the frame, whatever its depth.
+    fn aim(&self, index: usize, time: f64) -> Point {
+        let focus = self.focus(index, time);
+        let centre = self.view_box.center();
+        let depth = self.instances[index].spec.shown_depth();
+        if depth.total_cmp(&1.0).is_eq() {
+            return focus;
+        }
+        Point::new(
+            centre.x + (focus.x - centre.x) * depth,
+            centre.y + (focus.y - centre.y) * depth,
+        )
+    }
+
     /// Starts the camera on the framing `spec` names, else on `inherited`, else on the whole view.
     fn frame_entry(
         &mut self,
@@ -6062,7 +6179,7 @@ impl<'a> Compositor<'a> {
                 if !(spec.zoom.is_finite() && spec.zoom > 0.0) {
                     return Err(fail(CameraError::Zoom(spec.zoom)));
                 }
-                let focus = self.focus(target, 0.0);
+                let focus = self.aim(target, 0.0);
                 CameraState {
                     x: focus.x,
                     y: focus.y,
@@ -6132,10 +6249,10 @@ impl<'a> Compositor<'a> {
         let zoomed = |progress: f64| from.zoom + (zoom - from.zoom) * progress;
         let mut shots = std::mem::replace(&mut self.shots, Shots::new(from));
         if follow {
-            let start = self.focus(target, step.start);
+            let start = self.aim(target, step.start);
             let offset = (from.x - start.x, from.y - start.y);
             shots.record(step.start, step.end, &easing, &mut |time, progress| {
-                let focus = self.focus(target, time);
+                let focus = self.aim(target, time);
                 CameraState {
                     x: focus.x + offset.0,
                     y: focus.y + offset.1,
@@ -6145,7 +6262,7 @@ impl<'a> Compositor<'a> {
         } else {
             let mut points = vec![Point::new(from.x, from.y)];
             points.extend(via);
-            points.push(self.focus(target, step.end));
+            points.push(self.aim(target, step.end));
             let along = camera::along(&points);
             shots.record(step.start, step.end, &easing, &mut |_, progress| {
                 let centre = along(progress);
@@ -6250,8 +6367,8 @@ impl<'a> Compositor<'a> {
         region
     }
 
-    /// Instance `index` at `time` against the view box, `windows` its containers' openings in their
-    /// own units.
+    /// Instance `index` at `time` against `view`, `windows` its containers' openings in their own
+    /// units.
     fn bounds_sample(
         &self,
         index: usize,
@@ -6259,8 +6376,8 @@ impl<'a> Compositor<'a> {
         windows: &[(usize, Vec<Vec<Point>>)],
         static_scale: f64,
         pose: &dyn Fn(&Slot, f64) -> Pose,
+        view: &Rect,
     ) -> BoundsSample {
-        let view = self.view_box;
         let overhang = |point: Point, (half_width, half_height): (f64, f64)| {
             view.overhang(&Rect::new(
                 point.x - half_width,
@@ -6294,7 +6411,7 @@ impl<'a> Compositor<'a> {
                         .clone()
                         .map(|point| overhang(point, reach))
                         .fold(0.0, libm::fmaximum_num);
-                    outside = outside && overhang > 0.0 && misses(&points, &widened(&view, stroke));
+                    outside = outside && overhang > 0.0 && misses(&points, &widened(view, stroke));
                     return overhang;
                 }
                 let regions = windows.iter().fold(
@@ -6343,9 +6460,10 @@ impl<'a> Compositor<'a> {
             }
             let static_scale = self.stroke_scale(index);
             let windows = self.windows(index);
+            let view = self.shots.reach(self.view_box, placed.spec.shown_depth());
             let samples: Vec<BoundsSample> = times
                 .iter()
-                .map(|&time| self.bounds_sample(index, time, &windows, static_scale, &pose))
+                .map(|&time| self.bounds_sample(index, time, &windows, static_scale, &pose, &view))
                 .collect();
             let ever_visible = samples.iter().any(|sample| sample.shown && !sample.outside);
             let outside = BoundsSample::checked(&samples, placed.spec.enters, placed.spec.exits)
@@ -6434,6 +6552,7 @@ impl<'a> Compositor<'a> {
                     parent: mounted(false),
                     inside: mounted(true),
                     fixed: instance.fixed,
+                    depth: instance.shown_depth(),
                     x: origin.x,
                     y: origin.y,
                     scale_x: frame.scale_x,

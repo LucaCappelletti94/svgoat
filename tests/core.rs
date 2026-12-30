@@ -561,6 +561,7 @@ fn timeline() -> Timeline {
         contours: Vec::new(),
         strokes: Strokes::Inherited,
         connector: None,
+        depth: None,
     };
     Timeline {
         view_box: Rect::new(10.0, 20.0, 100.0, 50.0),
@@ -1248,6 +1249,7 @@ fn empty_channels_preserve_neutral_composition() {
         contours: Vec::new(),
         strokes: Strokes::Inherited,
         connector: None,
+        depth: None,
     };
     let pose = track.pose_at(1.0);
     assert!((pose.translate_x - 7.0).abs() < f64::EPSILON);

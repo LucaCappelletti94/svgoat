@@ -419,6 +419,9 @@ pub struct Track {
     pub strokes: Strokes,
     /// Curve the element, a `<path>`, draws through points of other elements wherever they are.
     pub connector: Option<Connector>,
+    /// Depth of the instances the element holds, when it is a group that gives them their share
+    /// of the camera's motion inside the group the camera moves.
+    pub depth: Option<f64>,
 }
 
 impl Track {
@@ -435,6 +438,7 @@ impl Track {
             contours: Vec::new(),
             strokes: Strokes::Inherited,
             connector: None,
+            depth: None,
         }
     }
 
