@@ -61,9 +61,7 @@ impl SceneSpec {
                 }
                 continue;
             };
-            let Some(drawing) = drawing_of(placeholder, seen, registry) else {
-                continue;
-            };
+            let drawing = drawing_of(placeholder, seen, registry);
             if let Some(asset) = registry.asset(&drawing) {
                 for lack in lacking(needs, asset.info()) {
                     lacks(&drawing, lack);
@@ -87,7 +85,7 @@ impl SceneSpec {
         registry: &Registry,
     ) -> Result<Vec<String>, BuildError> {
         for instance in &self.instances {
-            self.check_filled(instance, cast)?;
+            self.check_redraw(instance, cast)?;
         }
         if self
             .instances
@@ -111,24 +109,17 @@ impl SceneSpec {
                 Drawn::Placeholder(placeholder) => cast
                     .get(&placeholder.key)
                     .and_then(|fill| fill.seen(placeholder.view.as_deref()))
-                    .and_then(|seen| drawing_of(placeholder, seen, registry))
+                    .map(|seen| drawing_of(placeholder, seen, registry))
                     .ok_or_else(|| self.unfilled(instance, &placeholder.key)),
             })
             .collect()
     }
 
-    /// Fails when `cast` lacks a key `instance` stands for or fills it with a drawing its redraw
-    /// does not fit, and when its redraw states no key or no reason.
-    fn check_filled(&self, instance: &InstanceSpec, cast: &Cast) -> Result<(), BuildError> {
-        let redraw = match &instance.drawn {
-            Drawn::Scene(_) => return Ok(()),
-            Drawn::Placeholder(placeholder) => {
-                return match cast.get(&placeholder.key) {
-                    Some(_) => Ok(()),
-                    None => Err(self.unfilled(instance, &placeholder.key)),
-                };
-            }
-            Drawn::Redraw(redraw) => redraw,
+    /// Fails when `instance` is a redraw stating no key or no reason, standing for a key `cast`
+    /// lacks or not fitting its fill.
+    fn check_redraw(&self, instance: &InstanceSpec, cast: &Cast) -> Result<(), BuildError> {
+        let Drawn::Redraw(redraw) = &instance.drawn else {
+            return Ok(());
         };
         let invalid = |error| BuildError::InvalidRedraw {
             scene: self.id.clone(),
@@ -223,7 +214,7 @@ impl SceneSpec {
                     Drawn::Placeholder(placeholder) => cast
                         .get(&placeholder.key)
                         .and_then(|fill| fill.seen(placeholder.view.as_deref()))
-                        .and_then(|seen| drawing_of(placeholder, seen, registry))
+                        .map(|seen| drawing_of(placeholder, seen, registry))
                         .and_then(|drawing| named(&drawing))
                         .map_or(Act::Open, Act::Named),
                 };
@@ -237,11 +228,10 @@ impl SceneSpec {
     }
 }
 
-/// Registry name of what `placeholder` shows of `seen`, the drawing in the view it asks for,
-/// absent when that lacks the part it asks for.
-fn drawing_of(placeholder: &Placeholder, seen: &str, registry: &Registry) -> Option<String> {
+/// Registry name of what `placeholder` shows of `seen`, the drawing in the view it asks for.
+fn drawing_of(placeholder: &Placeholder, seen: &str, registry: &Registry) -> String {
     match &placeholder.part {
-        None => Some(seen.to_owned()),
+        None => seen.to_owned(),
         Some(part) => registry.part_name(seen, part),
     }
 }
@@ -306,9 +296,8 @@ impl<'s> Survey<'s> {
     fn of(&mut self, id: &str, record: impl FnOnce(&mut DrawingNeeds)) {
         match self.listed.get(id) {
             Some(Some(placeholder)) => {
-                if let Some(needs) = self.needs.placeholders.get_mut(placeholder) {
-                    record(needs);
-                }
+                let placeholders = &mut self.needs.placeholders;
+                record(placeholders.entry(placeholder.clone()).or_default());
             }
             Some(None) => {}
             None => {

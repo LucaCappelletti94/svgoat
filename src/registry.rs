@@ -78,16 +78,17 @@ impl Registry {
     }
 
     /// Registry name of part `part` of the drawing named `drawing`, itself an asset or a part of
-    /// one, absent when that drawing holds no such part.
-    pub(crate) fn part_name(&self, drawing: &str, part: &str) -> Option<String> {
-        let (name, holds) = if let Some(asset) = self.assets.get(drawing) {
-            (drawing, asset.info().part(part).is_some())
-        } else {
-            let (name, outer) = drawing.rsplit_once('/')?;
-            let info = self.assets.get(name)?.info();
-            (name, part != outer && nested(info, part, outer))
-        };
-        holds.then(|| format!("{name}/{part}"))
+    /// one. No asset has that name when the drawing holds no such part.
+    pub(crate) fn part_name(&self, drawing: &str, part: &str) -> String {
+        let whole = drawing.rsplit_once('/').filter(|(name, outer)| {
+            !self.assets.contains_key(drawing)
+                && part != *outer
+                && self
+                    .assets
+                    .get(*name)
+                    .is_some_and(|asset| nested(asset.info(), part, outer))
+        });
+        format!("{}/{part}", whole.map_or(drawing, |(name, _)| name))
     }
 
     pub(crate) fn try_asset(&self, name: &str) -> Result<Option<&dyn Asset>, AssetError> {

@@ -757,6 +757,7 @@ fn steps_that_name_nothing_of_a_drawing_need_nothing_and_unknown_ones_fail() {
         ("place-into", &["container"]),
         ("pull", &["container"]),
         ("fade", &["container"]),
+        ("light", &["container"]),
         ("hold", &[]),
     ] {
         let found = needs(animation, targets, Params::new().with("part", 1.0)).unwrap();
@@ -780,4 +781,17 @@ fn steps_that_name_nothing_of_a_drawing_need_nothing_and_unknown_ones_fail() {
             .iter()
             .eq(["solid"])
     );
+}
+
+#[test]
+fn a_display_of_the_scene_needs_nothing_of_its_drawings() {
+    let mut scene = moving(vec![container([100.0, 200.0])]);
+    let display = json!({"key": "room.temperature", "style": "lcd", "at": [50.0, 50.0]});
+    scene.displays = vec![serde_json::from_value(display).unwrap()];
+    let needs = scene.needs(&registry()).unwrap();
+    assert_eq!(
+        needs.placeholders[&"container".into()],
+        DrawingNeeds::default()
+    );
+    assert!(needs.unresolved.is_empty());
 }

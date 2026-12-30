@@ -5053,9 +5053,7 @@ impl<'a> Compositor<'a> {
     /// Drawing `asset` cut down to its part `part`, with the name the registry holds that under.
     fn part_asset(&self, asset: &str, part: &str) -> Result<(String, &'a dyn Asset), BuildError> {
         let registry = self.registry;
-        let name = registry
-            .part_name(asset, part)
-            .unwrap_or_else(|| format!("{asset}/{part}"));
+        let name = registry.part_name(asset, part);
         let cut = registry
             .try_asset(&name)
             .map_err(|error| BuildError::PartCut {
