@@ -878,7 +878,8 @@ fn mark_closures(svg: &mut Element, part: &Part, nested: &[&Part]) {
     let whole = nested
         .iter()
         .filter_map(|inner| Some((format!("part-{}", inner.name), inner.closure.as_ref()?)))
-        .filter(|(_, closure)| closure.states.is_empty());
+        .filter(|(_, closure)| closure.states.is_empty())
+        .map(|(id, closure)| (id, closure.kind));
     let states = std::iter::once(&part)
         .chain(nested)
         .filter_map(|marked| marked.closure.as_ref())
@@ -886,13 +887,14 @@ fn mark_closures(svg: &mut Element, part: &Part, nested: &[&Part]) {
             closure
                 .states
                 .iter()
-                .map(move |state| (format!("state-{state}"), closure))
+                .map(|state| (format!("state-{state}"), closure.kind))
         });
-    for (id, closure) in whole.chain(states) {
-        if let Some(group) = svg.find_mut(&id) {
-            group.set("data-closure", closure.kind.as_str());
+    let marks: BTreeMap<String, ClosureKind> = whole.chain(states).collect();
+    svg.walk_mut(&mut |element| {
+        if let Some(kind) = element.id().and_then(|id| marks.get(id)) {
+            element.set("data-closure", kind.as_str());
         }
-    }
+    });
 }
 
 /// Hides every `stump-NAME` group, which the compositor shows once part `NAME` is released.
