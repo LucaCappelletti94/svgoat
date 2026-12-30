@@ -64,8 +64,8 @@ fn builder<'a>(registry: &'a Registry, theme: &'a Theme, second: &str) -> SceneB
         theme,
     )
     .allowances(UNPACED)
-    .instance("a", "box", [60.0, 100.0])
-    .instance("b", second, [180.0, 100.0])
+    .scene("a", "box", [60.0, 100.0])
+    .scene("b", second, [180.0, 100.0])
 }
 
 fn scene(moving: bool, params: Params) -> StandardScene {
@@ -336,8 +336,8 @@ fn joined(joiner: Joiner) -> Result<StandardScene, BuildError> {
         &theme,
     )
     .allowances(UNPACED)
-    .instance_spec(InstanceSpec::new("a", "box", [60.0, 100.0]).strokes_follow_size())
-    .instance("b", "box", [180.0, 100.0])
+    .instance_spec(InstanceSpec::scene("a", "box", [60.0, 100.0]).strokes_follow_size())
+    .scene("b", "box", [180.0, 100.0])
     .step("join", &["a", "b"], 0.0, DURATION, Params::new())
     .build()
     .map(|built| built.output)

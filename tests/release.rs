@@ -56,7 +56,7 @@ fn registry() -> Registry {
 }
 
 fn stand() -> InstanceSpec {
-    InstanceSpec::new("stand", "stand", [100.0, 200.0]).scale(2.0)
+    InstanceSpec::scene("stand", "stand", [100.0, 200.0]).scale(2.0)
 }
 
 fn near(state: &InstanceState, x: f64, y: f64) -> bool {
@@ -73,7 +73,7 @@ fn a_released_instance_keeps_its_pose_and_id_and_stops_following() {
     let built = SceneBuilder::new("drop", VIEW, Duration::from_secs(2), &registry, &theme)
         .allowances(UNPACED)
         .instance_spec(stand())
-        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "tip"))
+        .instance_spec(InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("stand", "tip"))
         .step("tween", &["stand"], 0.0, 1.0, turn_arm(90.0))
         .step("release", &["tag"], 1.0, 1.0, Params::new())
         .step("tween", &["stand"], 1.0, 2.0, turn_arm(-90.0))
@@ -101,7 +101,7 @@ fn steps_after_a_release_move_the_free_instance_in_scene_units() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("carry", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(stand())
-        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
+        .instance_spec(InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
         .step("release", &["tag"], 0.5, 0.5, Params::new())
         .step(
             "move",
@@ -143,8 +143,8 @@ fn a_rider_released_from_an_axis_scaled_part_keeps_its_position() {
         .unwrap(),
     );
     let scene = SceneBuilder::new("fold", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance_spec(InstanceSpec::new("packet", "packet", [100.0, 100.0]))
-        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("packet", "corner"))
+        .instance_spec(InstanceSpec::scene("packet", "packet", [100.0, 100.0]))
+        .instance_spec(InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("packet", "corner"))
         .step(
             "tween",
             &["packet"],
@@ -176,9 +176,9 @@ fn a_rider_released_from_an_axis_scaled_part_keeps_its_position() {
 fn releasing_a_parent_keeps_its_previously_released_child_free() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("detach", VIEW, Duration::from_secs(3), &registry, &theme)
-        .instance_spec(InstanceSpec::new("base", "stand", [100.0, 200.0]))
-        .instance_spec(InstanceSpec::new("stand", "stand", [0.0, 0.0]).attach("base", "top"))
-        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
+        .instance_spec(InstanceSpec::scene("base", "stand", [100.0, 200.0]))
+        .instance_spec(InstanceSpec::scene("stand", "stand", [0.0, 0.0]).attach("base", "top"))
+        .instance_spec(InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
         .step("release", &["tag"], 1.0, 1.0, Params::new())
         .step("release", &["stand"], 1.5, 1.5, Params::new())
         .step(
@@ -219,7 +219,7 @@ fn releasing_a_part_preserves_nested_internal_pivot_and_axis_markers() {
     assert_eq!(head.part("petal").unwrap().pivot, Point::new(26.0, 10.0));
     assert!((head.part("petal").unwrap().axis - 45.0).abs() < 1e-6);
     let scene = SceneBuilder::new("snip", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance_spec(InstanceSpec::new("flower", "flower", [100.0, 200.0]))
+        .instance_spec(InstanceSpec::scene("flower", "flower", [100.0, 200.0]))
         .step(
             "release",
             &["flower"],
@@ -238,7 +238,7 @@ fn a_release_needs_a_still_parent_and_an_attached_or_part_target() {
     let (registry, theme) = (registry(), THEME.build());
     let moving = SceneBuilder::new("moving", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(stand())
-        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
+        .instance_spec(InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
         .step(
             "move",
             &["stand"],
@@ -297,9 +297,9 @@ fn a_released_part_becomes_an_instance_and_shows_its_stump() {
     let built = SceneBuilder::new("snip", VIEW, Duration::from_secs(2), &registry, &theme)
         .allowances(UNPACED)
         .instance_spec(
-            InstanceSpec::new("flower", "flower", [100.0, 200.0]).part_role("head", "accent"),
+            InstanceSpec::scene("flower", "flower", [100.0, 200.0]).part_role("head", "accent"),
         )
-        .instance_spec(InstanceSpec::new("bee", "tag", [0.0, 0.0]).attach("flower", "bee"))
+        .instance_spec(InstanceSpec::scene("bee", "tag", [0.0, 0.0]).attach("flower", "bee"))
         .step(
             "release",
             &["flower"],
@@ -335,7 +335,7 @@ fn a_released_part_becomes_an_instance_and_shows_its_stump() {
 fn a_part_release_needs_a_fresh_id() {
     let (registry, theme) = (registry(), THEME.build());
     let taken = SceneBuilder::new("snip", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance_spec(InstanceSpec::new("flower", "flower", [100.0, 200.0]))
+        .instance_spec(InstanceSpec::scene("flower", "flower", [100.0, 200.0]))
         .step(
             "release",
             &["flower"],
@@ -365,7 +365,7 @@ fn a_stump_needs_its_part() {
 fn a_continued_scene_keeps_the_released_part_and_the_free_piece() {
     let (registry, theme) = (registry(), THEME.build());
     let first = SceneBuilder::new("snip", VIEW, Duration::from_secs(2), &registry, &theme)
-        .instance_spec(InstanceSpec::new("flower", "flower", [100.0, 200.0]))
+        .instance_spec(InstanceSpec::scene("flower", "flower", [100.0, 200.0]))
         .step(
             "release",
             &["flower"],
@@ -399,7 +399,7 @@ fn a_release_names_one_known_target_a_known_part_and_text_ids() {
     let (registry, theme) = (registry(), THEME.build());
     let release = |targets: &[&str], params: Params| {
         SceneBuilder::new("bad", VIEW, Duration::from_secs(2), &registry, &theme)
-            .instance_spec(InstanceSpec::new("flower", "flower", [100.0, 200.0]))
+            .instance_spec(InstanceSpec::scene("flower", "flower", [100.0, 200.0]))
             .instance_spec(stand())
             .step("release", targets, 1.0, 1.0, params)
             .build()
@@ -440,7 +440,7 @@ fn a_state_change_or_an_overlay_under_way_blocks_a_release() {
         SceneBuilder::new("busy", VIEW, Duration::from_secs(2), &registry, &theme)
             .instance_spec(stand())
             .instance_spec(
-                InstanceSpec::new("label", "qr-label", [0.0, 0.0])
+                InstanceSpec::scene("label", "qr-label", [0.0, 0.0])
                     .attach("stand", "top")
                     .state("blank"),
             )
@@ -476,12 +476,12 @@ fn a_released_instance_keeps_its_state_parts_released_parts_and_part_roles() {
         .allowances(UNPACED)
         .instance_spec(stand())
         .instance_spec(
-            InstanceSpec::new("label", "qr-label", [0.0, 0.0])
+            InstanceSpec::scene("label", "qr-label", [0.0, 0.0])
                 .attach("stand", "top")
                 .state("blank"),
         )
         .instance_spec(
-            InstanceSpec::new("flower", "flower", [0.0, 0.0])
+            InstanceSpec::scene("flower", "flower", [0.0, 0.0])
                 .attach("stand", "tip")
                 .part_role("head", "accent")
                 .part_role("petal", "accent"),
@@ -555,7 +555,7 @@ fn a_release_from_a_collapsed_parent_stays_collapsed() {
     ] {
         let built = SceneBuilder::new("flat", VIEW, Duration::from_secs(2), &registry, &theme)
             .instance_spec(stand().pose(pose))
-            .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
+            .instance_spec(InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
             .step("release", &["tag"], 1.0, 1.0, Params::new())
             .build()
             .unwrap();
@@ -579,7 +579,7 @@ fn a_release_from_a_collapsed_parent_stays_collapsed() {
 fn a_join_that_detaches_an_instance_is_a_parent_difference() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = |attached: bool| {
-        let tag = InstanceSpec::new("tag", "tag", [100.0, 120.0]).scale(2.0);
+        let tag = InstanceSpec::scene("tag", "tag", [100.0, 120.0]).scale(2.0);
         let tag = if attached {
             InstanceSpec {
                 at: [0.0, 0.0],
@@ -612,7 +612,7 @@ fn a_join_that_detaches_an_instance_is_a_parent_difference() {
 fn release_body(registry: &Registry, asset: &str) -> Result<(), BuildError> {
     let theme = THEME.build();
     SceneBuilder::new("cut", VIEW, Duration::from_secs(1), registry, &theme)
-        .instance_spec(InstanceSpec::new("source", asset, [100.0, 100.0]))
+        .instance_spec(InstanceSpec::scene("source", asset, [100.0, 100.0]))
         .step(
             "release",
             &["source"],
@@ -727,7 +727,7 @@ fn releasing_a_part_its_asset_declares_but_never_draws_fails() {
     let stand = SvgAsset::parse(STAND).unwrap();
     registry.register_asset("ghost", Undrawn(svgoat::Asset::info(&stand).clone()));
     let built = SceneBuilder::new("ghost", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance_spec(InstanceSpec::new("ghost", "ghost", [100.0, 200.0]))
+        .instance_spec(InstanceSpec::scene("ghost", "ghost", [100.0, 200.0]))
         .step(
             "release",
             &["ghost"],
@@ -768,7 +768,7 @@ fn display_follows_instance_through_release() {
     let scene = SceneBuilder::new("label", VIEW, Duration::from_secs(2), &registry, &theme)
         .values(&values)
         .instance_spec(stand())
-        .instance_spec(InstanceSpec::new("tag", "badge", [0.0, 0.0]).attach("stand", "tip"))
+        .instance_spec(InstanceSpec::scene("tag", "badge", [0.0, 0.0]).attach("stand", "tip"))
         .step("release", &["tag"], 1.0, 1.0, Params::new())
         .display(display())
         .build()
@@ -806,7 +806,7 @@ fn display_size_independent_of_scale_source() {
     };
     let free = SceneBuilder::new("free", VIEW, Duration::from_secs(1), &registry, &theme)
         .values(&values)
-        .instance_spec(InstanceSpec::new("tag", "badge", [100.0, 100.0]).scale(2.0))
+        .instance_spec(InstanceSpec::scene("tag", "badge", [100.0, 100.0]).scale(2.0))
         .display(display())
         .build()
         .unwrap()
@@ -814,7 +814,7 @@ fn display_size_independent_of_scale_source() {
     let attached = SceneBuilder::new("attached", VIEW, Duration::from_secs(1), &registry, &theme)
         .values(&values)
         .instance_spec(stand())
-        .instance_spec(InstanceSpec::new("tag", "badge", [0.0, 0.0]).attach("stand", "top"))
+        .instance_spec(InstanceSpec::scene("tag", "badge", [0.0, 0.0]).attach("stand", "top"))
         .display(display())
         .build()
         .unwrap()
@@ -827,7 +827,7 @@ fn overlapping_moves_report_each_property_once() {
     let (registry, theme) = (registry(), THEME.build());
     let to = |x: f64, y: f64| Params::new().with("to", [x, y]);
     let built = SceneBuilder::new("busy", VIEW, Duration::from_secs(3), &registry, &theme)
-        .instance("tag", "tag", [100.0, 150.0])
+        .scene("tag", "tag", [100.0, 150.0])
         .step("move", &["tag"], 0.0, 2.0, to(200.0, 200.0))
         .step("move", &["tag"], 0.5, 2.5, to(250.0, 100.0))
         .step("move", &["tag"], 1.0, 3.0, to(300.0, 250.0))
@@ -848,8 +848,12 @@ fn overlapping_moves_report_each_property_once() {
 fn unknown_parent_asset_reported_as_such() {
     let (registry, theme) = (registry(), THEME.build());
     let error = SceneBuilder::new("orphan", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "tip"))
-        .instance_spec(InstanceSpec::new("stand", "no-such-asset", [100.0, 200.0]))
+        .instance_spec(InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("stand", "tip"))
+        .instance_spec(InstanceSpec::scene(
+            "stand",
+            "no-such-asset",
+            [100.0, 200.0],
+        ))
         .build()
         .unwrap_err();
     assert!(
@@ -879,8 +883,8 @@ fn displays_follow_repeated_containment_and_release() {
     for animation in ["contain", "place-into"] {
         let scene = SceneBuilder::new("swaps", VIEW, Duration::from_secs(4), &registry, &theme)
             .values(&values)
-            .instance("tag", "badge", [100.0, 100.0])
-            .instance("jar", "jar", [200.0, 200.0])
+            .scene("tag", "badge", [100.0, 100.0])
+            .scene("jar", "jar", [200.0, 200.0])
             .step(animation, &["tag", "jar"], 0.5, 1.0, Params::new())
             .step("release", &["tag"], 2.0, 2.0, Params::new())
             .step(animation, &["tag", "jar"], 2.5, 3.0, Params::new())
@@ -956,7 +960,7 @@ fn exit_state_omits_overlays_on_hidden_instance_copies() {
     registry.register_animation("marker", Marker);
     let scene = SceneBuilder::new("marked", VIEW, Duration::from_secs(2), &registry, &theme)
         .instance_spec(stand())
-        .instance_spec(InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
+        .instance_spec(InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("stand", "top"))
         .step("marker", &["tag"], 0.0, 0.5, Params::new())
         .step("release", &["tag"], 1.0, 1.0, Params::new())
         .build()

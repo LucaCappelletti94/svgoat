@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::Serialize;
 
+use crate::cast::{RedrawError, Unmet};
 use crate::state::{CameraState, StateDifference};
 use crate::theme::PaintError;
 
@@ -142,6 +143,12 @@ impl<T> Built<T> {
     }
 }
 
+/// `unmet` in one line.
+fn listed(unmet: &[Unmet]) -> String {
+    let unmet: Vec<String> = unmet.iter().map(ToString::to_string).collect();
+    unmet.join(", ")
+}
+
 /// A build that cannot produce output.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum BuildError {
@@ -155,6 +162,46 @@ pub enum BuildError {
         scene: String,
         /// Requested name.
         name: String,
+    },
+    /// The cast lacks a key an instance stands for.
+    #[error("scene `{scene}`: the cast fills no `{key}`, which `{instance}` stands for")]
+    Unfilled {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Key of the placeholder.
+        key: String,
+    },
+    /// The fills of the placeholders lack something the scene needs of them.
+    #[error("scene `{scene}`: {}", listed(unmet))]
+    UnmetNeeds {
+        /// Scene id.
+        scene: String,
+        /// Everything missing, over all placeholders.
+        unmet: Vec<Unmet>,
+    },
+    /// A redraw stands for a placeholder whose fill it is no true picture of.
+    #[error("scene `{scene}`: redraw `{instance}` does not fit `{drawing}`, which fills `{key}`")]
+    UnfitRedraw {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Key of the placeholder.
+        key: String,
+        /// Registry name of its fill.
+        drawing: String,
+    },
+    /// A redraw does not state what it must.
+    #[error("scene `{scene}`: redraw `{instance}` {error}")]
+    InvalidRedraw {
+        /// Scene id.
+        scene: String,
+        /// Instance id.
+        instance: String,
+        /// Why.
+        error: RedrawError,
     },
     /// No animation is registered under the name.
     #[error("scene `{scene}`: unknown animation `{name}`")]

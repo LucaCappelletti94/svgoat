@@ -87,8 +87,10 @@ impl Animation for Motion {
             Self::Shake => return subject_with_part(params),
             Self::Pour => {
                 return Requirements::exactly(vec![
-                    TargetReq::new("source").anchor("mouth"),
-                    TargetReq::new("destination").anchor("mouth"),
+                    TargetReq::new("source").anchor("mouth").part(LIQUID_PART),
+                    TargetReq::new("destination")
+                        .anchor("mouth")
+                        .part(LIQUID_PART),
                 ]);
             }
             Self::Draw | Self::Expel => TargetReq::new("tool").anchor("tip").part(LIQUID_PART),

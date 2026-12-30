@@ -1,7 +1,7 @@
 //! Animations written as data, inner steps over named roles timed in beats, which the compositor
 //! expands into scene steps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -56,9 +56,29 @@ fn is_empty(params: &Params) -> bool {
     params.0.is_empty()
 }
 
+/// The act of the drawing of an instance.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Act<'a> {
+    /// The animation of this name.
+    Named(&'a str),
+    /// The drawing names none.
+    Absent,
+    /// No drawing is known yet.
+    Open,
+}
+
+/// What the steps of a scene stand for.
+pub(crate) struct Expanded {
+    /// Scene steps, each with the index of the scene step it comes from.
+    pub(crate) steps: Vec<(usize, StepSpec)>,
+    /// Instances whose open act a composite plays.
+    pub(crate) open: BTreeSet<String>,
+}
+
 /// Scene steps that `steps` of scene `scene` stand for, each with the index of the scene step it
 /// comes from, every composite expanded, every `act:ROLE` animation replaced by the act `acts`
-/// gives the instance bound to `ROLE`, and every `mark:NAME` value replaced by mark `NAME`.
+/// gives the instance bound to `ROLE`, the step left out where that act is open, and every
+/// `mark:NAME` value replaced by mark `NAME`.
 ///
 /// # Errors
 /// Returns [`BuildError::Composite`] for a composite that calls itself, has no positive length,
@@ -73,8 +93,8 @@ pub(crate) fn expand(
     steps: &[StepSpec],
     registry: &Registry,
     marks: &BTreeMap<String, [f64; 2]>,
-    acts: &BTreeMap<&str, Option<&str>>,
-) -> Result<Vec<(usize, StepSpec)>, BuildError> {
+    acts: &BTreeMap<&str, Act<'_>>,
+) -> Result<Expanded, BuildError> {
     let mut expansion = Expansion {
         scene,
         duration,
@@ -82,7 +102,10 @@ pub(crate) fn expand(
         registry,
         marks,
         acts,
-        out: Vec::with_capacity(steps.len()),
+        out: Expanded {
+            steps: Vec::with_capacity(steps.len()),
+            open: BTreeSet::new(),
+        },
     };
     for (index, step) in steps.iter().enumerate() {
         expansion.index = index;
@@ -100,8 +123,8 @@ struct Expansion<'a> {
     registry: &'a Registry,
     marks: &'a BTreeMap<String, [f64; 2]>,
     /// Act each instance's drawing names, by instance id.
-    acts: &'a BTreeMap<&'a str, Option<&'a str>>,
-    out: Vec<(usize, StepSpec)>,
+    acts: &'a BTreeMap<&'a str, Act<'a>>,
+    out: Expanded,
 }
 
 impl Expansion<'_> {
@@ -128,7 +151,9 @@ impl Expansion<'_> {
         }
         let Some(composite) = self.registry.composite(&step.animation) else {
             let params = self.marked(&step.params)?;
-            self.out.push((self.index, StepSpec { params, ..step }));
+            self.out
+                .steps
+                .push((self.index, StepSpec { params, ..step }));
             return Ok(());
         };
         let name = step.animation.as_str();
@@ -173,7 +198,14 @@ impl Expansion<'_> {
                 params.0.insert(key.clone(), value);
             }
             let animation = match inner.animation.strip_prefix(ACT) {
-                Some(role) => self.act(name, self.bound(name, composite, &step.targets, role)?)?,
+                Some(role) => {
+                    let instance = self.bound(name, composite, &step.targets, role)?;
+                    let Some(act) = self.act(name, instance)? else {
+                        self.out.open.insert(instance.clone());
+                        continue;
+                    };
+                    act
+                }
                 None => inner.animation.clone(),
             };
             let inner = StepSpec {
@@ -213,14 +245,16 @@ impl Expansion<'_> {
             .ok_or_else(|| self.fail(name, CompositeError::UnknownRole(role.to_owned())))
     }
 
-    /// The act the drawing of `instance`, bound in composite `name`, names.
-    fn act(&self, name: &str, instance: &str) -> Result<String, BuildError> {
-        self.acts
-            .get(instance)
-            .copied()
-            .flatten()
-            .map(str::to_owned)
-            .ok_or_else(|| self.fail(name, CompositeError::NoAct(instance.to_owned())))
+    /// The act the drawing of `instance`, bound in composite `name`, names, `None` where it is
+    /// open.
+    fn act(&self, name: &str, instance: &str) -> Result<Option<String>, BuildError> {
+        match self.acts.get(instance) {
+            Some(Act::Named(act)) => Ok(Some((*act).to_owned())),
+            Some(Act::Open) => Ok(None),
+            Some(Act::Absent) | None => {
+                Err(self.fail(name, CompositeError::NoAct(instance.to_owned())))
+            }
+        }
     }
 
     /// `params` with every `mark:NAME` value replaced by the point of mark `NAME`.

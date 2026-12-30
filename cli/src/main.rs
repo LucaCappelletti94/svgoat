@@ -18,9 +18,9 @@ use svgoat::state::CameraState;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::time::Easing;
 use svgoat::{
-    CameraMove, Composite, Diagnostic, Dissolve, Fade, FadeOut, Join, Light, MoveFade, MoveFadeOut,
-    Reframe, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence, SequenceBuilder,
-    Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
+    CameraMove, Cast, Composite, Diagnostic, Dissolve, Fade, FadeOut, Join, Light, MoveFade,
+    MoveFadeOut, Reframe, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence,
+    SequenceBuilder, Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
 };
 
 /// Width of the frames compared at a seam.
@@ -79,6 +79,8 @@ struct ProjectFile {
     title: Option<String>,
     theme: PathBuf,
     values: Option<PathBuf>,
+    /// What fills the placeholders of its scenes.
+    cast: Option<PathBuf>,
     assets: Option<PathBuf>,
     animations: Option<PathBuf>,
     scenes: PathBuf,
@@ -409,6 +411,7 @@ struct Project {
     title: String,
     theme: Theme,
     values: Values,
+    cast: Cast,
     registry: Registry,
     scenes: Vec<SceneSpec>,
     playlists: Vec<PlaylistSpec>,
@@ -421,6 +424,10 @@ fn load(project_path: &Path) -> Result<Project, CliError> {
     let values = match &project.values {
         Some(path) => parse_toml(&base.join(path))?,
         None => Values::new(),
+    };
+    let cast = match &project.cast {
+        Some(path) => parse_toml(&base.join(path))?,
+        None => Cast::new(),
     };
     let mut registry = Registry::standard();
     if let Some(directory) = &project.assets {
@@ -457,6 +464,7 @@ fn load(project_path: &Path) -> Result<Project, CliError> {
         title: project.title.unwrap_or_else(|| "svgoat".to_owned()),
         theme,
         values,
+        cast,
         registry,
         scenes,
         playlists,
@@ -527,7 +535,8 @@ fn compile(project_path: &Path) -> Result<Compiled, CliError> {
     let mut scenes: BTreeMap<String, Arc<StandardScene>> = BTreeMap::new();
     for spec in build_order(&project.scenes)? {
         let mut builder = SceneBuilder::from_spec(spec.clone(), &project.registry, &project.theme)
-            .values(&project.values);
+            .values(&project.values)
+            .cast(&project.cast);
         if let Some(continues) = &spec.continues {
             let Some(previous) = scenes.get(continues) else {
                 eprintln!(

@@ -93,7 +93,7 @@ fn filled(registry: &Registry, id: &str, asset: &str, at: [f64; 2]) -> InstanceS
         .asset(asset)
         .into_iter()
         .flat_map(|asset| &asset.info().slots)
-        .fold(InstanceSpec::new(id, asset, at), |instance, slot| {
+        .fold(InstanceSpec::scene(id, asset, at), |instance, slot| {
             instance.slot(slot, "fluid")
         })
 }
@@ -101,7 +101,7 @@ fn filled(registry: &Registry, id: &str, asset: &str, at: [f64; 2]) -> InstanceS
 /// Adds the brackets of [`CORNERS`], which enter and leave the frame when `roaming`.
 fn bracketed(builder: SceneBuilder<'_>, roaming: bool) -> SceneBuilder<'_> {
     CORNERS.iter().fold(builder, |builder, (id, at)| {
-        let bracket = InstanceSpec::new(*id, "scan-bracket", *at).scale(2.0);
+        let bracket = InstanceSpec::scene(*id, "scan-bracket", *at).scale(2.0);
         builder.instance_spec(if roaming {
             bracket.enters().exits()
         } else {
@@ -141,7 +141,7 @@ fn arranged(
                 builder
                     .instance_spec(filled(registry, "tube", "tube", at).scale(scale))
                     .instance_spec(
-                        InstanceSpec::new(
+                        InstanceSpec::scene(
                             "cap",
                             "screw-cap",
                             [
@@ -162,9 +162,11 @@ fn arranged(
         "read-code" => (
             bracketed(
                 builder
-                    .instance_spec(InstanceSpec::new("code", "qr-label", [200.0, 150.0]).scale(5.0))
                     .instance_spec(
-                        InstanceSpec::new("line", "scan-line", [200.0, 112.0]).scale(2.5),
+                        InstanceSpec::scene("code", "qr-label", [200.0, 150.0]).scale(5.0),
+                    )
+                    .instance_spec(
+                        InstanceSpec::scene("line", "scan-line", [200.0, 112.0]).scale(2.5),
                     ),
                 false,
             ),
@@ -181,7 +183,7 @@ fn arranged(
         "connect" => (
             builder
                 .instance_spec(filled(registry, "source", "tube", [100.0, 250.0]))
-                .instance_spec(InstanceSpec::new("bend", "glint", [200.0, 70.0]))
+                .instance_spec(InstanceSpec::scene("bend", "glint", [200.0, 70.0]))
                 .instance_spec(filled(registry, "sink", "tube", [300.0, 250.0]))
                 .step(
                     "tween",
@@ -219,14 +221,14 @@ fn cleaning<'a>(
     Some(match name {
         "wet" => (
             builder
-                .instance_spec(InstanceSpec::new("tissue", "tissue", [200.0, 250.0]).scale(2.0))
+                .instance_spec(InstanceSpec::scene("tissue", "tissue", [200.0, 250.0]).scale(2.0))
                 .instance_spec(
                     filled(registry, "bottle", "bottle", [222.0, 120.0])
                         .enters()
                         .exits(),
                 )
-                .instance_spec(InstanceSpec::new("drop-0", "drop", [186.0, 50.0]).scale(1.5))
-                .instance_spec(InstanceSpec::new("drop-1", "drop", [186.0, 50.0]).scale(1.5)),
+                .instance_spec(InstanceSpec::scene("drop-0", "drop", [186.0, 50.0]).scale(1.5))
+                .instance_spec(InstanceSpec::scene("drop-1", "drop", [186.0, 50.0]).scale(1.5)),
             &["bottle", "tissue", "drop-0", "drop-1"],
             Params::new()
                 .with("from", [140.0, -140.0])
@@ -235,22 +237,23 @@ fn cleaning<'a>(
             WHOLE,
         ),
         "fold" => (
-            builder.instance_spec(InstanceSpec::new("tissue", "tissue", [200.0, 230.0]).scale(3.0)),
+            builder
+                .instance_spec(InstanceSpec::scene("tissue", "tissue", [200.0, 230.0]).scale(3.0)),
             &["tissue"],
             Params::new().with("part", "flap"),
             (0.6, 1.4),
         ),
         "wipe" => (
             builder
-                .instance_spec(InstanceSpec::new("box", "box", [200.0, 280.0]).scale(1.5))
-                .instance_spec(InstanceSpec::new("tissue", "tissue", [250.0, 200.0]).scale(1.2)),
+                .instance_spec(InstanceSpec::scene("box", "box", [200.0, 280.0]).scale(1.5))
+                .instance_spec(InstanceSpec::scene("tissue", "tissue", [250.0, 200.0]).scale(1.2)),
             &["tissue", "box"],
             Params::new().with("stroke", [-100.0, 0.0]),
             WHOLE,
         ),
         "toss" => (
             builder.instance_spec(
-                InstanceSpec::new("tissue", "tissue", [140.0, 200.0])
+                InstanceSpec::scene("tissue", "tissue", [140.0, 200.0])
                     .scale(2.0)
                     .exits(),
             ),
@@ -265,9 +268,9 @@ fn cleaning<'a>(
         "twinkle" => (
             builder
                 .instance_spec(filled(registry, "vial", "vial", [200.0, 260.0]).scale(1.5))
-                .instance_spec(InstanceSpec::new("glint-0", "glint", [150.0, 120.0]).scale(3.0))
-                .instance_spec(InstanceSpec::new("glint-1", "glint", [250.0, 100.0]).scale(2.0))
-                .instance_spec(InstanceSpec::new("glint-2", "glint", [265.0, 190.0]).scale(1.5)),
+                .instance_spec(InstanceSpec::scene("glint-0", "glint", [150.0, 120.0]).scale(3.0))
+                .instance_spec(InstanceSpec::scene("glint-1", "glint", [250.0, 100.0]).scale(2.0))
+                .instance_spec(InstanceSpec::scene("glint-2", "glint", [265.0, 190.0]).scale(1.5)),
             &["glint-0", "glint-1", "glint-2"],
             Params::new(),
             WHOLE,
@@ -280,8 +283,8 @@ fn cleaning<'a>(
 fn cutting(builder: SceneBuilder<'_>) -> Arrangement<'_> {
     (
         builder
-            .instance_spec(InstanceSpec::new("tissue", "tissue", [150.0, 260.0]).scale(2.0))
-            .instance_spec(InstanceSpec::new("scalpel", "scalpel", [260.0, 60.0]).scale(1.5)),
+            .instance_spec(InstanceSpec::scene("tissue", "tissue", [150.0, 260.0]).scale(2.0))
+            .instance_spec(InstanceSpec::scene("scalpel", "scalpel", [260.0, 60.0]).scale(1.5)),
         &["scalpel"],
         Params::new()
             .with("reach", [-70.0, 130.0])
@@ -309,7 +312,7 @@ fn photographic<'a>(
         )
     };
     let dial = |builder: SceneBuilder<'a>, id: &str, across: f64| {
-        builder.instance_spec(InstanceSpec::new(id, "dial", [across, 150.0]).scale(3.0))
+        builder.instance_spec(InstanceSpec::scene(id, "dial", [across, 150.0]).scale(3.0))
     };
     Some(match name {
         "frame" => (
@@ -321,7 +324,7 @@ fn photographic<'a>(
         "focus" => (framed(builder, false), &BRACKETS, Params::new(), WHOLE),
         "shutter" => (
             framed(builder, false)
-                .instance_spec(InstanceSpec::new("glint", "glint", [234.0, 116.0]).scale(2.0))
+                .instance_spec(InstanceSpec::scene("glint", "glint", [234.0, 116.0]).scale(2.0))
                 .step("focus", &BRACKETS, 0.1, 2.9, Params::new()),
             &[
                 "glint",
@@ -334,8 +337,9 @@ fn photographic<'a>(
             (0.8, 1.9),
         ),
         "print" => (
-            builder
-                .instance_spec(InstanceSpec::new("card", "photo-card", [250.0, 200.0]).scale(2.0)),
+            builder.instance_spec(
+                InstanceSpec::scene("card", "photo-card", [250.0, 200.0]).scale(2.0),
+            ),
             &["card"],
             Params::new().with("from", [-110.0, -120.0]),
             WHOLE,
@@ -443,11 +447,13 @@ fn demo(
             && let Some(host_asset) = registry.asset(host)
         {
             builder = builder.instance_spec(
-                InstanceSpec::new("host", *host, [horizontal, 235.0]).scale(demo_scale(host_asset)),
+                InstanceSpec::scene("host", *host, [horizontal, 235.0])
+                    .scale(demo_scale(host_asset)),
             );
-            InstanceSpec::new(&identifier, asset_name, [0.0, 0.0]).attach("host", *anchor)
+            InstanceSpec::scene(&identifier, asset_name, [0.0, 0.0]).attach("host", *anchor)
         } else {
-            InstanceSpec::new(&identifier, asset_name, [horizontal, 235.0]).scale(demo_scale(asset))
+            InstanceSpec::scene(&identifier, asset_name, [horizontal, 235.0])
+                .scale(demo_scale(asset))
         };
         for slot in &asset.info().slots {
             instance = instance.slot(slot, "fluid");
@@ -501,7 +507,7 @@ fn plant_cut(theme: &Theme) -> Result<Built<StandardScene>, Error> {
     );
     let scene = SceneBuilder::new("plant-cut", VIEW, Duration::from_secs(4), &registry, theme)
         .instance_spec(
-            InstanceSpec::new("plant", "plant", [160.0, 280.0]).mechanics(
+            InstanceSpec::scene("plant", "plant", [160.0, 280.0]).mechanics(
                 svgoat::Mechanics::default()
                     .damping(0.15)
                     .hinge("leaf", svgoat::Hinge::new(2.0))
@@ -509,7 +515,7 @@ fn plant_cut(theme: &Theme) -> Result<Built<StandardScene>, Error> {
             ),
         )
         .instance_spec(
-            InstanceSpec::new("dish", "dish", [250.0, 270.0])
+            InstanceSpec::scene("dish", "dish", [250.0, 270.0])
                 .mechanics(svgoat::Mechanics::default().hold(svgoat::Hold::new(5.0, 0.3))),
         )
         .step(
@@ -544,13 +550,13 @@ fn powder_tip(theme: &Theme) -> Result<Built<StandardScene>, Error> {
     );
     let scene = SceneBuilder::new("powder-tip", VIEW, Duration::from_secs(4), &registry, theme)
         .instance_spec(
-            InstanceSpec::new("beaker", "beaker", [200.0, 280.0])
+            InstanceSpec::scene("beaker", "beaker", [200.0, 280.0])
                 .scale(2.0)
                 .slot("liquid", "paper")
                 .mechanics(svgoat::Mechanics::default()),
         )
         .instance_spec(
-            InstanceSpec::new("powder", "powder", [0.0, 0.0])
+            InstanceSpec::scene("powder", "powder", [0.0, 0.0])
                 .grains(svgoat::Grains::new(800))
                 .inside("beaker")
                 .mechanics(svgoat::Mechanics::default()),
@@ -622,7 +628,7 @@ fn main() -> Result<(), Error> {
         synthetic.register_asset("block", svgoat::SvgAsset::parse(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect x="2" y="2" width="76" height="76" rx="8" fill="slot:body" stroke="role:ink" stroke-width="2"/></svg>"#)?);
         let make_scene = |identifier: &str, horizontal: f64| {
             let instance =
-                InstanceSpec::new("subject", "block", [horizontal, 220.0]).slot("body", "fluid");
+                InstanceSpec::scene("subject", "block", [horizontal, 220.0]).slot("body", "fluid");
             SceneBuilder::new(identifier, VIEW, Duration::from_secs(2), &synthetic, &theme)
                 .instance_spec(instance)
                 .build()

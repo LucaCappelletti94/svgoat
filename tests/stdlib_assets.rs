@@ -130,7 +130,7 @@ fn standard_assets_compose_in_every_state() {
         let variants =
             std::iter::once(None).chain(states.iter().map(|state| Some((*state).to_owned())));
         for state in variants {
-            let mut instance = InstanceSpec::new("subject", name, [350.0, 200.0]);
+            let mut instance = InstanceSpec::scene("subject", name, [350.0, 200.0]);
             instance.state = state;
             for slot in &information.slots {
                 instance = instance.slot(slot, "sample");
@@ -165,7 +165,7 @@ fn moving_tube_reshapes_its_liquid() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("tube", "tube", [60.0, 150.0])
+        InstanceSpec::scene("tube", "tube", [60.0, 150.0])
             .slot("liquid", "sample")
             .slot("powder", "sample")
             .slot("solid", "sample")

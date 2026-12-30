@@ -43,7 +43,7 @@ fn planted(
     steps: &[(&str, &[&str], f64, f64, Params)],
 ) -> Result<Built<StandardScene>, BuildError> {
     planted_as(
-        InstanceSpec::new("plant", "plant", [120.0, 220.0]).mechanics(mechanics),
+        InstanceSpec::scene("plant", "plant", [120.0, 220.0]).mechanics(mechanics),
         seconds,
         steps,
     )
@@ -157,7 +157,7 @@ fn fallen(mechanics: Mechanics) -> f64 {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("load", "load", [200.0, 40.0]).mechanics(mechanics))
+    .instance_spec(InstanceSpec::scene("load", "load", [200.0, 40.0]).mechanics(mechanics))
     .step("release", &["load"], 0.0, 0.0, Params::new())
     .build()
     .expect("The scene builds.");
@@ -270,7 +270,7 @@ fn a_hardening_stem_spreads_its_new_set_along_itself_where_a_perfectly_plastic_o
 /// The outline of the stem in the scene at the start, on the plant started in `bodies`.
 fn stem_outline(bodies: Bodies) -> Vec<Point> {
     let built = planted_as(
-        InstanceSpec::new("plant", "plant", [120.0, 220.0])
+        InstanceSpec::scene("plant", "plant", [120.0, 220.0])
             .mechanics(hinged())
             .bodies(bodies),
         1,
@@ -324,7 +324,7 @@ fn a_stem_started_with_a_set_at_its_foot_keeps_its_foot_where_it_is_drawn() {
 fn a_stem_started_with_a_set_turns_its_outline_evenly_over_whole_segments() {
     let outline = |bodies: Bodies| {
         let built = planted_as(
-            InstanceSpec::new("plant", "plant", [120.0, 220.0])
+            InstanceSpec::scene("plant", "plant", [120.0, 220.0])
                 .mechanics(hinged())
                 .bodies(bodies),
             1,
@@ -398,7 +398,7 @@ fn a_load_started_turned_swings_back_from_there() {
         ..Bodies::default()
     };
     let built = planted_as(
-        InstanceSpec::new("plant", "plant", [120.0, 220.0])
+        InstanceSpec::scene("plant", "plant", [120.0, 220.0])
             .mechanics(hinged())
             .bodies(turned),
         2,
@@ -422,7 +422,7 @@ fn a_start_naming_a_joint_the_plant_lacks_fails_the_build() {
     };
     let error = refused_mechanics(
         planted_as(
-            InstanceSpec::new("plant", "plant", [120.0, 220.0])
+            InstanceSpec::scene("plant", "plant", [120.0, 220.0])
                 .mechanics(hinged())
                 .bodies(bodies),
             1,
@@ -488,7 +488,7 @@ fn releasing_a_plant_that_starts_free_fails_the_build() {
         &[("release", &["plant"], 0.2, 0.2, Params::new())];
     let error = refused_mechanics(
         planted_as(
-            InstanceSpec::new("plant", "plant", [120.0, 220.0])
+            InstanceSpec::scene("plant", "plant", [120.0, 220.0])
                 .mechanics(hinged())
                 .bodies(Bodies {
                     free: true,
@@ -546,7 +546,7 @@ fn wind_naming_no_instance_fails_the_build() {
 #[test]
 fn wind_on_an_instance_without_mechanics_fails_the_build() {
     let message = wind_refusal(planted_as(
-        InstanceSpec::new("plant", "plant", [120.0, 220.0]),
+        InstanceSpec::scene("plant", "plant", [120.0, 220.0]),
         1,
         &[(
             "wind",
@@ -567,7 +567,7 @@ fn a_modelled_part_keyed_by_the_instance_or_a_step_fails_the_build() {
     };
     let keyed = refused_mechanics(
         planted_as(
-            InstanceSpec::new("plant", "plant", [120.0, 220.0])
+            InstanceSpec::scene("plant", "plant", [120.0, 220.0])
                 .mechanics(hinged())
                 .part("branch", bent),
             1,
@@ -608,7 +608,7 @@ fn beaker_scene(
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("beaker", "beaker", [200.0, 280.0]).scale(2.0))
+    .instance_spec(InstanceSpec::scene("beaker", "beaker", [200.0, 280.0]).scale(2.0))
     .instance_spec(load);
     for (animation, targets, start, end, params) in steps {
         builder = builder.step(*animation, targets, *start, *end, params.clone());
@@ -620,7 +620,7 @@ fn beaker_scene(
 fn a_modelled_disc_drawn_inside_a_beaker_fails_the_build() {
     let error = refused_mechanics(
         beaker_scene(
-            InstanceSpec::new("load", "load", [200.0, 250.0])
+            InstanceSpec::scene("load", "load", [200.0, 250.0])
                 .inside("beaker")
                 .mechanics(Mechanics::default()),
             &[],
@@ -634,7 +634,7 @@ fn a_modelled_disc_drawn_inside_a_beaker_fails_the_build() {
 fn a_step_putting_a_modelled_disc_into_a_beaker_fails_the_build() {
     let error = refused_mechanics(
         beaker_scene(
-            InstanceSpec::new("load", "load", [80.0, 100.0]).mechanics(Mechanics::default()),
+            InstanceSpec::scene("load", "load", [80.0, 100.0]).mechanics(Mechanics::default()),
             &[("contain", &["load", "beaker"], 0.2, 1.0, Params::new())],
         ),
         "load",

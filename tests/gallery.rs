@@ -557,7 +557,7 @@ fn seamed_gallery_previews_hold_and_fade_with_isolated_ids() {
         &registry,
         &theme,
     )
-    .instance_spec(svgoat::InstanceSpec::new("jar", "jar", [100.0, 250.0]))
+    .instance_spec(svgoat::InstanceSpec::scene("jar", "jar", [100.0, 250.0]))
     .step(
         "move",
         &["jar"],

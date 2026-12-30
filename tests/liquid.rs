@@ -17,7 +17,7 @@ const THEME: ThemeFixture = ThemeFixture {
 };
 
 fn bottle(full: f64) -> InstanceSpec {
-    InstanceSpec::new("bottle", "bottle", [120.0, 210.0])
+    InstanceSpec::scene("bottle", "bottle", [120.0, 210.0])
         .scale(1.8)
         .slot("liquid", "liquid")
         .part(
@@ -129,7 +129,7 @@ fn tray_scene(name: &str, drawing: &str, instance: InstanceSpec) -> Built<Standa
 
 /// Places a bottle with the liquid slot filled.
 fn bottle_instance(name: &str) -> InstanceSpec {
-    InstanceSpec::new("bottle", name, [120.0, 210.0]).slot("liquid", "liquid")
+    InstanceSpec::scene("bottle", name, [120.0, 210.0]).slot("liquid", "liquid")
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn a_shallow_liquid_turned_over_fast_draws_no_more_between_keys_than_it_holds() 
         SvgAsset::parse(BEAKER).expect("The beaker parses."),
     );
     let theme = THEME.build();
-    let beaker = InstanceSpec::new("beaker", "beaker", [120.0, 120.0])
+    let beaker = InstanceSpec::scene("beaker", "beaker", [120.0, 120.0])
         .part(
             "liquid",
             PartState {
@@ -512,8 +512,8 @@ fn a_bottle_poured_empty_lies_still() {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("bottle", "bottle", [60.0, 210.0]).slot("liquid", "liquid"))
-    .instance_spec(InstanceSpec::new("beaker", "beaker", [190.0, 210.0]).slot("liquid", "liquid"))
+    .instance_spec(InstanceSpec::scene("bottle", "bottle", [60.0, 210.0]).slot("liquid", "liquid"))
+    .instance_spec(InstanceSpec::scene("beaker", "beaker", [190.0, 210.0]).slot("liquid", "liquid"))
     .step(
         "pour",
         &["bottle", "beaker"],

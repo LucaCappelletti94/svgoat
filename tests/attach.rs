@@ -34,11 +34,11 @@ fn registry() -> Registry {
 }
 
 fn stand() -> InstanceSpec {
-    InstanceSpec::new("stand", "stand", [100.0, 200.0]).scale(2.0)
+    InstanceSpec::scene("stand", "stand", [100.0, 200.0]).scale(2.0)
 }
 
 fn tag(anchor: &str, at: [f64; 2]) -> InstanceSpec {
-    InstanceSpec::new("tag", "tag", at).attach("stand", anchor)
+    InstanceSpec::scene("tag", "tag", at).attach("stand", anchor)
 }
 
 fn near(state: &InstanceState, x: f64, y: f64) -> bool {
@@ -132,7 +132,7 @@ fn attachment_needs_a_known_parent_and_anchor_and_no_cycle() {
             .build()
     };
     assert!(matches!(
-        build(vec![InstanceSpec::new("tag", "tag", [0.0, 0.0]).attach("nobody", "top")]),
+        build(vec![InstanceSpec::scene("tag", "tag", [0.0, 0.0]).attach("nobody", "top")]),
         Err(BuildError::UnknownInstance { name, .. }) if name == "nobody"
     ));
     assert!(matches!(
@@ -141,8 +141,8 @@ fn attachment_needs_a_known_parent_and_anchor_and_no_cycle() {
     ));
     assert!(matches!(
         build(vec![
-            InstanceSpec::new("first", "tag", [0.0, 0.0]).attach("second", "hook"),
-            InstanceSpec::new("second", "tag", [0.0, 0.0]).attach("first", "hook"),
+            InstanceSpec::scene("first", "tag", [0.0, 0.0]).attach("second", "hook"),
+            InstanceSpec::scene("second", "tag", [0.0, 0.0]).attach("first", "hook"),
         ]),
         Err(BuildError::AttachmentCycle { .. })
     ));
@@ -230,7 +230,7 @@ fn played(motion: &str, attached: bool) -> svgoat::scene::StandardScene {
     let builder = if attached {
         builder.instance_spec(tag("top", [5.0, 0.0]))
     } else {
-        builder.instance_spec(InstanceSpec::new("tag", "tag", [110.0, 120.0]).scale(2.0))
+        builder.instance_spec(InstanceSpec::scene("tag", "tag", [110.0, 120.0]).scale(2.0))
     };
     builder
         .step(motion, &["tag"], 0.5, 3.5, Params::new())

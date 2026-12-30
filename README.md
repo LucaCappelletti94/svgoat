@@ -30,7 +30,7 @@ let theme = Theme::new(ThemeSpec {
 
 let built = SceneBuilder::new("s1", Rect::new(0.0, 0.0, 400.0, 300.0), Duration::from_secs(3), &registry, &theme)
     .caption("S1", "The jar moves right")
-    .instance_spec(InstanceSpec::new("jar", "jar", [100.0, 250.0]).slot("content", "fluid"))
+    .instance_spec(InstanceSpec::scene("jar", "jar", [100.0, 250.0]).slot("content", "fluid"))
     .step("move", &["jar"], 0.5, 2.5, Params::new().with("to", [300.0, 250.0]))
     .build()?;
 assert!(built.diagnostics.is_empty());
@@ -47,6 +47,7 @@ assert!(svg.as_str().contains("@keyframes"));
 - **Grains** heap, flow and give way as one instance whose asset draws one grain and which states [`Grains`], loose or `inside` a container that states [`Mechanics`]. The mass may state [`Mechanics`] of its own grains. Grains under 2 scene units in radius lying in their container are drawn as one powder clipped to its inside, and an `add-grains` step adds `count` grains around the point `at`. A solid a liquid carries whose [`liquid::Uptake`] names the mass takes up the grains the liquid covers while it is stirred, tinting it by its [`liquid::Extract`].
 - **Lights** are directions or points a scene lists in [`SceneSpec::lights`], or `anchor-light` markers a drawing carries, shining while their state shows. A drawing marks its shine with a `shine` or `shine-NAME` element and its shaded side with `shade`, and each slides along the outline of its body to face the lights however the body turns, mirrors, bends or pours. A `light` step moves or dims a light, and a join between scenes whose lights differ fades.
 - **Scenes** declare their entry and exit states. [`SequenceBuilder`] chains scenes, inserting a fade and a warning where one scene's last frame differs from the next one's first.
+- **Casts** let one scene play with other drawings. An instance is a [`Placeholder`] that a [`Cast`] fills, a [`Redraw`] of the scene's own standing for placeholders, or a scene drawing. [`SceneSpec::needs`] lists what a fill must offer, and a build whose fills lack any of it fails naming all of it.
 - **Themes** run a colour-blind check (CIEDE2000 under simulated protanopia, deuteranopia and tritanopia) when built. An inlined SVG takes its role colours from the page's `--svgoat-ROLE` CSS variables, falling back to the theme's, and every id, class and keyframe it carries starts with `RenderCtx::prefix` and the scene id. A render names every element its timeline animates (instances, moving parts, states, overlays, the camera) with that prefix and the track's key, and drops every other id unless something in the file points to it.
 
 The `svgoat` command line tool (`cli/`) compiles a project of scene files into scenes, playlists, storyboards and `manifest.json`, checks that joined scenes meet pixel for pixel, and writes PNG frames (`cargo run --release -p svgoat-cli -- build examples/project/project.toml out`). The WebAssembly player (`player/`) plays playlists with controls, and the gallery generator builds the [engine gallery](https://lucacappelletti94.github.io/svgoat/).

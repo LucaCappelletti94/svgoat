@@ -84,14 +84,14 @@ fn turned(
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("bottle", "bottle", at)
+        InstanceSpec::scene("bottle", "bottle", at)
             .scale(scale)
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     );
     match cap {
         Some(cap) => builder
-            .instance_spec(InstanceSpec::new("cap", cap, [0.0, 0.0]).attach("bottle", "mouth")),
+            .instance_spec(InstanceSpec::scene("cap", cap, [0.0, 0.0]).attach("bottle", "mouth")),
         None => builder,
     }
     .step(
@@ -120,12 +120,12 @@ fn poured(tub: f64, held: f64, seconds: f64) -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("flask", "flask", [70.0, 120.0])
+        InstanceSpec::scene("flask", "flask", [70.0, 120.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [tub, 235.0])
+        InstanceSpec::scene("tub", "tub", [tub, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(held)),
     )
@@ -302,15 +302,15 @@ fn released_over_tub(release: Option<f64>) -> f64 {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("holder", "holder", [70.0, 60.0]))
+    .instance_spec(InstanceSpec::scene("holder", "holder", [70.0, 60.0]))
     .instance_spec(
-        InstanceSpec::new("flask", "flask", [0.0, 70.0])
+        InstanceSpec::scene("flask", "flask", [0.0, 70.0])
             .attach("holder", "grip")
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [140.0, 235.0])
+        InstanceSpec::scene("tub", "tub", [140.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -340,16 +340,16 @@ fn released_while_filled(release: Option<f64>) -> f64 {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("holder", "holder", [70.0, 60.0]))
+    .instance_spec(InstanceSpec::scene("holder", "holder", [70.0, 60.0]))
     .instance_spec(
-        InstanceSpec::new("flask", "flask", [0.0, 70.0])
+        InstanceSpec::scene("flask", "flask", [0.0, 70.0])
             .attach("holder", "grip")
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
-    .instance_spec(InstanceSpec::new("stand", "holder", [140.0, 240.0]))
+    .instance_spec(InstanceSpec::scene("stand", "holder", [140.0, 240.0]))
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [0.0, 5.0])
+        InstanceSpec::scene("tub", "tub", [0.0, 5.0])
             .attach("stand", "grip")
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
@@ -410,7 +410,7 @@ fn a_full_container_without_a_mouth_loses_nothing_when_shaken() {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("sealed", "sealed", [120.0, 200.0]).slot("liquid", "liquid"))
+    .instance_spec(InstanceSpec::scene("sealed", "sealed", [120.0, 200.0]).slot("liquid", "liquid"))
     .step(
         "tween",
         &["sealed"],
@@ -444,7 +444,7 @@ fn a_brim_full_flask_tilted_and_held_spills_and_settles() {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("flask", "flask", [120.0, 120.0]).slot("liquid", "liquid"))
+    .instance_spec(InstanceSpec::scene("flask", "flask", [120.0, 120.0]).slot("liquid", "liquid"))
     .step(
         "tween",
         &["flask"],
@@ -473,17 +473,17 @@ fn dropped(tip: [f64; 2], by: [f64; 2], amount: f64) -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("source", "tub", [120.0, 235.0])
+        InstanceSpec::scene("source", "tub", [120.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("cup", "tub", [40.0, 235.0])
+        InstanceSpec::scene("cup", "tub", [40.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
     .instance_spec(
-        InstanceSpec::new("dropper", "dropper", tip)
+        InstanceSpec::scene("dropper", "dropper", tip)
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -557,7 +557,7 @@ fn a_tool_whose_liquid_no_clip_confines_fills_by_the_amount_asked() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("dropper", "dropper", [120.0, 200.0])
+        InstanceSpec::scene("dropper", "dropper", [120.0, 200.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.2)),
     )
@@ -615,17 +615,17 @@ fn a_dropper_lifted_out_of_its_holder_and_released_keeps_its_liquid() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("source", "tub", [120.0, 235.0])
+        InstanceSpec::scene("source", "tub", [120.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("cup", "tub", [40.0, 235.0])
+        InstanceSpec::scene("cup", "tub", [40.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
     .instance_spec(
-        InstanceSpec::new("dropper", "dropper", [0.0, 31.0])
+        InstanceSpec::scene("dropper", "dropper", [0.0, 31.0])
             .attach("source", "mouth")
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
@@ -684,18 +684,18 @@ fn a_dispenser_on_a_bottle_doses_into_a_vial() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("bottle", "bottle", [120.0, 200.0])
+        InstanceSpec::scene("bottle", "bottle", [120.0, 200.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("dispenser", "dispenser", [0.0, -93.0])
+        InstanceSpec::scene("dispenser", "dispenser", [0.0, -93.0])
             .inside("bottle")
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
     .instance_spec(
-        InstanceSpec::new("vial", "vial", [160.0, 200.0])
+        InstanceSpec::scene("vial", "vial", [160.0, 200.0])
             .slot("liquid", "liquid")
             .slot("powder", "ink")
             .slot("solid", "ink")
@@ -737,18 +737,18 @@ fn a_dose_outside_the_view_box_lands_in_the_vial_a_camera_shows() {
         )
         .camera("bottle", 1.0)
         .instance_spec(
-            InstanceSpec::new("bottle", "bottle", [120.0 + across, 200.0 + down])
+            InstanceSpec::scene("bottle", "bottle", [120.0 + across, 200.0 + down])
                 .slot("liquid", "liquid")
                 .part("liquid", full(0.6)),
         )
         .instance_spec(
-            InstanceSpec::new("dispenser", "dispenser", [0.0, -93.0])
+            InstanceSpec::scene("dispenser", "dispenser", [0.0, -93.0])
                 .inside("bottle")
                 .slot("liquid", "liquid")
                 .part("liquid", full(0.0)),
         )
         .instance_spec(
-            InstanceSpec::new("vial", "vial", [160.0 + across, 200.0 + down])
+            InstanceSpec::scene("vial", "vial", [160.0 + across, 200.0 + down])
                 .slot("liquid", "liquid")
                 .slot("powder", "ink")
                 .slot("solid", "ink")
@@ -789,12 +789,12 @@ fn a_pipette_bulb_squeezes_as_it_empties_and_swells_as_it_fills() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("beaker", "beaker", [80.0, 225.0])
+        InstanceSpec::scene("beaker", "beaker", [80.0, 225.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("pipette", "pipette", [80.0, 212.0])
+        InstanceSpec::scene("pipette", "pipette", [80.0, 212.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -834,17 +834,17 @@ fn drawn_twice() -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("shallow", "tub", [120.0, 235.0])
+        InstanceSpec::scene("shallow", "tub", [120.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.1)),
     )
     .instance_spec(
-        InstanceSpec::new("deep", "tub", [40.0, 235.0])
+        InstanceSpec::scene("deep", "tub", [40.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("dropper", "dropper", [120.0, 233.0])
+        InstanceSpec::scene("dropper", "dropper", [120.0, 233.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -896,12 +896,12 @@ fn a_pour_into_a_destination_whose_mouth_misses_its_inside_does_not_build() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("flask", "flask", [60.0, 120.0])
+        InstanceSpec::scene("flask", "flask", [60.0, 120.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("tub", "sealed", [170.0, 235.0])
+        InstanceSpec::scene("tub", "sealed", [170.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -930,12 +930,12 @@ fn decanted(flask: [f64; 2], tub: f64, keep: f64) -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("flask", "flask", flask)
+        InstanceSpec::scene("flask", "flask", flask)
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [tub, 235.0])
+        InstanceSpec::scene("tub", "tub", [tub, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -961,12 +961,12 @@ fn poured_between(
     let registry = registry();
     let theme = THEME.build();
     let flask = |at: [f64; 2]| {
-        InstanceSpec::new("flask", "flask", at)
+        InstanceSpec::scene("flask", "flask", at)
             .slot("liquid", "liquid")
             .part("liquid", full(0.6))
     };
     let tub = |at: [f64; 2]| {
-        InstanceSpec::new("tub", "tub", at)
+        InstanceSpec::scene("tub", "tub", at)
             .slot("liquid", "liquid")
             .part("liquid", full(0.0))
     };
@@ -980,7 +980,7 @@ fn poured_between(
     builder = if let Some(across) = held_flask {
         builder
             .instance_spec(
-                InstanceSpec::new("holder", "holder", [180.0, 127.5])
+                InstanceSpec::scene("holder", "holder", [180.0, 127.5])
                     .scale(0.75)
                     .pose(PartState {
                         scale_x: across,
@@ -993,7 +993,7 @@ fn poured_between(
     };
     builder = if held_tub {
         builder
-            .instance_spec(InstanceSpec::new("stand", "holder", [60.0, 245.0]))
+            .instance_spec(InstanceSpec::scene("stand", "holder", [60.0, 245.0]))
             .instance_spec(tub([0.0, 0.0]).attach("stand", "grip"))
     } else {
         builder.instance_spec(tub([60.0, 235.0]))
@@ -1090,13 +1090,13 @@ fn decanted_onto(
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("flask", "flask", [60.0, 120.0])
+        InstanceSpec::scene("flask", "flask", [60.0, 120.0])
             .slot("liquid", role)
             .liquid(liquid)
             .part("liquid", full(0.6)),
     )
     .instance_spec({
-        let spec = InstanceSpec::new("tub", "tub", [170.0, 235.0])
+        let spec = InstanceSpec::scene("tub", "tub", [170.0, 235.0])
             .slot("liquid", "blue")
             .part("liquid", full(held));
         match tub {
@@ -1351,7 +1351,7 @@ fn keyed(step: &str, to: f64, liquid: Liquid) -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [170.0, 235.0])
+        InstanceSpec::scene("tub", "tub", [170.0, 235.0])
             .slot("liquid", "blue")
             .liquid(liquid)
             .part("liquid", full(0.3)),
@@ -1426,16 +1426,16 @@ fn a_tub_released_after_a_pour_keeps_the_poured_paint() {
         &registry,
         &theme,
     )
-    .instance_spec(InstanceSpec::new("holder", "holder", [70.0, 60.0]))
+    .instance_spec(InstanceSpec::scene("holder", "holder", [70.0, 60.0]))
     .instance_spec(
-        InstanceSpec::new("flask", "flask", [0.0, 70.0])
+        InstanceSpec::scene("flask", "flask", [0.0, 70.0])
             .attach("holder", "grip")
             .slot("liquid", "red")
             .part("liquid", full(0.6)),
     )
-    .instance_spec(InstanceSpec::new("stand", "holder", [140.0, 240.0]))
+    .instance_spec(InstanceSpec::scene("stand", "holder", [140.0, 240.0]))
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [0.0, 5.0])
+        InstanceSpec::scene("tub", "tub", [0.0, 5.0])
             .attach("stand", "grip")
             .slot("liquid", "blue")
             .part("liquid", full(0.0)),
@@ -1473,7 +1473,7 @@ fn standing(liquid: Liquid) -> Result<Built<StandardScene>, BuildError> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [170.0, 235.0])
+        InstanceSpec::scene("tub", "tub", [170.0, 235.0])
             .slot("liquid", "blue")
             .slot("ink", "red")
             .slot("rust", "red")
@@ -1612,7 +1612,7 @@ fn liquids_mixed_in_beyond_all_of_it_do_not_build() {
             &theme,
         )
         .instance_spec(
-            InstanceSpec::new("tub", "tub", [120.0, 235.0])
+            InstanceSpec::scene("tub", "tub", [120.0, 235.0])
                 .slot("liquid", "blue")
                 .liquid(liquid),
         )
@@ -1638,13 +1638,13 @@ fn poured_into_beaker(params: Params, length: u32) -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("bottle", "bottle", [60.0, 210.0])
+        InstanceSpec::scene("bottle", "bottle", [60.0, 210.0])
             .scale(1.8)
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("beaker", "beaker", [190.0, 210.0])
+        InstanceSpec::scene("beaker", "beaker", [190.0, 210.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -1685,12 +1685,12 @@ fn poured_into_narrow(seconds: f64) -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("bottle", "bottle", [60.0, 210.0])
+        InstanceSpec::scene("bottle", "bottle", [60.0, 210.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("flask", "narrow", [170.0, 210.0])
+        InstanceSpec::scene("flask", "narrow", [170.0, 210.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -1732,17 +1732,17 @@ fn a_second_standard_pour_keeps_what_the_first_left_no_room_for() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("first", "flask", [40.0, 120.0])
+        InstanceSpec::scene("first", "flask", [40.0, 120.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("second", "flask", [200.0, 120.0])
+        InstanceSpec::scene("second", "flask", [200.0, 120.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [120.0, 235.0])
+        InstanceSpec::scene("tub", "tub", [120.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
@@ -1834,7 +1834,7 @@ fn a_jolted_flask_breaks_its_stream_instead_of_folding_it() {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("flask", "flask", [70.0, 120.0])
+        InstanceSpec::scene("flask", "flask", [70.0, 120.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
@@ -1890,7 +1890,7 @@ fn dosed(mechanics: Option<Mechanics>, held: Held) -> Built<StandardScene> {
             .expect("The grain parses."),
     );
     let theme = THEME.build();
-    let mut vial = InstanceSpec::new("vial", "vial", [160.0, 200.0])
+    let mut vial = InstanceSpec::scene("vial", "vial", [160.0, 200.0])
         .slot("liquid", "liquid")
         .slot("powder", "ink")
         .slot("solid", "ink")
@@ -1906,12 +1906,12 @@ fn dosed(mechanics: Option<Mechanics>, held: Held) -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("bottle", "bottle", [120.0, 200.0])
+        InstanceSpec::scene("bottle", "bottle", [120.0, 200.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6)),
     )
     .instance_spec(
-        InstanceSpec::new("dispenser", "dispenser", [0.0, -93.0])
+        InstanceSpec::scene("dispenser", "dispenser", [0.0, -93.0])
             .inside("bottle")
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
@@ -1930,14 +1930,14 @@ fn dosed(mechanics: Option<Mechanics>, held: Held) -> Built<StandardScene> {
         Held::Disc => {
             builder = builder
                 .instance_spec(
-                    InstanceSpec::new("disc", "disc", [160.0, 150.0])
+                    InstanceSpec::scene("disc", "disc", [160.0, 150.0])
                         .mechanics(Mechanics::default().density(3.0)),
                 )
                 .step("release", &["disc"], 0.0, 0.0, Params::new());
         }
         Held::Powder => {
             builder = builder.instance_spec(
-                InstanceSpec::new("powder", "grain", [0.0, 0.0])
+                InstanceSpec::scene("powder", "grain", [0.0, 0.0])
                     .grains(Grains::new(10))
                     .inside("vial")
                     .mechanics(Mechanics::default().density(8.0)),
@@ -1972,14 +1972,14 @@ fn poured_onto(
 ) -> Built<StandardScene> {
     let mut registry = Registry::standard();
     let theme = THEME.build();
-    let mut bottle = InstanceSpec::new("bottle", "bottle", [60.0, 210.0])
+    let mut bottle = InstanceSpec::scene("bottle", "bottle", [60.0, 210.0])
         .scale(1.8)
         .slot("liquid", "liquid")
         .part("liquid", full(0.6));
     if let Some(mechanics) = source {
         bottle = bottle.mechanics(mechanics);
     }
-    let mut beaker = InstanceSpec::new("beaker", "beaker", [190.0, 210.0])
+    let mut beaker = InstanceSpec::scene("beaker", "beaker", [190.0, 210.0])
         .slot("liquid", "liquid")
         .part("liquid", full(0.0));
     if let Some(mechanics) = destination {
@@ -2001,7 +2001,7 @@ fn poured_onto(
     if held.is_some() {
         builder = builder
             .instance_spec(
-                InstanceSpec::new("disc", "disc", [188.0, 140.0])
+                InstanceSpec::scene("disc", "disc", [188.0, 140.0])
                     .mechanics(Mechanics::default().density(3.0)),
             )
             .step("release", &["disc"], 0.0, 0.0, Params::new());
@@ -2059,7 +2059,7 @@ fn poured_of_density(density: f64) -> Built<StandardScene> {
         &theme,
     )
     .instance_spec(
-        InstanceSpec::new("flask", "flask", [70.0, 120.0])
+        InstanceSpec::scene("flask", "flask", [70.0, 120.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.6))
             .liquid(Liquid {
@@ -2068,7 +2068,7 @@ fn poured_of_density(density: f64) -> Built<StandardScene> {
             }),
     )
     .instance_spec(
-        InstanceSpec::new("tub", "tub", [100.0, 235.0])
+        InstanceSpec::scene("tub", "tub", [100.0, 235.0])
             .slot("liquid", "liquid")
             .part("liquid", full(0.3)),
     )

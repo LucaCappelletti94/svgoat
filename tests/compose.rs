@@ -48,7 +48,7 @@ fn registry() -> svgoat::Registry {
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
 fn jar(at: [f64; 2]) -> InstanceSpec {
-    InstanceSpec::new("jar", "jar", at).slot("content", "fluid")
+    InstanceSpec::scene("jar", "jar", at).slot("content", "fluid")
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn moving_jar_compiles_to_keyframes_and_reports_states() {
 fn colours_outside_the_theme_fail() {
     let (registry, theme) = (registry(), THEME.build());
     let error = SceneBuilder::new("s", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance("thing", "bad", [5.0, 10.0])
+        .scene("thing", "bad", [5.0, 10.0])
         .build();
     assert!(matches!(error, Err(BuildError::Paint { .. })), "{error:?}");
 }
@@ -105,7 +105,7 @@ fn unknown_names_and_missing_parts_fail() {
     let (registry, theme) = (registry(), THEME.build());
     let builder = || SceneBuilder::new("s", VIEW, Duration::from_secs(1), &registry, &theme);
     assert!(matches!(
-        builder().instance("x", "nope", [0.0, 0.0]).build(),
+        builder().scene("x", "nope", [0.0, 0.0]).build(),
         Err(BuildError::UnknownAsset { .. })
     ));
     let unknown_animation = builder()
@@ -142,7 +142,7 @@ fn warnings_for_bounds_conflicts_slots_and_missing_values() {
     let built = SceneBuilder::new("s", VIEW, Duration::from_secs(3), &registry, &theme)
         .values(&values)
         .caption("S", "{set.speed} rpm, {set.time} s")
-        .instance("plain", "jar", [200.0, 250.0])
+        .scene("plain", "jar", [200.0, 250.0])
         .instance_spec(jar([100.0, 250.0]))
         .step(
             "move",
@@ -324,7 +324,7 @@ fn entrances_and_exits_may_wait_unseen_past_the_frame() {
         registry.register_asset("drawing", SvgAsset::parse(drawing).unwrap());
         let warns = |from: [f64; 2], to: [f64; 2], declare: fn(InstanceSpec) -> InstanceSpec| {
             let instance =
-                InstanceSpec::new("drawing", "drawing", from).pose(svgoat::state::PartState {
+                InstanceSpec::scene("drawing", "drawing", from).pose(svgoat::state::PartState {
                     rotate,
                     ..Default::default()
                 });
@@ -346,14 +346,16 @@ fn entrances_and_exits_may_wait_unseen_past_the_frame() {
 #[test]
 fn entrances_and_exits_read_from_scene_files() {
     let instance: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "id": "jar", "asset": "jar", "at": [0.0, 0.0], "enters": true, "exits": true
+        "id": "jar", "drawing": "jar", "at": [0.0, 0.0], "enters": true, "exits": true
     }))
     .unwrap();
     assert_eq!(
         instance,
-        InstanceSpec::new("jar", "jar", [0.0, 0.0]).enters().exits()
+        InstanceSpec::scene("jar", "jar", [0.0, 0.0])
+            .enters()
+            .exits()
     );
-    let plain = serde_json::to_value(InstanceSpec::new("jar", "jar", [0.0, 0.0])).unwrap();
+    let plain = serde_json::to_value(InstanceSpec::scene("jar", "jar", [0.0, 0.0])).unwrap();
     assert!(
         plain.get("enters").is_none() && plain.get("exits").is_none(),
         "{plain}"
@@ -387,7 +389,7 @@ fn painted_bounds_include_skewed_strokes() {
     </svg>"#;
     assert!(painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [390.0, 150.0]).pose(svgoat::state::PartState {
+        InstanceSpec::scene("drawing", "drawing", [390.0, 150.0]).pose(svgoat::state::PartState {
             skew_x: 60.0,
             ..Default::default()
         })
@@ -406,7 +408,7 @@ fn painted_bounds_include_independently_painted_use_and_text() {
         assert!(
             painted_warning(
                 &drawing,
-                InstanceSpec::new("drawing", "drawing", [1000.0, 1000.0])
+                InstanceSpec::scene("drawing", "drawing", [1000.0, 1000.0])
             ),
             "{shape}"
         );
@@ -420,7 +422,7 @@ fn painted_bounds_limit_near_reversal_miters() {
     </svg>"#;
     assert!(!painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [200.0, 150.0])
+        InstanceSpec::scene("drawing", "drawing", [200.0, 150.0])
     ));
 }
 
@@ -431,7 +433,7 @@ fn painted_bounds_ignore_rotated_empty_corners() {
         <circle id="anchor-origin" cx="100" cy="100" r="1"/>
     </svg>"#;
     let instance = |height| {
-        InstanceSpec::new("drawing", "drawing", [200.0, height]).pose(svgoat::state::PartState {
+        InstanceSpec::scene("drawing", "drawing", [200.0, height]).pose(svgoat::state::PartState {
             rotate: -45.0,
             ..Default::default()
         })
@@ -443,7 +445,7 @@ fn painted_bounds_ignore_rotated_empty_corners() {
 #[test]
 fn painted_bounds_follow_part_poses() {
     let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g id="part-tip"><rect x="8" y="8" width="4" height="4"/></g></svg>"#;
-    let instance = InstanceSpec::new("drawing", "drawing", [200.0, 20.0]);
+    let instance = InstanceSpec::scene("drawing", "drawing", [200.0, 20.0]);
     assert!(!painted_warning(drawing, instance.clone()));
     assert!(painted_warning(
         drawing,
@@ -466,7 +468,7 @@ fn painted_bounds_include_inherited_stroke_width() {
         assert_eq!(
             painted_warning(
                 &drawing,
-                InstanceSpec::new("drawing", "drawing", [200.0, 20.0])
+                InstanceSpec::scene("drawing", "drawing", [200.0, 20.0])
             ),
             expected
         );
@@ -496,7 +498,7 @@ fn painted_bounds_match_placement_stroke_compensation() {
             assert_eq!(
                 painted_warning(
                     &drawing,
-                    InstanceSpec::new("drawing", "drawing", [200.0, height]).scale(scale)
+                    InstanceSpec::scene("drawing", "drawing", [200.0, height]).scale(scale)
                 ),
                 expected,
                 "{group} {shape} at {scale}"
@@ -515,7 +517,7 @@ fn painted_bounds_widen_strokes_that_follow_the_size() {
         assert_eq!(
             painted_warning(
                 drawing,
-                InstanceSpec::new("drawing", "drawing", [200.0, height])
+                InstanceSpec::scene("drawing", "drawing", [200.0, height])
                     .scale(scale)
                     .strokes_follow_size()
             ),
@@ -533,7 +535,7 @@ fn painted_bounds_compensate_default_stroke_width() {
     </svg>"#;
     assert!(!painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [200.0, 0.5]).scale(4.0)
+        InstanceSpec::scene("drawing", "drawing", [200.0, 0.5]).scale(4.0)
     ));
 }
 
@@ -550,7 +552,7 @@ fn painted_bounds_squeeze_strokes_with_the_pose() {
         )
     };
     let squeezed = |x: f64, scale_x: f64| {
-        InstanceSpec::new("drawing", "drawing", [x, 50.0]).pose(svgoat::state::PartState {
+        InstanceSpec::scene("drawing", "drawing", [x, 50.0]).pose(svgoat::state::PartState {
             scale_x,
             scale_y: 1.0,
             ..Default::default()
@@ -587,7 +589,7 @@ fn painted_bounds_squeeze_strokes_turned_by_asset_transforms_and_poses() {
     let wide = r#"<rect width="620" height="126" transform="scale(0.2 1)" stroke-width="5"/>"#;
     let turned = r#"<g transform="rotate(90)"><line x1="-1" x2="1" transform="scale(1 0.1)" stroke-width="40"/></g>"#;
     let bar = r#"<line x1="-1" x2="1" stroke-width="40"/>"#;
-    let at = |x: f64| InstanceSpec::new("drawing", "drawing", [x, 150.0]);
+    let at = |x: f64| InstanceSpec::scene("drawing", "drawing", [x, 150.0]);
     let posed = |x: f64| {
         at(x).pose(svgoat::state::PartState {
             rotate: 90.0,
@@ -625,7 +627,7 @@ fn painted_bounds_of_a_flat_part_cut_by_a_wide_clip() {
         <circle id="anchor-pivot-flap" cx="50" cy="50" r="1"/>
     </svg>"#;
     let flat = |at: [f64; 2], scale_y: f64| {
-        InstanceSpec::new("drawing", "drawing", at).part(
+        InstanceSpec::scene("drawing", "drawing", at).part(
             "flap",
             svgoat::state::PartState {
                 scale_y,
@@ -665,7 +667,7 @@ fn painted_bounds_ignore_definitions_and_unpainted_shapes() {
     </svg>"#;
     assert!(!painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [200.0, 20.0])
+        InstanceSpec::scene("drawing", "drawing", [200.0, 20.0])
     ));
 }
 
@@ -677,11 +679,11 @@ fn painted_bounds_sample_curves_instead_of_control_points() {
         );
         assert!(!painted_warning(
             &drawing,
-            InstanceSpec::new("drawing", "drawing", [200.0, 20.0])
+            InstanceSpec::scene("drawing", "drawing", [200.0, 20.0])
         ));
         assert!(painted_warning(
             &drawing,
-            InstanceSpec::new("drawing", "drawing", [200.0, 18.0])
+            InstanceSpec::scene("drawing", "drawing", [200.0, 18.0])
         ));
     }
 }
@@ -696,7 +698,7 @@ fn painted_bounds_transform_ellipses_and_nested_parts() {
         </g>
         <circle id="anchor-origin" cx="50" cy="50" r="1"/>
     </svg>"#;
-    let instance = InstanceSpec::new("drawing", "drawing", [200.0, 11.0]);
+    let instance = InstanceSpec::scene("drawing", "drawing", [200.0, 11.0]);
     assert!(!painted_warning(drawing, instance.clone()));
     assert!(painted_warning(
         drawing,
@@ -720,7 +722,7 @@ fn painted_bounds_style_overrides_inherited_and_presentation_paints() {
     </svg>"#;
     assert!(!painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [200.0, 20.0])
+        InstanceSpec::scene("drawing", "drawing", [200.0, 20.0])
     ));
 }
 
@@ -729,7 +731,7 @@ fn painted_bounds_use_stock_person_view_box() {
     let registry = svgoat::Registry::standard();
     for state in ["standing", "walking", "crouching"] {
         for position in [[200.0, 299.0], [369.0, 200.0]] {
-            let mut instance = InstanceSpec::new("person", "person", position);
+            let mut instance = InstanceSpec::scene("person", "person", position);
             instance.state = Some(state.into());
             let built = SceneBuilder::new(
                 "person",
@@ -761,7 +763,7 @@ fn painted_bounds_sampling_uses_asset_units() {
     </svg>"#;
     assert!(painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [200.0, 98.6]).pose(svgoat::state::PartState {
+        InstanceSpec::scene("drawing", "drawing", [200.0, 98.6]).pose(svgoat::state::PartState {
             rotate: 11.25,
             ..Default::default()
         })
@@ -791,7 +793,7 @@ fn clipped_disc(cut: &str) -> String {
 
 #[test]
 fn painted_bounds_keep_only_paint_inside_clip_paths_and_masks() {
-    let near_edge = || InstanceSpec::new("drawing", "drawing", [370.0, 150.0]);
+    let near_edge = || InstanceSpec::scene("drawing", "drawing", [370.0, 150.0]);
     for (cut, warns) in [
         ("", true),
         (r#"clip-path="url(#pane)""#, false),
@@ -824,7 +826,7 @@ fn painted_bounds_pose_each_clip_with_the_part_it_is_drawn_in() {
         )
     };
     let moved = |by: f64| {
-        InstanceSpec::new("drawing", "drawing", [200.0, 150.0]).part(
+        InstanceSpec::scene("drawing", "drawing", [200.0, 150.0]).part(
             "arm",
             svgoat::state::PartState {
                 translate_x: by,
@@ -851,7 +853,7 @@ fn painted_bounds_ignore_unrendered_geometry() {
         assert!(
             !painted_warning(
                 &drawing,
-                InstanceSpec::new("drawing", "drawing", [20.0, 20.0])
+                InstanceSpec::scene("drawing", "drawing", [20.0, 20.0])
             ),
             "{shape}"
         );
@@ -859,7 +861,7 @@ fn painted_bounds_ignore_unrendered_geometry() {
     let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g visibility="hidden"><rect visibility="visible" x="-100" width="10" height="10"/></g></svg>"#;
     assert!(painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [20.0, 20.0])
+        InstanceSpec::scene("drawing", "drawing", [20.0, 20.0])
     ));
 }
 
@@ -944,7 +946,7 @@ fn painted_bounds_include_miters_and_square_caps() {
         assert_eq!(
             painted_warning(
                 &drawing,
-                InstanceSpec::new("drawing", "drawing", [200.0, 5.0])
+                InstanceSpec::scene("drawing", "drawing", [200.0, 5.0])
             ),
             expected,
             "{shape}"
@@ -964,7 +966,7 @@ fn painted_bounds_compensate_pixel_stroke_width() {
     let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><line id="ink" x1="5" x2="15" stroke="role:ink" stroke-width="8px"/><circle id="anchor-origin" cx="10" cy="0" r="1"/></svg>"#;
     assert!(!painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [200.0, 5.0]).scale(4.0)
+        InstanceSpec::scene("drawing", "drawing", [200.0, 5.0]).scale(4.0)
     ));
     let mut registry = registry();
     registry.register_asset("drawing", SvgAsset::parse(drawing).unwrap());
@@ -975,7 +977,7 @@ fn painted_bounds_compensate_pixel_stroke_width() {
         &registry,
         &THEME.build(),
     )
-    .instance_spec(InstanceSpec::new("drawing", "drawing", [200.0, 5.0]).scale(4.0))
+    .instance_spec(InstanceSpec::scene("drawing", "drawing", [200.0, 5.0]).scale(4.0))
     .build()
     .unwrap()
     .output;
@@ -1006,11 +1008,11 @@ fn painted_bounds_compensate_join_and_cap_extents() {
             );
             assert!(!painted_warning(
                 &drawing,
-                InstanceSpec::new("drawing", "drawing", [200.0, height]).scale(scale)
+                InstanceSpec::scene("drawing", "drawing", [200.0, height]).scale(scale)
             ));
             assert!(painted_warning(
                 &drawing,
-                InstanceSpec::new("drawing", "drawing", [200.0, height - 2.0]).scale(scale)
+                InstanceSpec::scene("drawing", "drawing", [200.0, height - 2.0]).scale(scale)
             ));
         }
     }
@@ -1021,7 +1023,7 @@ fn painted_bounds_include_release_stumps() {
     let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g id="part-tip"><rect x="5" y="5" width="2" height="2"/></g><g id="stump-tip"><rect x="-100" width="10" height="10"/></g></svg>"#;
     assert!(painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [20.0, 20.0])
+        InstanceSpec::scene("drawing", "drawing", [20.0, 20.0])
     ));
 }
 
@@ -1030,7 +1032,7 @@ fn painted_bounds_include_rotated_rectangle_miters() {
     let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="10" height="10" fill="none" stroke="role:ink" stroke-width="8"/><circle id="anchor-origin" cx="0" cy="0" r="1"/><circle id="anchor-pivot" cx="0" cy="0" r="1"/></svg>"#;
     assert!(painted_warning(
         drawing,
-        InstanceSpec::new("drawing", "drawing", [200.0, 5.0]).pose(svgoat::state::PartState {
+        InstanceSpec::scene("drawing", "drawing", [200.0, 5.0]).pose(svgoat::state::PartState {
             rotate: 45.0,
             ..Default::default()
         })
@@ -1173,7 +1175,7 @@ fn declared_part_pose_continues_a_drained_scene() {
 /// A jar scaled, turned, squashed, moved, faded, drained and closed, with three more jars beside it.
 fn turned_jar_scene(registry: &svgoat::Registry, theme: &Theme) -> svgoat::StandardScene {
     let jar_named =
-        |id: &str, at: [f64; 2]| InstanceSpec::new(id, "jar", at).slot("content", "fluid");
+        |id: &str, at: [f64; 2]| InstanceSpec::scene(id, "jar", at).slot("content", "fluid");
     SceneBuilder::new("a", VIEW, Duration::from_secs(2), registry, theme)
         .instance_spec(jar([100.0, 250.0]).scale(1.5).state("closed"))
         .instance_spec(jar_named("spare", [200.0, 250.0]))
@@ -1210,8 +1212,8 @@ fn continuation_starts_from_the_exit_state_with_its_cast_edits() {
     let next = SceneBuilder::new("b", VIEW, Duration::from_secs(2), &registry, &theme)
         .continues(&previous)
         .remove("top")
-        .instance_spec(InstanceSpec::new("spare", "jar", [210.0, 240.0]))
-        .instance_spec(InstanceSpec::new("extra", "jar", [60.0, 250.0]))
+        .instance_spec(InstanceSpec::scene("spare", "jar", [210.0, 240.0]))
+        .instance_spec(InstanceSpec::scene("extra", "jar", [60.0, 250.0]))
         .build()
         .unwrap()
         .output;
@@ -1557,7 +1559,7 @@ fn skew_overlay_drawing_and_drawing_order_take_part_in_joins() {
     let stacked = |id: &str, bottom: (&str, f64), top: (&str, f64)| -> Arc<dyn Scene> {
         let mut builder = SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme);
         for (name, x) in [bottom, top] {
-            builder = builder.instance_spec(InstanceSpec::new(name, "jar", [x, 250.0]));
+            builder = builder.instance_spec(InstanceSpec::scene(name, "jar", [x, 250.0]));
         }
         Arc::new(builder.build().unwrap().output)
     };
@@ -1686,7 +1688,7 @@ fn role_paints_follow_page_variables_over_theme_fallbacks() {
     );
     let theme = THEME.build();
     let svg = SceneBuilder::new("swatch", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance("chip", "swatch", [50.0, 50.0])
+        .scene("chip", "swatch", [50.0, 50.0])
         .build()
         .unwrap()
         .output
@@ -1760,7 +1762,7 @@ fn hyphenated_scene_and_instance_names_remain_distinct() {
     for (scene, instance) in [("s1", "pour-jar"), ("s1-pour", "jar")] {
         let svg = SceneBuilder::new(scene, VIEW, Duration::from_secs(2), &registry, &theme)
             .instance_spec(
-                InstanceSpec::new(instance, "jar", [100.0, 250.0]).slot("content", "fluid"),
+                InstanceSpec::scene(instance, "jar", [100.0, 250.0]).slot("content", "fluid"),
             )
             .step(
                 "move",
@@ -1793,7 +1795,7 @@ fn asset_style_paints_override_presentation_paints() {
     );
     let theme = THEME.build();
     let svg = SceneBuilder::new("swatch", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance("chip", "swatch", [50.0, 50.0])
+        .scene("chip", "swatch", [50.0, 50.0])
         .build()
         .unwrap()
         .output
@@ -2085,10 +2087,12 @@ fn parts_under_transformed_groups_pose_and_carry_in_asset_units() {
             .with("translate", [5.0, -3.0])
     };
     let scene = SceneBuilder::new("lids", VIEW, Duration::from_secs(1), &registry, &theme)
-        .instance("plain", "plain", [100.0, 150.0])
-        .instance("grouped", "grouped", [250.0, 150.0])
-        .instance_spec(InstanceSpec::new("rider-a", "rider", [0.0, 0.0]).attach("plain", "hinge"))
-        .instance_spec(InstanceSpec::new("rider-b", "rider", [0.0, 0.0]).attach("grouped", "hinge"))
+        .scene("plain", "plain", [100.0, 150.0])
+        .scene("grouped", "grouped", [250.0, 150.0])
+        .instance_spec(InstanceSpec::scene("rider-a", "rider", [0.0, 0.0]).attach("plain", "hinge"))
+        .instance_spec(
+            InstanceSpec::scene("rider-b", "rider", [0.0, 0.0]).attach("grouped", "hinge"),
+        )
         .step("tween", &["plain"], 0.0, 1.0, pose())
         .step("tween", &["grouped"], 0.0, 1.0, pose())
         .build()
