@@ -80,7 +80,7 @@ pub trait Scene: Send + Sync {
     fn exit_instance_track<'name>(&self, instance: &'name str) -> Cow<'name, str> {
         Cow::Borrowed(instance)
     }
-    /// Step id and description, placeholders already filled in.
+    /// Step id and description, values already filled in.
     fn caption(&self) -> Option<&Caption> {
         None
     }
@@ -259,7 +259,7 @@ fn is_default_allowances(allowances: &Allowances) -> bool {
 pub struct Caption {
     /// Step id, such as `A1`.
     pub step: String,
-    /// One-line description; may contain `{placeholder}` tokens.
+    /// One-line description; may contain `{key}` tokens standing for values.
     pub text: String,
 }
 
@@ -580,7 +580,7 @@ fn is_empty_params(params: &Params) -> bool {
     params.0.is_empty()
 }
 
-/// How a placeholder value is drawn.
+/// How a value is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DisplayStyle {
@@ -609,16 +609,17 @@ impl DisplayStyle {
     }
 }
 
-/// A named value slot drawn on or next to an instance.
+/// A named value drawn on or next to an instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PlaceholderSpec {
+#[serde(deny_unknown_fields)]
+pub struct DisplaySpec {
     /// Value key, such as `oven.temperature`.
     pub key: String,
     /// Unit text.
     #[serde(default)]
     pub unit: String,
     /// Drawing style.
-    pub display: DisplayStyle,
+    pub style: DisplayStyle,
     /// Instance carrying the display; scene level when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
@@ -635,6 +636,7 @@ pub struct PlaceholderSpec {
 
 /// A scene as data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneSpec {
     /// Identifier.
     pub id: String,
@@ -665,9 +667,9 @@ pub struct SceneSpec {
     /// Entry framing, else that of the continued scene's last frame, else the whole view box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraSpec>,
-    /// Placeholder displays.
+    /// Values drawn on or next to instances.
     #[serde(default)]
-    pub placeholders: Vec<PlaceholderSpec>,
+    pub displays: Vec<DisplaySpec>,
     /// Lights, `None` taking those the continued scene ends with, else none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lights: Option<Vec<Light>>,
@@ -719,7 +721,7 @@ impl<'a> SceneBuilder<'a> {
                 marks: BTreeMap::new(),
                 camera: None,
                 lights: None,
-                placeholders: Vec::new(),
+                displays: Vec::new(),
                 element_limit: None,
                 seam: None,
                 allowances: Allowances::default(),
@@ -741,7 +743,7 @@ impl<'a> SceneBuilder<'a> {
         }
     }
 
-    /// Placeholder values.
+    /// Values by key.
     #[must_use]
     pub fn values(mut self, values: &'a Values) -> Self {
         self.values = Some(values);
@@ -861,10 +863,10 @@ impl<'a> SceneBuilder<'a> {
         self
     }
 
-    /// Adds a placeholder display.
+    /// Adds a value display.
     #[must_use]
-    pub fn placeholder(mut self, placeholder: PlaceholderSpec) -> Self {
-        self.spec.placeholders.push(placeholder);
+    pub fn display(mut self, display: DisplaySpec) -> Self {
+        self.spec.displays.push(display);
         self
     }
 
@@ -1074,11 +1076,11 @@ fn point_needle(dial: &mut Element, asset: &dyn Asset, value: Option<&Value>, mi
 struct PlacedOverlay {
     overlay: Overlay,
     parent: Option<usize>,
-    /// Stable across scenes written alike, such as `cold:flask:1` or `placeholder:oven.temperature:1`.
+    /// Stable across scenes written alike, such as `cold:flask:1` or `display:oven.temperature:1`.
     name: String,
     /// Asset name, or the animation that drew it.
     source: String,
-    /// Shown placeholder text.
+    /// Shown value text.
     text: Option<String>,
     /// Position in the parent's units, or scene units at scene level.
     at: Point,
@@ -1253,7 +1255,7 @@ struct Compositor<'a> {
     overlays: Vec<PlacedOverlay>,
     diagnostics: Vec<Diagnostic>,
     assets_used: BTreeSet<String>,
-    missing_placeholders: BTreeSet<String>,
+    missing_values: BTreeSet<String>,
     /// Drawing rank of each instance, bottom first, set when composing.
     layers: Vec<usize>,
     /// Parts released by a step, with their instance and the time their stumps show from.
@@ -2596,7 +2598,7 @@ impl<'a> Compositor<'a> {
             overlays: Vec::new(),
             diagnostics: Vec::new(),
             assets_used,
-            missing_placeholders: BTreeSet::new(),
+            missing_values: BTreeSet::new(),
             layers: Vec::new(),
             released: Vec::new(),
             swaps: BTreeMap::new(),
@@ -3001,7 +3003,7 @@ impl<'a> Compositor<'a> {
         for (index, target, step) in std::mem::take(&mut self.camera_steps) {
             self.camera_step(index, target, &step)?;
         }
-        self.add_placeholders(&spec.placeholders)?;
+        self.add_displays(&spec.displays)?;
         let (root, tracks) = self.compose(spec.caption.as_ref())?;
         let view = self.view_box;
         let mut defs = vec![
@@ -3507,20 +3509,20 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Parent instance, position and scale of a placeholder display.
-    fn placeholder_position(
+    /// Parent instance, position and scale of a value display.
+    fn display_position(
         &self,
-        placeholder: &PlaceholderSpec,
+        display: &DisplaySpec,
         parent: Option<usize>,
     ) -> Result<(Option<usize>, Point, f64), BuildError> {
         let Some(index) = parent else {
-            let [x, y] = placeholder.at.unwrap_or([self.view_box.x, self.view_box.y]);
-            return Ok((None, Point::new(x, y), placeholder.scale));
+            let [x, y] = display.at.unwrap_or([self.view_box.x, self.view_box.y]);
+            return Ok((None, Point::new(x, y), display.scale));
         };
         let parent = &self.instances[index];
         let name = &parent.spec.id;
         let parent_asset = parent.asset;
-        let anchor = placeholder.anchor.as_deref().unwrap_or("display");
+        let anchor = display.anchor.as_deref().unwrap_or("display");
         let point = parent_asset
             .info()
             .anchors
@@ -3528,22 +3530,18 @@ impl<'a> Compositor<'a> {
             .copied()
             .ok_or_else(|| BuildError::MissingPart {
                 scene: self.scene.clone(),
-                animation: format!("placeholder {}", placeholder.key),
+                animation: format!("display {}", display.key),
                 instance: name.clone(),
                 kind: "anchor",
                 name: anchor.to_owned(),
             })?;
-        Ok((
-            Some(index),
-            point,
-            placeholder.scale / self.total_scale(index),
-        ))
+        Ok((Some(index), point, display.scale / self.total_scale(index)))
     }
 
-    fn add_placeholders(&mut self, placeholders: &[PlaceholderSpec]) -> Result<(), BuildError> {
+    fn add_displays(&mut self, displays: &[DisplaySpec]) -> Result<(), BuildError> {
         let mut copies = Vec::new();
-        for placeholder in placeholders {
-            let asset_name = placeholder.display.asset_name();
+        for display in displays {
+            let asset_name = display.style.asset_name();
             let asset =
                 self.registry
                     .asset(asset_name)
@@ -3551,48 +3549,48 @@ impl<'a> Compositor<'a> {
                         scene: self.scene.clone(),
                         name: asset_name.to_owned(),
                     })?;
-            let parent = placeholder
+            let parent = display
                 .instance
                 .as_deref()
                 .map(|name| self.find_instance(usize::MAX, name))
                 .transpose()?;
             let layer = self.overlays.len();
-            self.add_placeholder(placeholder, asset, parent, layer)?;
+            self.add_display(display, asset, parent, layer)?;
             if let Some(parent) = parent {
                 for (index, placed) in self.instances.iter().enumerate() {
                     if index != parent && placed.spec.id == self.instances[parent].spec.id {
-                        copies.push((placeholder, asset, Some(index), layer));
+                        copies.push((display, asset, Some(index), layer));
                     }
                 }
             }
         }
-        for (placeholder, asset, parent, layer) in copies {
-            self.add_placeholder(placeholder, asset, parent, layer)?;
+        for (display, asset, parent, layer) in copies {
+            self.add_display(display, asset, parent, layer)?;
         }
         Ok(())
     }
 
-    fn add_placeholder(
+    fn add_display(
         &mut self,
-        placeholder: &PlaceholderSpec,
+        display: &DisplaySpec,
         asset: &dyn Asset,
         parent: Option<usize>,
         layer: usize,
     ) -> Result<(), BuildError> {
-        let asset_name = placeholder.display.asset_name();
-        let (parent, at, scale) = self.placeholder_position(placeholder, parent)?;
+        let asset_name = display.style.asset_name();
+        let (parent, at, scale) = self.display_position(display, parent)?;
         let value = self
             .values
-            .and_then(|values| values.get(&placeholder.key))
+            .and_then(|values| values.get(&display.key))
             .cloned();
-        if value.is_none() && self.missing_placeholders.insert(placeholder.key.clone()) {
-            let location = self.location(placeholder.instance.as_deref(), None);
+        if value.is_none() && self.missing_values.insert(display.key.clone()) {
+            let location = self.location(display.instance.as_deref(), None);
             self.diagnose(
-                DiagnosticCode::MissingPlaceholder,
+                DiagnosticCode::MissingValue,
                 Severity::Warning,
                 format!(
-                    "placeholder `{}` has no value, rendered as {}",
-                    placeholder.key,
+                    "`{}` has no value, rendered as {}",
+                    display.key,
                     crate::params::MISSING
                 ),
                 location,
@@ -3605,7 +3603,7 @@ impl<'a> Compositor<'a> {
         drawing.walk_text_mut(&mut |text| {
             *text = text
                 .replace("{value}", &shown)
-                .replace("{unit}", &placeholder.unit);
+                .replace("{unit}", &display.unit);
         });
         let origin = asset.info().origin;
         let mut placed = Element::new("g")
@@ -3621,7 +3619,7 @@ impl<'a> Compositor<'a> {
                 ),
             )
             .child(drawing);
-        if let DisplayStyle::Dial { min, max } = placeholder.display {
+        if let DisplayStyle::Dial { min, max } = display.style {
             point_needle(&mut placed, asset, value.as_ref(), min, max);
         }
         self.assets_used.insert(asset_name.to_owned());
@@ -3629,9 +3627,9 @@ impl<'a> Compositor<'a> {
             parent: None,
             ..Overlay::drawing(placed)
         };
-        let base = match &placeholder.instance {
-            Some(instance) => format!("placeholder:{}@{instance}", placeholder.key),
-            None => format!("placeholder:{}", placeholder.key),
+        let base = match &display.instance {
+            Some(instance) => format!("display:{}@{instance}", display.key),
+            None => format!("display:{}", display.key),
         };
         let name = if layer < self.overlays.len() {
             self.overlays[layer].name.clone()
@@ -3644,7 +3642,7 @@ impl<'a> Compositor<'a> {
             parent,
             name,
             source: asset_name.to_owned(),
-            text: Some(format!("{shown}{}", placeholder.unit)),
+            text: Some(format!("{shown}{}", display.unit)),
             at,
             scale,
             joins: Vec::new(),
@@ -3697,13 +3695,13 @@ impl<'a> Compositor<'a> {
             missing.extend(absent);
         });
         for key in missing {
-            if self.missing_placeholders.insert(key.clone()) {
+            if self.missing_values.insert(key.clone()) {
                 let location = self.location(Some(owner), None);
                 self.diagnose(
-                    DiagnosticCode::MissingPlaceholder,
+                    DiagnosticCode::MissingValue,
                     Severity::Warning,
                     format!(
-                        "placeholder `{key}` has no value, rendered as {}",
+                        "`{key}` has no value, rendered as {}",
                         crate::params::MISSING
                     ),
                     location,

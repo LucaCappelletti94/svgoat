@@ -25,8 +25,8 @@ pub enum DiagnosticCode {
     StateMismatch,
     /// An instance leaves the view box.
     OutOfBounds,
-    /// A placeholder has no value and renders as `—`.
-    MissingPlaceholder,
+    /// A key has no value and renders as `—`.
+    MissingValue,
     /// Two steps drive the same property of the same element at once.
     PropertyConflict,
     /// The scene has more elements than its limit.

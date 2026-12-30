@@ -469,7 +469,7 @@ fn styles_resolve_slots_and_diagnostics_identify_unbound_content() {
         codes,
         [
             DiagnosticCode::UnboundSlot,
-            DiagnosticCode::MissingPlaceholder,
+            DiagnosticCode::MissingValue,
             DiagnosticCode::OutOfBounds,
             DiagnosticCode::ElementLimit
         ]
@@ -924,11 +924,11 @@ fn custom_animation_channels_reject_nonexistent_destinations() {
 }
 
 /// Places a dial on a named parent anchor.
-fn placeholder() -> svgoat::PlaceholderSpec {
-    svgoat::PlaceholderSpec {
+fn display() -> svgoat::DisplaySpec {
+    svgoat::DisplaySpec {
         key: "temperature".into(),
         unit: "C".into(),
-        display: svgoat::scene::DisplayStyle::Dial {
+        style: svgoat::scene::DisplayStyle::Dial {
             min: 0.0,
             max: 100.0,
         },
@@ -954,11 +954,11 @@ fn anchored_dials_report_placement_and_clamp_their_needles() {
         let values = svgoat::Values::new().with("temperature", svgoat::Value::Number(value));
         let built = scene(&registry, &palette)
             .instance_spec(InstanceSpec::new("item", "box", [30.0, 30.0]).scale(2.0))
-            .placeholder(placeholder())
+            .display(display())
             .values(&values)
             .build()
             .unwrap();
-        let overlay = &built.output.entry_state().overlays["placeholder:temperature@item:1"];
+        let overlay = &built.output.entry_state().overlays["display:temperature@item:1"];
         assert_eq!(overlay.parent.as_deref(), Some("item"));
         assert!((overlay.x - 3.0).abs() < f64::EPSILON);
         assert!((overlay.y - 4.0).abs() < f64::EPSILON);
@@ -973,26 +973,26 @@ fn anchored_dials_report_placement_and_clamp_their_needles() {
         );
         assert_eq!(built.output.assets_used(), ["box", "dial"]);
     }
-    let mut missing = placeholder();
+    let mut missing = display();
     missing.instance = Some("absent".into());
     assert!(
-        matches!(scene(&registry, &palette).placeholder(missing).build(), Err(svgoat::BuildError::UnknownInstance { name, .. }) if name == "absent")
+        matches!(scene(&registry, &palette).display(missing).build(), Err(svgoat::BuildError::UnknownInstance { name, .. }) if name == "absent")
     );
-    let mut missing = placeholder();
+    let mut missing = display();
     missing.anchor = Some("absent".into());
     assert_eq!(
         scene(&registry, &palette)
             .instance("item", "box", [30.0, 30.0])
-            .placeholder(missing)
+            .display(missing)
             .build()
             .unwrap_err()
             .to_string(),
-        "scene `demo`: `placeholder temperature` needs anchor `absent` on `item`"
+        "scene `demo`: `display temperature` needs anchor `absent` on `item`"
     );
     let empty = Registry::empty();
     assert_eq!(
         scene(&empty, &palette)
-            .placeholder(placeholder())
+            .display(display())
             .build()
             .unwrap_err()
             .to_string(),
@@ -1053,7 +1053,7 @@ fn custom_motion_parameters_drive_all_variadic_targets_and_report_locations() {
         .with(
             "amount",
             svgoat::Binding {
-                placeholder: "distance".into(),
+                value: "distance".into(),
                 from: None,
                 to: None,
             },
@@ -1308,16 +1308,16 @@ fn overlay_order_changes_are_reported_in_both_directions() {
         ),
     );
     registry.register_asset("dial", asset("<g id=\"part-needle\"><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"0\"/></g><text>{value}{unit}</text>"));
-    let first = placeholder();
-    let mut second = placeholder();
+    let first = display();
+    let mut second = display();
     second.key = "pressure".into();
     let values = svgoat::Values::new()
         .with("temperature", svgoat::Value::Number(10.0))
         .with("pressure", svgoat::Value::Number(20.0));
     let before = scene(&registry, &palette)
         .instance("item", "box", [30.0, 30.0])
-        .placeholder(first)
-        .placeholder(second)
+        .display(first)
+        .display(second)
         .values(&values)
         .build()
         .unwrap()
@@ -1327,32 +1327,24 @@ fn overlay_order_changes_are_reported_in_both_directions() {
     let mut after = before.clone();
     after
         .overlays
-        .get_mut("placeholder:temperature@item:1")
+        .get_mut("display:temperature@item:1")
         .unwrap()
         .layer = 1;
     after
         .overlays
-        .get_mut("placeholder:pressure@item:1")
+        .get_mut("display:pressure@item:1")
         .unwrap()
         .layer = 0;
     for (first, second) in [(&before, &after), (&after, &before)] {
         let differences = first.diff(second, 0.1);
         assert_eq!(differences.len(), 1);
         assert_eq!(differences[0].kind, DifferenceKind::Order);
-        assert!(
-            differences[0]
-                .detail
-                .contains("placeholder:temperature@item:1")
-        );
-        assert!(
-            differences[0]
-                .detail
-                .contains("placeholder:pressure@item:1")
-        );
+        assert!(differences[0].detail.contains("display:temperature@item:1"));
+        assert!(differences[0].detail.contains("display:pressure@item:1"));
     }
     after
         .overlays
-        .get_mut("placeholder:temperature@item:1")
+        .get_mut("display:temperature@item:1")
         .unwrap()
         .text = Some("30C".into());
     let differences = before.diff(&after, 0.1);

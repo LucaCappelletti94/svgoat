@@ -11,8 +11,8 @@ use svgoat::scene::DisplayStyle;
 use svgoat::state::DifferenceKind;
 use svgoat::timeline::{Key, Prop};
 use svgoat::{
-    AnimError, Animation, AnimationContext, Asset, BuildError, InstanceSpec, Join, MismatchPolicy,
-    Overlay, ParamKind, ParamSpec, ParamValue, Params, PlaceholderSpec, Rect, RenderCtx,
+    AnimError, Animation, AnimationContext, Asset, BuildError, DisplaySpec, InstanceSpec, Join,
+    MismatchPolicy, Overlay, ParamKind, ParamSpec, ParamValue, Params, Rect, RenderCtx,
     Requirements, Scene, SceneBuilder, SequenceBuilder, SvgAsset, TargetPath, TargetReq, Theme,
     Value, Values,
 };
@@ -136,7 +136,7 @@ fn unknown_names_and_missing_parts_fail() {
 }
 
 #[test]
-fn warnings_for_bounds_conflicts_slots_and_placeholders() {
+fn warnings_for_bounds_conflicts_slots_and_missing_values() {
     let (registry, theme) = (registry(), THEME.build());
     let values = Values::new().with("set.speed", Value::Number(1200.0));
     let built = SceneBuilder::new("s", VIEW, Duration::from_secs(3), &registry, &theme)
@@ -158,10 +158,10 @@ fn warnings_for_bounds_conflicts_slots_and_placeholders() {
             3.0,
             Params::new().with("by", [-10.0, -10.0]),
         )
-        .placeholder(PlaceholderSpec {
+        .display(DisplaySpec {
             key: "set.temperature".into(),
             unit: " °C".into(),
-            display: DisplayStyle::Lcd,
+            style: DisplayStyle::Lcd,
             instance: None,
             anchor: None,
             at: Some([20.0, 40.0]),
@@ -178,7 +178,7 @@ fn warnings_for_bounds_conflicts_slots_and_placeholders() {
         DiagnosticCode::OutOfBounds,
         DiagnosticCode::PropertyConflict,
         DiagnosticCode::UnboundSlot,
-        DiagnosticCode::MissingPlaceholder,
+        DiagnosticCode::MissingValue,
     ] {
         assert!(
             codes.contains(&expected),
@@ -1408,7 +1408,7 @@ fn cuts_join_any_scenes_without_comparing_or_fading() {
 }
 
 #[test]
-fn placeholder_displays_and_indicators_take_part_in_joins() {
+fn displays_and_indicators_take_part_in_joins() {
     let (registry, theme) = (registry(), THEME.build());
     let fast = Values::new().with("set.speed", Value::Number(1200.0));
     let slow = Values::new().with("set.speed", Value::Number(900.0));
@@ -1416,10 +1416,10 @@ fn placeholder_displays_and_indicators_take_part_in_joins() {
         let scene = SceneBuilder::new(id, VIEW, Duration::from_secs(2), &registry, &theme)
             .values(values)
             .instance_spec(jar([100.0, 250.0]))
-            .placeholder(PlaceholderSpec {
+            .display(DisplaySpec {
                 key: "set.speed".into(),
                 unit: " rpm".into(),
-                display: DisplayStyle::Lcd,
+                style: DisplayStyle::Lcd,
                 instance: None,
                 anchor: None,
                 at: Some([300.0, 40.0]),
@@ -1460,7 +1460,7 @@ fn placeholder_displays_and_indicators_take_part_in_joins() {
             .collect::<Vec<_>>()
     };
 
-    let display = "placeholder:set.speed:1".to_owned();
+    let display = "display:set.speed:1".to_owned();
     assert_eq!(
         differences(&readout("a", &fast), &plain),
         [(display.clone(), DifferenceKind::Disappears)]
