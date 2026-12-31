@@ -123,7 +123,10 @@ pub(crate) fn split(
     }
     let painted = |cell: &[Point]| painted_within(hulls, cell);
     let total = painted(&outline);
-    let least = fracture.smallest * fracture.smallest;
+    let (toughness, smallest) = fracture
+        .settled()
+        .expect("a checked fracture states its settings");
+    let least = smallest * smallest;
     let reach = libm::fmaximum_num(
         outline
             .iter()
@@ -172,7 +175,7 @@ pub(crate) fn split(
         let cells = cached.iter().filter(|cell| cell.len() >= 3);
         let crack =
             (cells.clone().map(|cell| perimeter(cell)).sum::<f64>() - perimeter(&outline)) / 2.0;
-        let consumed = fracture.toughness * crack;
+        let consumed = toughness * crack;
         let shown: Vec<(&[Point], f64)> = cells
             .map(|cell| {
                 let paint = painted(cell);

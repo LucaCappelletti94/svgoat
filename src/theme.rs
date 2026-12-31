@@ -120,9 +120,13 @@ pub enum PaintError {
     /// A malformed tint percentage.
     #[error("bad tint in `{0}`, expected role:NAME/0..100")]
     BadTint(String),
+    /// A `paint:` token that is not of its form.
+    #[error("paint `{0}` is not written `paint:KEY/NAME` or `paint:KEY/VIEW/NAME`")]
+    BadReference(String),
 }
 
-fn valid_name(name: &str) -> bool {
+/// Whether `name` can name a role.
+pub(crate) fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|first| first.is_ascii_lowercase())
         && chars.all(|character| {

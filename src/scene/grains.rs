@@ -793,7 +793,7 @@ fn checked(mechanics: &Mechanics) -> Result<(), MechanicsError> {
         return Err(MechanicsError::FracturedGrains);
     }
     crate::mechanics::rig::checked(mechanics.gravity, "gravity", |_| true)?;
-    crate::mechanics::rig::checked(mechanics.density, "density", |value| value > 0.0)?;
+    crate::mechanics::rig::checked(mechanics.density_of(None), "density", |value| value > 0.0)?;
     crate::mechanics::rig::checked(mechanics.friction, "friction", |value| value >= 0.0)
 }
 
@@ -809,7 +809,7 @@ fn push_grains<'s>(
     for ((position, velocity, from), size) in entries {
         let grain_radius = radius * size;
         let area = PI * grain_radius * grain_radius;
-        let mut grain = Grain::new(position, grain_radius, mechanics.density * area);
+        let mut grain = Grain::new(position, grain_radius, mechanics.density_of(None) * area);
         grain.velocity = velocity;
         grain.gravity = mechanics.gravity;
         grain.friction = mechanics.friction;

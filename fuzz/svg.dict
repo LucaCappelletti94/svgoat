@@ -40,6 +40,8 @@
 " class=\""
 " data-default-state=\""
 " data-closure=\"cap\""
+" data-paints=\"powder:ink\""
+" data-material=\""
 "url("
 "url(#"
 "URL(#"

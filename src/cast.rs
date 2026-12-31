@@ -381,6 +381,12 @@ impl Cast {
         self
     }
 
+    /// Whether it fills nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// What fills `key`.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Fill> {
@@ -436,7 +442,8 @@ impl From<&str> for Fill {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Needs {
     /// What it uses of each placeholder, one it uses nothing of included. A part shown alone also
-    /// counts among the parts of the drawing it is taken from.
+    /// counts among the parts of the drawing it is taken from. One whose paint or material alone it
+    /// reads is here too, though it draws no instance of it.
     pub placeholders: BTreeMap<Placeholder, DrawingNeeds>,
     /// Ids the scene names that it does not list, as those of instances it takes over from the
     /// scene it continues, whose needs are absent from `placeholders`.
@@ -458,6 +465,10 @@ pub struct DrawingNeeds {
     pub act: bool,
     /// Whether something lies inside it.
     pub inside: bool,
+    /// Paints it reads, which the main drawing may state for a view that states none.
+    pub paints: BTreeSet<String>,
+    /// Whether it reads the material, which the main drawing may state for a view that states none.
+    pub material: bool,
 }
 
 /// Something a scene needs that a fill lacks.
@@ -506,6 +517,12 @@ pub enum Lack {
     /// An inside.
     #[error("has no inside")]
     Inside,
+    /// The paint of this name.
+    #[error("states no paint `{0}`")]
+    Paint(String),
+    /// A material.
+    #[error("states no material")]
+    Material,
 }
 
 /// A redraw that does not state what it must.

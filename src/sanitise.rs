@@ -222,6 +222,8 @@ const ROOT_ATTRIBUTES: &[&str] = &[
     "data-closure",
     "data-act",
     "data-tags",
+    "data-paints",
+    "data-material",
 ];
 
 /// Drops inert elements, then refuses everything outside the allow-list, listing every offence in document order.

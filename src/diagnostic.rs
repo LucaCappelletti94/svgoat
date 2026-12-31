@@ -5,6 +5,7 @@ use std::fmt;
 use serde::Serialize;
 
 use crate::cast::{FitError, RedrawError, Unmet};
+use crate::material::MaterialError;
 use crate::state::{CameraState, StateDifference};
 use crate::theme::PaintError;
 
@@ -163,12 +164,12 @@ pub enum BuildError {
         /// Requested name.
         name: String,
     },
-    /// The cast lacks a key an instance stands for.
-    #[error("scene `{scene}`: the cast fills no `{key}`, which `{instance}` stands for")]
+    /// The cast lacks a key an instance stands for, or whose paint or material something reads.
+    #[error("scene `{scene}`: the cast fills no `{key}`, which `{instance}` needs")]
     Unfilled {
         /// Scene id.
         scene: String,
-        /// Instance id.
+        /// Instance id, or the animation of the step that reads the key.
         instance: String,
         /// Key of the placeholder.
         key: String,
@@ -180,6 +181,32 @@ pub enum BuildError {
         scene: String,
         /// Everything missing, over all placeholders.
         unmet: Vec<Unmet>,
+    },
+    /// A paint a scene reads from a drawing names a role the theme lacks.
+    #[error(
+        "scene `{scene}`: `{drawing}` states role `{role}` for its paint `{paint}`, which the theme lacks"
+    )]
+    UnknownPaintRole {
+        /// Scene id.
+        scene: String,
+        /// Registry name of the drawing.
+        drawing: String,
+        /// Name of the paint.
+        paint: String,
+        /// Role it states.
+        role: String,
+    },
+    /// The material a drawing names gives nothing to read.
+    #[error("scene `{scene}`: material `{material}` of `{drawing}` {error}")]
+    Material {
+        /// Scene id.
+        scene: String,
+        /// Registry name of the drawing.
+        drawing: String,
+        /// Name of the material.
+        material: String,
+        /// Why.
+        error: MaterialError,
     },
     /// A redraw stands for a placeholder whose fill it is no true picture of.
     #[error("scene `{scene}`: redraw `{instance}` does not fit `{drawing}`, which fills `{key}`")]
@@ -849,6 +876,9 @@ pub enum MechanicsError {
     /// A setting that must be a positive finite number, or a finite one, is not.
     #[error("its `{0}` is out of range")]
     OutOfRange(&'static str),
+    /// A setting is neither stated nor read from a material.
+    #[error("it states neither `{0}` nor a material giving it")]
+    Unstated(&'static str),
     /// A step puts it into a container, which the model does once it lies in one.
     #[error("a step puts it into a container, which the model does once it lies in one")]
     Transferred,

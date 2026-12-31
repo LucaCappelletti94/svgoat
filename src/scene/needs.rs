@@ -6,12 +6,13 @@ use super::bodies::{FRAGMENT, PULL, WIND};
 use super::grains::ADD_GRAINS;
 use super::lights::LIGHT;
 use super::pacing::HOLD;
+use super::stated;
 use super::{
     CAMERA, CONTAIN, InstanceSpec, MOUTH, PLACE_INTO, Position, RELEASE, SceneSpec, StepSpec,
 };
 use crate::asset::AssetInfo;
 use crate::cast::{
-    Cast, DrawingNeeds, Drawn, Lack, Needs, Placeholder, Redraw, RedrawError, Unmet,
+    Cast, DrawingNeeds, Drawn, Fill, Lack, Needs, Placeholder, Redraw, RedrawError, Unmet,
 };
 use crate::composite::{self, Act};
 use crate::diagnostic::BuildError;
@@ -22,7 +23,8 @@ const INSIDE: &str = "inside";
 
 impl SceneSpec {
     /// What the scene uses of each drawing it leaves open, worked out from its instances, their
-    /// attachments, its displays and its steps with composites expanded.
+    /// attachments, its displays, the paints and materials it reads and its steps with composites
+    /// expanded.
     ///
     /// A scene that continues another lists none of the instances it takes over, so what it needs
     /// of those is absent and the ids it names them by are in [`Needs::unresolved`]. The spec of a
@@ -33,7 +35,7 @@ impl SceneSpec {
     ///
     /// # Errors
     /// [`BuildError`] for a composite that cannot be expanded, a step outside the scene, an
-    /// unknown mark and an unknown animation.
+    /// unknown mark, an unknown animation and a malformed `paint:` token.
     pub fn needs(&self, registry: &Registry) -> Result<Needs, BuildError> {
         self.survey(registry, &Cast::new())
     }
@@ -64,12 +66,17 @@ impl SceneSpec {
                 continue;
             };
             let drawing = drawing_of(placeholder, seen, registry);
-            if let Some(asset) = registry.asset(&drawing) {
-                for lack in lacking(needs, asset.info()) {
-                    lacks(&drawing, lack);
+            let Some(asset) = registry.asset(&drawing) else {
+                if whole {
+                    lacks(&drawing, Lack::Asset);
                 }
-            } else if whole {
-                lacks(&drawing, Lack::Asset);
+                continue;
+            };
+            for lack in lacking(needs, asset.info()) {
+                lacks(&drawing, lack);
+            }
+            for (drawing, lack) in silent(needs, fill, seen, registry) {
+                lacks(drawing, lack);
             }
         }
         Ok(unmet)
@@ -89,11 +96,7 @@ impl SceneSpec {
         for instance in &self.instances {
             self.check_redraw(instance, cast)?;
         }
-        if self
-            .instances
-            .iter()
-            .any(|instance| matches!(instance.drawn, Drawn::Placeholder(_)))
-        {
+        if !cast.is_empty() {
             let unmet = self.unmet(cast, registry)?;
             if !unmet.is_empty() {
                 return Err(BuildError::UnmetNeeds {
@@ -179,6 +182,12 @@ impl SceneSpec {
         survey.list_pieces(expanded.steps.iter().map(|(_, step)| step));
         for instance in &self.instances {
             survey.instance(instance);
+            for paint in stated::paints(instance) {
+                survey.paint(&self.id, &instance.id, paint)?;
+            }
+            for placeholder in stated::materials(instance) {
+                survey.whole(placeholder).material = true;
+            }
         }
         for (_, step) in &expanded.steps {
             survey.step(&self.id, step, registry)?;
@@ -261,6 +270,39 @@ fn lacking(needs: &DrawingNeeds, info: &AssetInfo) -> Vec<Lack> {
         .collect()
 }
 
+/// The paints and the material `needs` asks of the drawing `seen` of `fill` that the drawings
+/// speaking for it lack, each with that drawing.
+fn silent<'f>(
+    needs: &DrawingNeeds,
+    fill: &'f Fill,
+    seen: &'f str,
+    registry: &'f Registry,
+) -> Vec<(&'f str, Lack)> {
+    let mut silent = Vec::new();
+    let lost = (fill.drawing.as_str(), Lack::Asset);
+    if !needs.paints.is_empty() {
+        match stated::speaking(fill, seen, registry, |info| !info.paints.is_empty()) {
+            Some((drawing, info)) => silent.extend(
+                needs
+                    .paints
+                    .iter()
+                    .filter(|paint| !info.paints.contains_key(*paint))
+                    .map(|paint| (drawing, Lack::Paint(paint.clone()))),
+            ),
+            None => silent.push(lost.clone()),
+        }
+    }
+    if needs.material {
+        match stated::speaking(fill, seen, registry, |info| info.material.is_some()) {
+            Some((_, info)) if info.material.is_some() => {}
+            Some((drawing, _)) => silent.push((drawing, Lack::Material)),
+            None if silent.contains(&lost) => {}
+            None => silent.push(lost),
+        }
+    }
+    silent
+}
+
 /// Needs gathered over a scene, by the ids it names its instances with.
 #[derive(Default)]
 struct Survey<'s> {
@@ -274,12 +316,7 @@ impl<'s> Survey<'s> {
         if let Some(shown) = &placeholder {
             self.needs.placeholders.entry(shown.clone()).or_default();
             if let Some(part) = &shown.part {
-                let whole = Placeholder {
-                    part: None,
-                    ..shown.clone()
-                };
-                let needs = self.needs.placeholders.entry(whole).or_default();
-                needs.parts.insert(part.clone());
+                self.whole(shown).parts.insert(part.clone());
             }
         }
         self.listed.insert(id, placeholder);
@@ -311,6 +348,23 @@ impl<'s> Survey<'s> {
                 self.needs.unresolved.insert(id.to_owned());
             }
         }
+    }
+
+    /// What the scene uses of the whole drawing `placeholder` shows or is a part of.
+    fn whole(&mut self, placeholder: &Placeholder) -> &mut DrawingNeeds {
+        let whole = Placeholder {
+            part: None,
+            ..placeholder.clone()
+        };
+        self.needs.placeholders.entry(whole).or_default()
+    }
+
+    /// Records the paint `text`, stated by `by` of scene `scene`, reads, if any.
+    fn paint(&mut self, scene: &str, by: &str, text: &str) -> Result<(), BuildError> {
+        if let Some((placeholder, name)) = stated::reference(scene, by, text)? {
+            self.whole(&placeholder).paints.insert(name.to_owned());
+        }
+        Ok(())
     }
 
     /// Records that the scene places something at `point`.
@@ -368,6 +422,9 @@ impl<'s> Survey<'s> {
         }
         for point in step.params.0.values().flat_map(ParamValue::anchors) {
             self.anchor(point);
+        }
+        for text in step.params.0.values().flat_map(ParamValue::texts) {
+            self.paint(scene, &step.animation, text)?;
         }
         match step.animation.as_str() {
             WIND | ADD_GRAINS | LIGHT | HOLD | CAMERA => {}

@@ -18,8 +18,8 @@ use svgoat::state::CameraState;
 use svgoat::storyboard::{StoryboardOptions, storyboard};
 use svgoat::time::Easing;
 use svgoat::{
-    CameraMove, Cast, Composite, Diagnostic, Dissolve, Fade, FadeOut, Join, Light, MoveFade,
-    MoveFadeOut, Reframe, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence,
+    CameraMove, Cast, Composite, Diagnostic, Dissolve, Fade, FadeOut, Join, Light, Material,
+    MoveFade, MoveFadeOut, Reframe, Registry, RenderCtx, Scene, SceneBuilder, SceneSpec, Sequence,
     SequenceBuilder, Severity, StandardScene, SvgAsset, Theme, ThemeSpec, Values,
 };
 
@@ -81,6 +81,8 @@ struct ProjectFile {
     values: Option<PathBuf>,
     /// What fills the placeholders of its scenes.
     cast: Option<PathBuf>,
+    /// What its drawings mean by the materials they name.
+    materials: Option<PathBuf>,
     assets: Option<PathBuf>,
     animations: Option<PathBuf>,
     scenes: PathBuf,
@@ -430,6 +432,11 @@ fn load(project_path: &Path) -> Result<Project, CliError> {
         None => Cast::new(),
     };
     let mut registry = Registry::standard();
+    if let Some(path) = &project.materials {
+        for (name, material) in parse_toml::<BTreeMap<String, Material>>(&base.join(path))? {
+            registry.register_material(name, material);
+        }
+    }
     if let Some(directory) = &project.assets {
         for path in listing(&base.join(directory), "svg")? {
             let asset = SvgAsset::parse(&read(&path)?).map_err(|source| CliError::Asset {

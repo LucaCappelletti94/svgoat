@@ -15,6 +15,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, Part, confining_outline};
+use crate::cast::Placeholder;
 use crate::geom::{Affine, Point, clip_convex, dot, extent, minus, plus, scaled};
 use crate::timeline::Pose;
 
@@ -93,7 +94,7 @@ impl Liquid {
     ///
     /// Returns [`LiquidError`] for a nonfinite or out-of-range setting, a share of a solid
     /// outside 0 up to but not including 1, a negative or nonfinite sedimentation coefficient,
-    /// two solids in one paint, a negative or nonfinite setting of what a solid takes up, two
+    /// two solids in one paint, a negative, nonfinite or missing setting of what a solid takes up, two
     /// solids taking up one mass, a share of an extract outside 0 up to but not including 1, two
     /// extracts in one paint, or a share of a liquid mixed in outside 0 to 1 or shares of those
     /// adding up to more than 1.
@@ -132,8 +133,11 @@ impl Liquid {
             {
                 return Err(LiquidError::Masses(uptake.mass.clone()));
             }
+            if uptake.seconds.is_none() && uptake.material.is_none() {
+                return Err(LiquidError::Unstated(uptake.mass.clone()));
+            }
             for (setting, value) in [
-                ("seconds", uptake.seconds),
+                ("seconds", uptake.seconds.unwrap_or_default()),
                 ("shaking", uptake.shaking),
                 ("stirring", uptake.stirring),
             ] {
@@ -207,8 +211,13 @@ pub struct Uptake {
     /// Id of the instance of the mass, lying inside the container of the liquid.
     pub mass: String,
     /// Seconds a grain of the mean area of the mass moves under the stirred liquid with no grain
-    /// over it before the liquid takes it up, a grain of another area taking them in proportion.
-    pub seconds: f64,
+    /// over it before the liquid takes it up, a grain of another area taking them in proportion,
+    /// those of its `material` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// Fill of the cast whose material gives the seconds it does not state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Placeholder>,
     /// Share of the liquid's gravity its container speeds up by, other than by whirling, past
     /// which the container stirs it.
     pub shaking: f64,
@@ -275,6 +284,9 @@ pub enum LiquidError {
         /// Rejected value.
         value: f64,
     },
+    /// It states neither how long it takes to take up the mass it names nor a material giving it.
+    #[error("its liquid takes up `{0}` in no stated `seconds`, nor in those of a material")]
+    Unstated(String),
     /// The liquid takes up what is no mass of grains lying inside its container.
     #[error("its liquid takes up `{0}`, which is no mass of grains lying inside it")]
     Mass(String),

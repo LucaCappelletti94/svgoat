@@ -985,3 +985,31 @@ fn a_cast_file_fills_the_placeholders_of_a_project() {
         assert_eq!(read("plain").unwrap(), read("filled").unwrap(), "{scene}");
     }
 }
+
+#[test]
+fn a_materials_file_says_what_the_drawings_of_a_project_are_made_of() {
+    let project = ProjectDirectory::new();
+    project.replace("assets/flask.svg", "<svg ", "<svg data-material=\"glass\" ");
+    project.replace(
+        "project.toml",
+        "assets =",
+        "cast = \"cast.toml\"\nmaterials = \"materials.toml\"\nassets =",
+    );
+    fs::write(
+        project.0.join("cast.toml"),
+        "[container]\ndrawing = \"flask\"\n",
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("scenes/s9-stand.toml"),
+        "id = \"s9-stand\"\nduration = 1.0\nview_box = { x = 0, y = 0, width = 400, height = 300 }\n\n[[instances]]\nid = \"block\"\ndrawing = \"flask\"\nat = [200, 200]\nmechanics = { material = \"container\" }\n",
+    )
+    .unwrap();
+    let materials = project.0.join("materials.toml");
+    fs::write(&materials, "[steel]\ndensity = 8.0\n").unwrap();
+    let unknown = project.run("check", &[]);
+    assert_failure(&unknown, "material `glass` of `flask` is not registered");
+    fs::write(&materials, "[glass]\ndensity = 2.5\n").unwrap();
+    let known = project.run("check", &[]);
+    assert!(known.status.success(), "{}", diagnostics(&known));
+}

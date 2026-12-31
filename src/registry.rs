@@ -6,16 +6,18 @@ use std::sync::{Arc, OnceLock};
 use crate::animation::Animation;
 use crate::asset::{Asset, AssetError, cut};
 use crate::composite::Composite;
+use crate::material::Material;
 use crate::mechanics::rig::nested;
 
 type CutPart = OnceLock<Result<Option<Arc<dyn Asset>>, AssetError>>;
 
-/// Assets, animations and composites by name. Holds code only, never storage access.
+/// Assets, animations, composites and materials by name. Holds code only, never storage access.
 #[derive(Clone, Default)]
 pub struct Registry {
     assets: BTreeMap<String, Arc<dyn Asset>>,
     animations: BTreeMap<String, Arc<dyn Animation>>,
     composites: BTreeMap<String, Arc<Composite>>,
+    materials: BTreeMap<String, Material>,
     /// Part results cached independently by `ASSET/PART`.
     parts: OnceLock<BTreeMap<String, CutPart>>,
 }
@@ -70,6 +72,12 @@ impl Registry {
         self
     }
 
+    /// Adds or replaces what drawings mean by `data-material="NAME"`.
+    pub fn register_material(&mut self, name: impl Into<String>, material: Material) -> &mut Self {
+        self.materials.insert(name.into(), material);
+        self
+    }
+
     /// An asset by name, `ASSET/PART` naming part `PART` cut out of asset `ASSET` with its pivot as
     /// origin.
     #[must_use]
@@ -89,6 +97,16 @@ impl Registry {
                     .is_some_and(|asset| nested(asset.info(), part, outer))
         });
         format!("{}/{part}", whole.map_or(drawing, |(name, _)| name))
+    }
+
+    /// The asset named `drawing`, or the one a part so named is cut from.
+    pub(crate) fn whole(&self, drawing: &str) -> Option<&dyn Asset> {
+        let asset = self.assets.get(drawing).or_else(|| {
+            let (name, part) = drawing.rsplit_once('/')?;
+            let asset = self.assets.get(name)?;
+            asset.info().part(part).is_some().then_some(asset)
+        })?;
+        Some(asset.as_ref())
     }
 
     pub(crate) fn try_asset(&self, name: &str) -> Result<Option<&dyn Asset>, AssetError> {
@@ -135,6 +153,12 @@ impl Registry {
     #[must_use]
     pub fn composite(&self, name: &str) -> Option<&Composite> {
         self.composites.get(name).map(AsRef::as_ref)
+    }
+
+    /// A material by name.
+    #[must_use]
+    pub fn material(&self, name: &str) -> Option<&Material> {
+        self.materials.get(name)
     }
 
     /// Every composite, by name.

@@ -80,7 +80,8 @@ fn registry() -> Registry {
 fn uptake(seconds: f64) -> Uptake {
     Uptake {
         mass: "powder".to_owned(),
-        seconds,
+        seconds: Some(seconds),
+        material: None,
         shaking: SHAKING,
         stirring: STIRRING,
         tint: Some("role:extract".to_owned()),
@@ -583,7 +584,8 @@ fn a_liquid_that_cannot_take_up_its_mass_does_not_build() {
     let stating = |mass: &str, shaking, stirring| {
         taking_up(Uptake {
             mass: mass.to_owned(),
-            seconds: 1.0,
+            seconds: Some(1.0),
+            material: None,
             shaking,
             stirring,
             tint: None,
