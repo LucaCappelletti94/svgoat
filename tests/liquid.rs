@@ -1,10 +1,12 @@
 //! Liquids answer the motion of the containers holding them.
 
 use core::time::Duration;
+use svgoat_test_support::raster;
 use svgoat_test_support::theme::{MECHANICS, ThemeFixture};
 
 use svgoat::diagnostic::DiagnosticCode;
 use svgoat::liquid::Liquid;
+use svgoat::render::Renderer;
 use svgoat::state::{DifferenceKind, PartState};
 use svgoat::{
     Built, InstanceSpec, Params, Rect, Registry, RenderCtx, Scene, SceneBuilder, StandardScene,
@@ -53,6 +55,82 @@ fn jolted(
     )
     .build()
     .expect("The scene builds.")
+}
+
+#[test]
+fn a_dispenser_drawn_full_shows_its_dose_until_it_expels_it() {
+    let filled = |scale_y: f64| PartState {
+        scale_y,
+        ..PartState::default()
+    };
+    let registry = Registry::standard();
+    let theme = THEME.build();
+    let renderer = Renderer::new();
+    let cylinder = Rect::new(100.0, 40.0, 40.0, 70.0);
+    let dosed = |amount: f64, expels: bool| {
+        let builder = SceneBuilder::new(
+            "dose",
+            Rect::new(0.0, 0.0, 240.0, 240.0),
+            Duration::from_secs(3),
+            &registry,
+            &theme,
+        )
+        .instance_spec(
+            InstanceSpec::scene("bottle", "bottle", [120.0, 200.0])
+                .slot("liquid", "liquid")
+                .part("liquid", filled(0.9)),
+        )
+        .instance_spec(
+            InstanceSpec::scene("dispenser", "dispenser", [0.0, -93.0])
+                .inside("bottle")
+                .slot("liquid", "liquid")
+                .part("liquid", filled(0.0)),
+        )
+        .instance_spec(
+            InstanceSpec::scene("vial", "vial", [160.0, 200.0])
+                .slot("liquid", "liquid")
+                .slot("powder", "ink")
+                .slot("solid", "ink")
+                .part("liquid", filled(0.0)),
+        )
+        .step(
+            "draw",
+            &["dispenser"],
+            0.3,
+            0.9,
+            Params::new().with("amount", amount),
+        );
+        if expels {
+            builder.step("expel", &["dispenser"], 1.2, 1.8, Params::new())
+        } else {
+            builder
+        }
+        .build()
+        .expect("The scene builds.")
+        .output
+    };
+    let shown = |scene: &StandardScene, time: f64| {
+        raster::painted_in(
+            &renderer,
+            scene,
+            (time, 960),
+            cylinder,
+            [112.0, 57.0, 208.0],
+        )
+    };
+    for (expels, times) in [
+        (true, &[0.9, 0.95, 1.1, 1.19][..]),
+        (false, &[0.95, 2.0, 3.0]),
+    ] {
+        let (nearly, full) = (dosed(0.999, expels), dosed(1.0, expels));
+        for &time in times {
+            let (nearly, full) = (shown(&nearly, time), shown(&full, time));
+            assert!(nearly > 400.0, "{nearly} at {time} s");
+            assert!(full >= nearly, "{full} of {nearly} at {time} s");
+        }
+    }
+    let expelled = shown(&dosed(1.0, true), 2.5);
+    assert!(expelled < 1.0, "{expelled}");
 }
 
 fn warned(built: &Built<StandardScene>, code: DiagnosticCode) -> bool {
