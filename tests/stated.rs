@@ -300,6 +300,15 @@ fn wet(
 }
 
 #[test]
+fn a_scene_that_reads_only_paints_keeps_the_numbers_it_states() {
+    let cast = sample("beetle");
+    let broken = |role: &str| svg(&ground(role, Fracture::new(2.0e4, 5.0), &cast).unwrap());
+    assert_eq!(broken("paint:sample/powder"), broken("bark"));
+    let stirred = |paint: &str| svg(&wet([paint; 4], (Some(0.1), None), &cast));
+    assert_eq!(stirred("paint:sample/powder"), stirred("role:bark"));
+}
+
+#[test]
 fn an_uptake_needs_its_seconds_from_the_scene_or_the_material() {
     let failed = |material: Option<Placeholder>| {
         try_wet(["role:bark"; 4], (None, material), &sample("heavy")).unwrap_err()
