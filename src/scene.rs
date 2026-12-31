@@ -13,7 +13,8 @@ use crate::animation::{
     StepOutput, Target, TargetPath, TargetPoint, parse_easing,
 };
 use crate::asset::{
-    Asset, AssetInfo, GEOMETRY, PaintedHull, Part, covering_outlines, paint_attributes, shape_hull,
+    Asset, AssetInfo, GEOMETRY, PaintedHull, Part, Widths, covering_outlines, divide_strokes,
+    local_transform, paint_attributes, shape_hull, stretch_strokes, width_within,
 };
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, DEPTH_ID, FIXED_ID, Shots};
 use crate::cast::{Cast, Drawn, DrawnInstance, Fit, Placeholder, Redraw};
@@ -304,10 +305,11 @@ pub struct InstanceSpec {
     /// Anchors of its own drawing that `at` places instead of the origin, posed as it starts.
     #[serde(default, skip_serializing_if = "Aligned::is_origin")]
     pub aligned: Aligned,
-    /// Uniform scale, on top of the one `fit` comes to.
+    /// Uniform scale of the drawing and of what it holds or carries, on top of the size `fit`
+    /// gives the drawing alone.
     #[serde(default = "one")]
     pub scale: f64,
-    /// Room the drawing filling its placeholder is scaled to, its own size when absent.
+    /// Room the drawing filling its placeholder is resized to, its own size when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<Fit>,
     /// Initial state; the asset default when absent.
@@ -486,7 +488,7 @@ impl InstanceSpec {
         }
     }
 
-    /// Scales what fills its placeholder to the room of `fit`.
+    /// Resizes what fills its placeholder to the room of `fit`.
     #[must_use]
     pub fn fit(mut self, fit: Fit) -> Self {
         self.fit = Some(fit);
@@ -1067,7 +1069,34 @@ impl<'a> SceneBuilder<'a> {
             registry: self.registry,
             theme: self.theme,
         };
-        let read = reader.read(spec.sized(cast, self.registry)?)?;
+        let ratios = spec.ratios(cast, self.registry)?;
+        let sized: Vec<Option<Registry>> = spec
+            .instances
+            .iter()
+            .zip(&drawings)
+            .zip(&ratios)
+            .map(|((instance, drawing), &ratio)| {
+                let whole = self.registry.named_whole(drawing);
+                let (name, asset) = whole.filter(|_| ratio.total_cmp(&1.0).is_ne())?;
+                let widths = if instance.strokes_follow_size {
+                    Widths::Sized
+                } else {
+                    Widths::Kept
+                };
+                Some(Registry::of_sized(name, asset, ratio, widths))
+            })
+            .collect();
+        let drawings: Vec<Fitted<'_>> = drawings
+            .into_iter()
+            .zip(ratios)
+            .zip(&sized)
+            .map(|((name, ratio), sized)| Fitted {
+                name,
+                ratio,
+                registry: sized.as_ref().unwrap_or(self.registry),
+            })
+            .collect();
+        let read = reader.read(&spec)?;
         Compositor::new(&read, &drawings, reader, self.values)?.run(spec.clone(), inherited)
     }
 
@@ -1262,13 +1291,36 @@ struct PlacedOverlay {
     under: Option<usize>,
 }
 
+/// Which drawing an instance shows, and how large.
+#[derive(Clone)]
+struct Fitted<'a> {
+    /// Registry name.
+    name: String,
+    /// How many times as large as registered.
+    ratio: f64,
+    /// Where `name` and the parts cut out of its drawing are found at that size.
+    registry: &'a Registry,
+}
+
+impl<'a> Fitted<'a> {
+    /// What it names, at its size, for scene `scene`.
+    fn asset(&self, scene: &str) -> Result<&'a dyn Asset, BuildError> {
+        self.registry
+            .asset(&self.name)
+            .ok_or_else(|| BuildError::UnknownAsset {
+                scene: scene.to_owned(),
+                name: self.name.clone(),
+            })
+    }
+}
+
 /// An instance as the compositor places it.
 struct Placed<'a> {
     /// Base of its element ids, its id or, for the copy a release leaves in place, `ID--heldN`.
     key: String,
     spec: InstanceSpec,
-    /// Registry name of `asset`.
-    drawing: String,
+    drawing: Fitted<'a>,
+    /// What `drawing` names, at its size.
     asset: &'a dyn Asset,
     /// Asset units to the parent's units, the scene's or, when attached, the parent's asset units.
     placement: Placement,
@@ -1705,25 +1757,6 @@ fn valid_piece(piece: &[[f64; 2]]) -> bool {
             || turns.iter().all(|turn| *turn <= tolerance))
 }
 
-/// Divides every `stroke-width` of `drawing` by `scale`, giving the root the divided default, so
-/// its strokes keep their width in scene units.
-fn divide_strokes(drawing: &mut Element, scale: f64) {
-    if drawing.get("stroke-width").is_none() {
-        drawing.set("stroke-width", "1");
-    }
-    if (scale - 1.0).abs() < 1e-12 {
-        return;
-    }
-    drawing.walk_mut(&mut |element| {
-        if let Some(width) = element
-            .get("stroke-width")
-            .and_then(crate::asset::stroke_width)
-        {
-            element.set("stroke-width", fmt_num(width / scale));
-        }
-    });
-}
-
 /// Suffix of the ids of the mirrored copy a turnover draws of a part.
 const FLIPPED: &str = "--flip";
 
@@ -2101,10 +2134,18 @@ fn mix_id(instance: &str, layer: usize) -> String {
 /// over it a layer in each paint mixed into it and one in the paint of each of its extracts,
 /// and over those the turbid liquid and the pellet of what it carries, in the paint of that.
 fn pour(drawing: &mut Element, key: &str, poured: &Poured) {
+    let part = part_id(key, LIQUID_PART);
+    let around = width_within(drawing, &part);
     let wrapper = drawing
-        .find_mut(&part_id(key, LIQUID_PART))
+        .find_mut(&part)
         .expect("a sloshing liquid part is drawn as an animated part");
-    let surface = painted_like(wrapper, surface_id(key));
+    let mut surface = painted_like(wrapper, surface_id(key));
+    let drawn = shape_path(wrapper)
+        .into_iter()
+        .fold(Affine::default(), |transform, element| {
+            transform.then(&local_transform(element))
+        });
+    stretch_strokes(&mut surface, around, drawn.length_scale());
     let outlined = |mut element: Element, outlines: &[Outline]| {
         if let Some(first) = outlines.first() {
             element.set(
@@ -2687,8 +2728,7 @@ impl<'a> Compositor<'a> {
     /// Mount of `instance` on the instance it is attached to or contained in, if any.
     fn parent_mount(
         spec: &SceneSpec,
-        drawings: &[String],
-        registry: &Registry,
+        drawings: &[Fitted<'_>],
         scene: &str,
         instance: &InstanceSpec,
     ) -> Result<Option<Mount>, BuildError> {
@@ -2703,12 +2743,12 @@ impl<'a> Compositor<'a> {
             (None, Some(container)) => (container.as_str(), "inside", true),
             (None, None) => return Ok(None),
         };
-        Self::mount(spec, drawings, registry, to, anchor, contained).map(Some)
+        Self::mount(spec, drawings, to, anchor, contained).map(Some)
     }
 
     fn new(
         spec: &'a SceneSpec,
-        drawings: &[String],
+        drawings: &[Fitted<'a>],
         reader: stated::Reader<'a>,
         values: Option<&'a Values>,
     ) -> Result<Self, BuildError> {
@@ -2728,20 +2768,15 @@ impl<'a> Compositor<'a> {
                     id: instance.id.clone(),
                 });
             }
-            let asset = registry
-                .asset(drawing)
-                .ok_or_else(|| BuildError::UnknownAsset {
-                    scene: scene.clone(),
-                    name: drawing.clone(),
-                })?;
+            let asset = drawing.asset(&scene)?;
             Self::check_drawn(&scene, instance, asset)?;
-            assets_used.insert(drawing.clone());
+            assets_used.insert(drawing.name.clone());
             let mut placement = Placement {
                 at: instance.at.numbers(),
                 scale: instance.scale,
                 origin: asset.info().origin,
             };
-            let mount = Self::parent_mount(spec, drawings, registry, &scene, instance)?;
+            let mount = Self::parent_mount(spec, drawings, &scene, instance)?;
             if let Some(mount) = &mount {
                 placement.at = Point::new(
                     mount.anchor.x + placement.at.x,
@@ -2848,8 +2883,7 @@ impl<'a> Compositor<'a> {
     /// or drawn inside it when `contained`.
     fn mount(
         spec: &SceneSpec,
-        drawings: &[String],
-        registry: &Registry,
+        drawings: &[Fitted<'_>],
         to: &str,
         anchor: &str,
         contained: bool,
@@ -2863,13 +2897,7 @@ impl<'a> Compositor<'a> {
                 step: usize::MAX,
                 name: to.to_owned(),
             })?;
-        let parent_asset =
-            registry
-                .asset(&drawings[parent])
-                .ok_or_else(|| BuildError::UnknownAsset {
-                    scene: spec.id.clone(),
-                    name: drawings[parent].clone(),
-                })?;
+        let parent_asset = drawings[parent].asset(&spec.id)?;
         Mount::on(parent_asset.info(), parent, anchor, contained).ok_or_else(|| {
             BuildError::MissingPart {
                 scene: spec.id.clone(),
@@ -3300,7 +3328,7 @@ impl<'a> Compositor<'a> {
             .map(|placed| DrawnInstance {
                 id: placed.spec.id.clone(),
                 drawn: placed.spec.drawn.clone(),
-                drawing: placed.drawing.clone(),
+                drawing: placed.drawing.name.clone(),
             })
             .collect();
         let values = self.values;
@@ -3537,7 +3565,7 @@ impl<'a> Compositor<'a> {
                 let placed = &self.instances[index];
                 Target {
                     instance: &placed.spec.id,
-                    asset_name: &placed.drawing,
+                    asset_name: &placed.drawing.name,
                     asset: placed.asset,
                     placement: placed.placement,
                     slots: &placed.spec.slots,
@@ -4786,15 +4814,19 @@ impl<'a> Compositor<'a> {
         for paint in paint_attributes().iter().chain(&["style"]) {
             shape.remove(paint);
         }
-        if within != Affine::default() {
+        let back = if within == Affine::default() {
+            None
+        } else {
             let back = within.inverse()?.matrix().map(fmt_num).join(" ");
+            Some(format!("matrix({back})"))
+        };
+        if let Some(back) = &back {
             let own = shape
                 .get("transform")
                 .map(|own| format!(" {own}"))
                 .unwrap_or_default();
-            shape.set("transform", format!("matrix({back}){own}"));
+            shape.set("transform", format!("{back}{own}"));
         }
-        let transform = shape.get("transform").unwrap_or_default().to_owned();
         let mut clip = Element::new("clipPath").with("id", id).child(shape);
         if let Some(corners) = past_mouth(self.instances[container].asset.info()) {
             let mut beyond = Element::new("path").with(
@@ -4807,7 +4839,9 @@ impl<'a> Compositor<'a> {
                     &corners,
                 ),
             );
-            beyond.set("transform", transform);
+            if let Some(back) = back {
+                beyond.set("transform", back);
+            }
             clip = clip.child(beyond);
         }
         Some(clip)
@@ -5349,20 +5383,30 @@ impl<'a> Compositor<'a> {
         Ok(())
     }
 
-    /// Drawing `asset` cut down to its part `part`, with the name the registry holds that under.
-    fn part_asset(&self, asset: &str, part: &str) -> Result<(String, &'a dyn Asset), BuildError> {
-        let registry = self.registry;
-        let name = registry.part_name(asset, part);
+    /// Drawing `whole` cut down to its part `part`, at the same size.
+    fn part_asset(
+        &self,
+        whole: &Fitted<'a>,
+        part: &str,
+    ) -> Result<(Fitted<'a>, &'a dyn Asset), BuildError> {
+        let registry = whole.registry;
+        let name = registry.part_name(&whole.name, part);
         let cut = registry
             .try_asset(&name)
             .map_err(|error| BuildError::PartCut {
                 scene: self.scene.clone(),
-                asset: asset.to_owned(),
+                asset: whole.name.clone(),
                 part: part.to_owned(),
                 error,
             })?;
         match cut {
-            Some(cut) => Ok((name, cut)),
+            Some(cut) => Ok((
+                Fitted {
+                    name,
+                    ..whole.clone()
+                },
+                cut,
+            )),
             None => Err(BuildError::UnknownAsset {
                 scene: self.scene.clone(),
                 name,
@@ -5431,9 +5475,10 @@ impl<'a> Compositor<'a> {
             strokes_follow_size: source.strokes_follow_size,
             fixed: source.fixed,
             depth: source.depth,
+            fit: source.fit.clone(),
             ..InstanceSpec::drawn(
                 new_id,
-                source.drawn.piece(part, &drawing),
+                source.drawn.piece(part, &drawing.name),
                 [placement.at.x, placement.at.y],
             )
         };
@@ -5455,7 +5500,7 @@ impl<'a> Compositor<'a> {
             mount: None,
             from: None,
         });
-        self.assets_used.insert(drawing);
+        self.assets_used.insert(drawing.name);
         if self.modelled(target) {
             self.cut_bodies(target, part, index, time);
         }
@@ -6769,15 +6814,16 @@ impl<'a> Compositor<'a> {
             instances.insert(
                 instance.id.clone(),
                 InstanceState {
-                    asset: placed.drawing.clone(),
+                    asset: placed.drawing.name.clone(),
                     parent: mounted(false),
                     inside: mounted(true),
                     fixed: instance.fixed,
                     depth: instance.shown_depth(),
                     x: origin.x,
                     y: origin.y,
-                    scale_x: frame.scale_x,
-                    scale_y: frame.scale_y,
+                    scale_x: frame.scale_x * placed.drawing.ratio,
+                    scale_y: frame.scale_y * placed.drawing.ratio,
+                    fitted: placed.drawing.ratio,
                     rotate: frame.rotate,
                     skew_x: own.skew_x,
                     opacity: frame.opacity,

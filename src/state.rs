@@ -101,8 +101,8 @@ fn one() -> f64 {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde passes a reference"
 )]
-fn is_one(depth: &f64) -> bool {
-    depth.total_cmp(&1.0).is_eq()
+fn is_one(value: &f64) -> bool {
+    value.total_cmp(&1.0).is_eq()
 }
 
 /// One visible instance.
@@ -128,10 +128,15 @@ pub struct InstanceState {
     pub x: f64,
     /// Scene position of the asset origin.
     pub y: f64,
-    /// Horizontal scale, placement included.
+    /// Horizontal scale of the asset as registered, placement and `fitted` included.
     pub scale_x: f64,
-    /// Vertical scale, placement included.
+    /// Vertical scale of the asset as registered, placement and `fitted` included.
     pub scale_y: f64,
+    /// How many times as large as registered its `fit` draws the asset. What it holds or carries
+    /// does not take this factor, and all stated here in asset units is in those of the drawing
+    /// at that size.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub fitted: f64,
     /// Rotation in degrees.
     pub rotate: f64,
     /// Horizontal skew in degrees.
@@ -547,10 +552,15 @@ fn binding_differences(
     differences
 }
 
-/// Scale, rotation and skew, as text.
+/// Scale, the part of it a fit gives, rotation and skew, as text.
 fn transform_text(instance: &InstanceState) -> String {
+    let fitted = if is_one(&instance.fitted) {
+        String::new()
+    } else {
+        format!(" fitted {:.2}", instance.fitted)
+    };
     format!(
-        "scale {:.2}×{:.2} rot {:.1}° skew {:.1}°",
+        "scale {:.2}×{:.2}{fitted} rot {:.1}° skew {:.1}°",
         instance.scale_x, instance.scale_y, instance.rotate, instance.skew_x
     )
 }
@@ -623,6 +633,7 @@ impl SceneState {
             }
             if !close(before.scale_x, after.scale_x, SCALE_TOLERANCE)
                 || !close(before.scale_y, after.scale_y, SCALE_TOLERANCE)
+                || !close(before.fitted, after.fitted, SCALE_TOLERANCE)
                 || !close(before.rotate, after.rotate, ANGLE_TOLERANCE)
                 || !close(before.skew_x, after.skew_x, ANGLE_TOLERANCE)
             {
@@ -819,6 +830,7 @@ mod tests {
             y: 0.0,
             scale_x: 1.0,
             scale_y: 1.0,
+            fitted: 1.0,
             rotate: 0.0,
             skew_x: 0.0,
             opacity: 1.0,

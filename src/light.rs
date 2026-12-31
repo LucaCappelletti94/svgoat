@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::asset::{Widths, stretch_strokes, stroke_width};
 use crate::geom::{Affine, Point, convex_hull};
+use crate::time::fmt_num;
 use crate::timeline::{Contour, written_path};
 use crate::xml::{Element, Node};
 
@@ -212,6 +214,47 @@ impl Mark {
                 .collect()
         })
     }
+
+    /// The mark as taken out of a drawing `ratio` times as large, its stroke widths as `widths`
+    /// says.
+    pub(crate) fn sized(&self, ratio: f64, widths: Widths) -> Taken {
+        let shapes = self.shapes.iter().map(|shape| {
+            let mut paint = shape.paint.clone();
+            if widths == Widths::Kept
+                && let Some(width) = paint.get("stroke-width").and_then(stroke_width)
+            {
+                paint.set("stroke-width", fmt_num(width / ratio));
+            }
+            let mut corners = shape.corners.iter().copied();
+            let runs = shape
+                .contours
+                .iter()
+                .map(|contour| {
+                    let run = corners.by_ref().take(contour.corners).collect();
+                    (run, contour.closed)
+                })
+                .collect();
+            (paint, runs)
+        });
+        Taken {
+            id: self.id.clone(),
+            kind: self.kind,
+            part: self.part.clone(),
+            to_asset: Affine::scale(ratio, ratio).then(&self.to_asset),
+            shapes: shapes.collect(),
+        }
+    }
+
+    /// The mark painted in asset units in place of those inside its group, where strokes that
+    /// state no width take `around`.
+    pub(crate) fn lifted(&self, around: f64) -> Self {
+        let mut lifted = self.clone();
+        let factor = self.to_asset.length_scale();
+        for shape in &mut lifted.shapes {
+            stretch_strokes(&mut shape.paint, around, factor);
+        }
+        lifted
+    }
 }
 
 /// A light a drawing carries at an `anchor-light` or `anchor-light-NAME` marker.
@@ -349,10 +392,7 @@ pub(crate) fn restore(drawing: &mut Element, marks: &[Mark]) {
         if let Some(group) = drawing.find_mut(&mark.id) {
             for shape in &mark.shapes {
                 let mut path = shape.paint.clone();
-                path.set(
-                    "d",
-                    written_path(&shape.contours, &shape.corners, crate::time::fmt_num),
-                );
+                path.set("d", written_path(&shape.contours, &shape.corners, fmt_num));
                 group.children.push(Node::Element(path));
             }
         }

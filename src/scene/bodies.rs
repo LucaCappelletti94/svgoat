@@ -135,8 +135,8 @@ struct Cue {
 /// A piece a body broke into, an instance of its own once the model is stepped.
 struct Made<'a> {
     spec: InstanceSpec,
-    /// Registry name of `asset`.
-    drawing: String,
+    drawing: super::Fitted<'a>,
+    /// What `drawing` names, at its size.
     asset: &'a dyn Asset,
     placement: Placement,
     /// When it breaks off.
@@ -146,8 +146,8 @@ struct Made<'a> {
 /// What every piece of one broken body has in common.
 struct Template<'a> {
     spec: InstanceSpec,
-    /// Registry name of `asset`.
-    drawing: String,
+    drawing: super::Fitted<'a>,
+    /// What `drawing` names, at its size.
     asset: &'a dyn Asset,
     /// Asset units to scene units as the broken body was drawn.
     placement: Placement,
@@ -1958,7 +1958,7 @@ impl<'a> Compositor<'a> {
                     cut: BTreeMap::new(),
                 },
             );
-            self.assets_used.insert(made.drawing.clone());
+            self.assets_used.insert(made.drawing.name.clone());
             self.instances.push(Placed {
                 key: made.spec.id.clone(),
                 spec: made.spec,
@@ -2538,7 +2538,7 @@ impl<'a> Compositor<'a> {
         let (drawing, asset, prefix) = match part {
             None => (drawing.clone(), asset, spec.id.clone()),
             Some(part) => {
-                let (name, cut) = self.part_asset(drawing, part)?;
+                let (shown, cut) = self.part_asset(drawing, part)?;
                 let info = cut.info();
                 piece.mechanics = Some(part_mechanics(mechanics, part, info));
                 piece.released.retain(|gone| info.part(gone).is_some());
@@ -2546,8 +2546,8 @@ impl<'a> Compositor<'a> {
                 piece
                     .part_roles
                     .retain(|name, _| name != part && info.part(name).is_some());
-                piece.drawn = spec.drawn.piece(part, &name);
-                (name, cut, format!("{}-{part}", spec.id))
+                piece.drawn = spec.drawn.piece(part, &shown.name);
+                (shown, cut, format!("{}-{part}", spec.id))
             }
         };
         let origin = asset.info().origin;

@@ -251,6 +251,7 @@ fn scene(name: &str) -> ReportScene {
         y: 34.0,
         scale_x: 2.0,
         scale_y: 3.0,
+        fitted: 1.0,
         rotate: 45.0,
         skew_x: 0.0,
         opacity: 0.75,

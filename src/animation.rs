@@ -259,7 +259,7 @@ pub struct Target<'a> {
     pub instance: &'a str,
     /// Registry name of the asset.
     pub asset_name: &'a str,
-    /// The asset.
+    /// The asset at the size the instance's `fit` gives it.
     pub asset: &'a dyn Asset,
     /// Static placement.
     pub placement: Placement,

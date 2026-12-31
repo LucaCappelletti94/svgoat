@@ -174,18 +174,15 @@ impl<'a> Reader<'a> {
 
     /// `spec` with every paint and material its instances read replaced by what the drawings
     /// state.
-    pub(super) fn read<'s>(
-        &self,
-        spec: Cow<'s, SceneSpec>,
-    ) -> Result<Cow<'s, SceneSpec>, BuildError> {
+    pub(super) fn read<'s>(&self, spec: &'s SceneSpec) -> Result<Cow<'s, SceneSpec>, BuildError> {
         let reads = |instance: &InstanceSpec| {
             materials(instance).next().is_some()
                 || paints(instance).any(|paint| paint.trim().starts_with(PAINT))
         };
         if !spec.instances.iter().any(reads) {
-            return Ok(spec);
+            return Ok(Cow::Borrowed(spec));
         }
-        let mut spec = spec.into_owned();
+        let mut spec = spec.clone();
         for instance in &mut spec.instances {
             self.read_instance(instance)?;
         }

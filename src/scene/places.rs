@@ -25,8 +25,9 @@ use crate::timeline::Pose;
     expecting = "a position is `[x, y]` or a table of `anchor`, written `INSTANCE/NAME`, and `by`"
 )]
 pub enum Position {
-    /// Scene position, or for an instance attached to or inside another the offset in the parent's
-    /// asset units from the anchor it is attached at or from the container's `inside` anchor.
+    /// Scene position, or for an instance attached to or inside another the offset, in the units of
+    /// the parent's drawing at the size its `fit` gives it, from the anchor it is attached at or
+    /// from the container's `inside` anchor.
     At([f64; 2]),
     /// The place of an anchor of another instance as the scene starts, shifted in the units the
     /// instance is placed in. The instance does not ride on it.
@@ -119,19 +120,12 @@ impl From<BuildError> for Failure {
 }
 
 impl SceneSpec {
-    /// The spec, resolved with `cast`, with every `fit` turned into the scale it comes to.
-    pub(super) fn sized(
-        &self,
-        cast: &Cast,
-        registry: &Registry,
-    ) -> Result<Cow<'_, Self>, BuildError> {
-        if self.instances.iter().all(|instance| instance.fit.is_none()) {
-            return Ok(Cow::Borrowed(self));
-        }
-        let mut spec = self.clone();
-        for instance in &mut spec.instances {
-            let Some(fit) = instance.fit.take() else {
-                continue;
+    /// How many times as large as registered each instance of the spec, resolved with `cast`,
+    /// shows its drawing, in their order.
+    pub(super) fn ratios(&self, cast: &Cast, registry: &Registry) -> Result<Vec<f64>, BuildError> {
+        let ratio = |instance: &InstanceSpec| {
+            let Some(fit) = &instance.fit else {
+                return Ok(1.0);
             };
             let fail = |error| BuildError::Fit {
                 scene: self.id.clone(),
@@ -147,9 +141,9 @@ impl SceneSpec {
                 .and_then(|fill| fill.seen(measured.view.as_deref()))
                 .and_then(|drawing| registry.asset(drawing))
                 .expect("the fills of a resolved scene hold every drawing it measures");
-            instance.scale *= fit.ratio(asset.info().view_box).map_err(fail)?;
-        }
-        Ok(Cow::Owned(spec))
+            fit.ratio(asset.info().view_box).map_err(fail)
+        };
+        self.instances.iter().map(ratio).collect()
     }
 }
 

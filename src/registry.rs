@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::animation::Animation;
-use crate::asset::{Asset, AssetError, cut};
+use crate::asset::{Asset, AssetError, Widths, cut, sized};
 use crate::composite::Composite;
 use crate::material::Material;
 use crate::mechanics::rig::nested;
@@ -101,12 +101,27 @@ impl Registry {
 
     /// The asset named `drawing`, or the one a part so named is cut from.
     pub(crate) fn whole(&self, drawing: &str) -> Option<&dyn Asset> {
-        let asset = self.assets.get(drawing).or_else(|| {
-            let (name, part) = drawing.rsplit_once('/')?;
-            let asset = self.assets.get(name)?;
-            asset.info().part(part).is_some().then_some(asset)
-        })?;
-        Some(asset.as_ref())
+        let (_, asset) = self.named_whole(drawing)?;
+        Some(asset)
+    }
+
+    /// [`Self::whole`] after its own name.
+    pub(crate) fn named_whole<'n>(&self, drawing: &'n str) -> Option<(&'n str, &dyn Asset)> {
+        if let Some(asset) = self.assets.get(drawing) {
+            return Some((drawing, asset.as_ref()));
+        }
+        let (name, part) = drawing.rsplit_once('/')?;
+        let asset = self.assets.get(name)?;
+        let cut = asset.info().part(part).is_some();
+        cut.then(|| (name, asset.as_ref()))
+    }
+
+    /// A registry of the asset `name` alone, under that name, `ratio` times as large as `asset`
+    /// draws it, so parts are cut out of it at that size.
+    pub(crate) fn of_sized(name: &str, asset: &dyn Asset, ratio: f64, widths: Widths) -> Self {
+        let mut registry = Self::empty();
+        registry.register_asset(name, sized(asset, ratio, widths));
+        registry
     }
 
     pub(crate) fn try_asset(&self, name: &str) -> Result<Option<&dyn Asset>, AssetError> {
