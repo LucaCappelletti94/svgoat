@@ -234,6 +234,32 @@ fn an_anchor_in_a_nested_part_squashed_flat_keeps_its_place_when_the_part_around
 }
 
 #[test]
+fn a_cut_part_keeps_the_inside_of_its_drawing_with_the_transforms_around_it() {
+    let inside = r#"<rect id="inside" transform="translate(1 0)" width="4" height="6"/>"#;
+    for body in [
+        format!(r#"<defs>{inside}</defs><g id="part-body"><rect width="9" height="9"/></g>"#),
+        format!(r#"<g id="part-body"><defs>{inside}</defs><rect width="9" height="9"/></g>"#),
+        format!(r#"<g id="part-body">{inside}<rect width="9" height="9"/></g>"#),
+    ] {
+        let drawing = asset(&format!(
+            r#"<g transform="scale(2 3)"><g transform="translate(5 0)">{body}</g></g>"#
+        ));
+        let piece = cut(&drawing, "body").unwrap().unwrap();
+        let kept = piece.info().inside.as_ref().unwrap();
+        assert_eq!(
+            kept.get("transform"),
+            Some("matrix(2 0 0 3 12 0)"),
+            "{body}"
+        );
+        assert_eq!(piece.info().inside, drawing.info().inside, "{body}");
+    }
+    let beside = asset(&format!(
+        r#"{inside}<g id="part-lid"><rect width="9" height="9"/></g>"#
+    ));
+    assert_eq!(cut(&beside, "lid").unwrap().unwrap().info().inside, None);
+}
+
+#[test]
 fn the_view_box_of_a_cut_part_holds_its_outlines_and_its_pivot() {
     for (part, pivot, expected) in [
         (
