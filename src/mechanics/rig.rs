@@ -379,7 +379,7 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
     let fraction = |value: f64| (0.0..1.0).contains(&value);
     checked(mechanics.gravity, "gravity", |_| true)?;
     checked(mechanics.damping, "damping", unsigned)?;
-    checked(mechanics.density, "density", positive)?;
+    checked(mechanics.density_of(None), "density", positive)?;
     checked(mechanics.modulus, "modulus", positive)?;
     checked(mechanics.yield_strain, "yield_strain", positive)?;
     checked(mechanics.hardening, "hardening", fraction)?;
@@ -393,8 +393,9 @@ fn validate(mechanics: &Mechanics, info: &AssetInfo) -> Result<(), MechanicsErro
     }
     let fracture = |fracture: Option<&super::Fracture>| {
         fracture.map_or(Ok(()), |fracture| {
-            checked(fracture.toughness, "fracture.toughness", positive)?;
-            checked(fracture.smallest, "fracture.smallest", positive)
+            let (toughness, smallest) = fracture.settled()?;
+            checked(toughness, "fracture.toughness", positive)?;
+            checked(smallest, "fracture.smallest", positive)
         })
     };
     fracture(mechanics.fracture.as_ref())?;
@@ -813,7 +814,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
             }));
         }
     }
-    let floor = mechanics.density * scale * scale * 1e-3;
+    let floor = mechanics.density_of(None) * scale * scale * 1e-3;
     for (local, mass) in masses.iter().enumerate() {
         let (total, centre, inertia) = if mass.mass > floor {
             let centre = Point::new(mass.moment.x / mass.mass, mass.moment.y / mass.mass);

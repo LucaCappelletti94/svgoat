@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cast::Placeholder;
+use crate::diagnostic::MechanicsError;
+
 pub(crate) mod fracture;
 pub(crate) mod rig;
 pub(crate) mod solid;
@@ -28,8 +31,13 @@ pub struct Mechanics {
     /// Fraction of the damping that would stop the swing of a hinge, or the lowest swing of a
     /// spine, without overshoot.
     pub damping: f64,
-    /// Mass per square scene unit of what is drawn.
-    pub density: f64,
+    /// Mass per square scene unit of what is drawn, that of its `material` when absent, and 1 when
+    /// that states none either.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub density: Option<f64>,
+    /// Fill of the cast whose material gives the density it does not state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<Placeholder>,
     /// Stiffness of the material of a spine, its bending stiffness being this times its drawn
     /// width cubed over 12.
     pub modulus: f64,
@@ -60,7 +68,8 @@ impl Default for Mechanics {
         Self {
             gravity: 4000.0,
             damping: 0.06,
-            density: 1.0,
+            density: None,
+            material: None,
             modulus: 2.0e10,
             yield_strain: 0.04,
             hardening: 0.1,
@@ -91,7 +100,14 @@ impl Mechanics {
     /// Sets the mass per square scene unit of what is drawn.
     #[must_use]
     pub fn density(mut self, density: f64) -> Self {
-        self.density = density;
+        self.density = Some(density);
+        self
+    }
+
+    /// Reads the density it does not state from the material of what fills `placeholder`.
+    #[must_use]
+    pub fn material(mut self, placeholder: impl Into<Placeholder>) -> Self {
+        self.material = Some(placeholder.into());
         self
     }
 
@@ -192,7 +208,8 @@ impl Mechanics {
     pub(crate) fn density_of(&self, part: Option<&str>) -> f64 {
         self.part(part)
             .and_then(|own| own.density)
-            .unwrap_or(self.density)
+            .or(self.density)
+            .unwrap_or(1.0)
     }
 
     /// Stiffness of the material of the spine of `part`.
@@ -263,11 +280,18 @@ pub struct PartMechanics {
 #[serde(deny_unknown_fields)]
 pub struct Fracture {
     /// Energy one scene unit of crack takes, the blow's energy being half the reduced mass of the
-    /// two bodies times the square of the speed at which they close.
-    pub toughness: f64,
+    /// two bodies times the square of the speed at which they close, that of its `material` when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toughness: Option<f64>,
     /// Side in scene units of the square whose area is the least a piece paints, a body breaking
-    /// only into pieces at least that large and a piece too small to halve so breaking no more.
-    pub smallest: f64,
+    /// only into pieces at least that large and a piece too small to halve so breaking no more,
+    /// that of its `material` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smallest: Option<f64>,
+    /// Fill of the cast whose material gives what it does not state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Placeholder>,
     /// Id of the mass of [`Grains`](crate::Grains) a piece too small to halve turns into, under a
     /// blow that pays for the cracks between as many of its grains as cover what the fills of the
     /// piece paint, staying a piece when absent.
@@ -281,10 +305,48 @@ impl Fracture {
     #[must_use]
     pub fn new(toughness: f64, smallest: f64) -> Self {
         Self {
-            toughness,
-            smallest,
+            toughness: Some(toughness),
+            smallest: Some(smallest),
+            material: None,
             grains: None,
         }
+    }
+
+    /// A body breaking as the material of what fills `placeholder` does.
+    #[must_use]
+    pub fn of(placeholder: impl Into<Placeholder>) -> Self {
+        Self {
+            toughness: None,
+            smallest: None,
+            material: Some(placeholder.into()),
+            grains: None,
+        }
+    }
+
+    /// Sets the energy one scene unit of crack takes, whatever its material states.
+    #[must_use]
+    pub fn toughness(mut self, toughness: f64) -> Self {
+        self.toughness = Some(toughness);
+        self
+    }
+
+    /// Sets the side of the square whose area is the least a piece paints, whatever its material
+    /// states.
+    #[must_use]
+    pub fn smallest(mut self, smallest: f64) -> Self {
+        self.smallest = Some(smallest);
+        self
+    }
+
+    /// Its toughness and least side once its material is read.
+    pub(crate) fn settled(&self) -> Result<(f64, f64), MechanicsError> {
+        let toughness = self
+            .toughness
+            .ok_or(MechanicsError::Unstated("fracture.toughness"))?;
+        let smallest = self
+            .smallest
+            .ok_or(MechanicsError::Unstated("fracture.smallest"))?;
+        Ok((toughness, smallest))
     }
 
     /// Turns each piece too small to halve into grains of the mass `mass`.

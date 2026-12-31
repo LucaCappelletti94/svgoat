@@ -343,7 +343,7 @@ fn grains_with_more_friction_heap_higher_and_narrower() {
 fn a_bead_dropped_on_a_heap_rests_on_it_without_crushing_its_grains() {
     let bead = || {
         InstanceSpec::scene("bead", "bead", [200.0, 40.0]).mechanics(Mechanics {
-            density: 8.0,
+            density: Some(8.0),
             ..Mechanics::default()
         })
     };
@@ -1754,7 +1754,7 @@ fn grains_packed_around_a_body_in_their_container_stay_in_it() {
             beaker(),
             sand(100),
             InstanceSpec::scene("bead", "bead", [200.0, 250.0]).mechanics(Mechanics {
-                density: 8.0,
+                density: Some(8.0),
                 ..Mechanics::default()
             }),
         ],
@@ -1781,7 +1781,7 @@ fn a_heavy_rod_dropped_into_grains_settles_alike_from_nearby_starts() {
                     sand(100),
                     InstanceSpec::scene("rod", "rod", [200.0 + shift, 180.0]).mechanics(
                         Mechanics {
-                            density: 8.0,
+                            density: Some(8.0),
                             ..Mechanics::default()
                         },
                     ),

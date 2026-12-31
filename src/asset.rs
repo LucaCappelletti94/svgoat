@@ -143,6 +143,13 @@ pub struct AssetInfo {
     pub act: Option<String>,
     /// Words `data-tags` on the root files the drawing under, in their order.
     pub tags: Vec<String>,
+    /// Theme role of each paint `data-paints` on the root names, for what comes out of what is
+    /// drawn, such as its powder.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub paints: BTreeMap<String, String>,
+    /// Registry name of the material `data-material` on the root says it is made of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
     /// The `id="inside"` shape marking where contents may show, the transforms around it folded
     /// into its own and its id dropped.
     #[serde(skip)]
@@ -207,10 +214,11 @@ pub enum AssetError {
     /// The root lacks a valid `viewBox`.
     #[error("asset root needs a viewBox")]
     MissingViewBox,
-    /// Two groups declare the same part, state, read mark or anchor.
+    /// Two groups declare the same part, state, read mark or anchor, or two words of
+    /// `data-paints` the same paint.
     #[error("duplicate {kind} `{name}`")]
     Duplicate {
-        /// `part`, `state`, `read` or `anchor`.
+        /// `part`, `state`, `read`, `anchor`, `mark` or `paint`.
         kind: &'static str,
         /// The repeated name.
         name: String,
@@ -221,6 +229,9 @@ pub enum AssetError {
     /// A part axis marker on the part's pivot, so it gives no direction.
     #[error("anchor `axis-{0}` sits on the pivot of part `{0}`")]
     AxisOnPivot(String),
+    /// A word of `data-paints` that is not a name and a theme role.
+    #[error("paint `{0}` is not written `NAME:ROLE`")]
+    BadPaint(String),
     /// The default state names no state group.
     #[error("default state `{0}` has no state group")]
     UnknownDefaultState(String),
@@ -336,8 +347,9 @@ pub enum OffenceKind {
 /// picks the default state, `data-closure` on the root, a part or a state marks what shuts the
 /// `mouth` it is attached to, a state only while it shows, as a `cap` that turns or a `plug` that
 /// does not, `data-act` on the root names the animation the drawing plays, `data-tags` on the root
-/// lists whitespace-separated words the drawing is filed under, and colours use `role:NAME`,
-/// `role:NAME/PCT` or `slot:NAME` tokens.
+/// lists whitespace-separated words the drawing is filed under, `data-paints` on the root lists
+/// as `NAME:ROLE` the theme roles of what comes out of what is drawn, `data-material` on the root
+/// names what it is made of, and colours use `role:NAME`, `role:NAME/PCT` or `slot:NAME` tokens.
 /// Loading refuses content outside an element and attribute allow-list (scripts, event handlers,
 /// `<style>`, `<foreignObject>`, links, raster images, SMIL animation) and references that do not
 /// name an element of the same asset, so a drawing from an untrusted author is safe to inline.
@@ -363,6 +375,16 @@ pub fn paint_attributes() -> &'static [&'static str] {
     &PAINT_ATTRIBUTES
 }
 
+/// Attributes that only the root of a whole document carries.
+const DOCUMENT_ATTRIBUTES: [&str; 6] = [
+    "viewBox",
+    "width",
+    "height",
+    "xmlns",
+    "version",
+    "preserveAspectRatio",
+];
+
 impl SvgAsset {
     /// Parses an asset.
     ///
@@ -379,17 +401,12 @@ impl SvgAsset {
             .remove("data-tags")
             .map(|words| words.split_whitespace().map(str::to_owned).collect())
             .unwrap_or_default();
+        let paints = paints_of(&root.remove("data-paints").unwrap_or_default())?;
+        let material = root.remove("data-material");
         let mut closures = take_closures(&mut root)?;
         let mut inside = None;
         interior(&root, local_transform(&root), &mut inside)?;
-        for key in [
-            "viewBox",
-            "width",
-            "height",
-            "xmlns",
-            "version",
-            "preserveAspectRatio",
-        ] {
+        for key in DOCUMENT_ATTRIBUTES {
             root.remove(key);
         }
         "g".clone_into(&mut root.name);
@@ -465,6 +482,8 @@ impl SvgAsset {
                 closure: closures.remove(&None),
                 act,
                 tags,
+                paints,
+                material,
                 inside,
                 spine,
                 marks,
@@ -473,6 +492,30 @@ impl SvgAsset {
             root,
         })
     }
+}
+
+/// The role of each paint `words`, the value of `data-paints`, names.
+///
+/// # Errors
+/// [`AssetError::BadPaint`] for a word that is not `NAME:ROLE`, its name free of `/`, and
+/// [`AssetError::Duplicate`] for a name stated twice.
+fn paints_of(words: &str) -> Result<BTreeMap<String, String>, AssetError> {
+    let mut paints = BTreeMap::new();
+    for word in words.split_whitespace() {
+        let (name, role) = word
+            .split_once(':')
+            .filter(|(name, role)| {
+                !name.is_empty() && !name.contains('/') && crate::theme::valid_name(role)
+            })
+            .ok_or_else(|| AssetError::BadPaint(word.to_owned()))?;
+        if paints.insert(name.to_owned(), role.to_owned()).is_some() {
+            return Err(AssetError::Duplicate {
+                kind: "paint",
+                name: name.to_owned(),
+            });
+        }
+    }
+    Ok(paints)
 }
 
 /// The `viewBox` of `root`.

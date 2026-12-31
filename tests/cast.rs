@@ -308,7 +308,7 @@ fn a_key_the_cast_lacks_fails_naming_scene_instance_and_key() {
     assert_eq!(error, expected("container"));
     assert_eq!(
         error.to_string(),
-        "scene `move`: the cast fills no `container`, which `container` stands for"
+        "scene `move`: the cast fills no `container`, which `container` needs"
     );
     let shelf = InstanceSpec::redraw("shelf", redrawn(Fits::Any), [50.0, 200.0]);
     let tube = InstanceSpec::scene("container", "plain", [100.0, 200.0]);

@@ -433,7 +433,7 @@ fn part_mechanics(mechanics: &Mechanics, part: &str, info: &AssetInfo) -> Mechan
     let own = mechanics.parts.remove(part).unwrap_or_default();
     mechanics.parts.retain(|name, _| info.part(name).is_some());
     mechanics.fracture = own.fracture;
-    mechanics.density = own.density.unwrap_or(mechanics.density);
+    mechanics.density = own.density.or(mechanics.density);
     mechanics.modulus = own.modulus.unwrap_or(mechanics.modulus);
     mechanics.yield_strain = own.yield_strain.unwrap_or(mechanics.yield_strain);
     mechanics.hardening = own.hardening.unwrap_or(mechanics.hardening);
@@ -1751,7 +1751,9 @@ impl<'a> Compositor<'a> {
                             let absorption = Absorption {
                                 container: holder.container,
                                 mass,
-                                seconds: uptake.seconds,
+                                seconds: uptake
+                                    .seconds
+                                    .expect("a checked uptake states its seconds"),
                                 covering,
                                 down,
                             };
@@ -2416,6 +2418,9 @@ impl<'a> Compositor<'a> {
         energy: f64,
     ) -> Option<Struck> {
         let (fracture, name) = self.fracture_of_body(shards, body)?;
+        let (toughness, smallest) = fracture
+            .settled()
+            .expect("a checked fracture states its settings");
         let (hulls, fills) = (&world.bodies[body].hulls, &world.bodies[body].fills);
         let seed = fracture::seed(&name);
         let mass = fracture.grains.as_ref().map(|id| {
@@ -2436,13 +2441,9 @@ impl<'a> Compositor<'a> {
         }
         let mass = mass?;
         let orders = seeded[mass].painting(fracture::painted(fills));
-        let consumed = fracture::ground(
-            fills,
-            seeded[mass].radii(orders.clone()),
-            fracture.toughness,
-        );
+        let consumed = fracture::ground(fills, seeded[mass].radii(orders.clone()), toughness);
         let halvable = || {
-            fracture::painted(hulls) >= 2.0 * fracture.smallest * fracture.smallest
+            fracture::painted(hulls) >= 2.0 * smallest * smallest
                 && fracture::split(hulls, impact, f64::INFINITY, fracture, seed).is_some()
         };
         (consumed <= energy && !halvable()).then_some(Struck::Ground {

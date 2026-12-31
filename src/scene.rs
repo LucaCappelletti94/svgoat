@@ -51,6 +51,7 @@ mod lights;
 mod needs;
 mod pacing;
 mod places;
+mod stated;
 mod timing;
 
 use bodies::{FRAGMENT, Model, PULL, WIND, bend};
@@ -1034,8 +1035,9 @@ impl<'a> SceneBuilder<'a> {
     /// # Errors
     /// [`BuildError`] for unknown names, missing parts, invalid spans or ids, colours outside the theme,
     /// animations that reject their input, placeholders the cast does not fill or fills with
-    /// drawings lacking what the scene needs, redraws that do not fit, a continued scene not given
-    /// and a removal of an instance it does not end with.
+    /// drawings lacking what the scene needs, paints and materials the theme or the registry cannot
+    /// give, redraws that do not fit, a continued scene not given and a removal of an instance it
+    /// does not end with.
     pub fn build(self) -> Result<Built<StandardScene>, BuildError> {
         let spec = self.resolved()?;
         let inherited = self
@@ -1045,9 +1047,14 @@ impl<'a> SceneBuilder<'a> {
         let empty = Cast::new();
         let cast = self.cast.unwrap_or(&empty);
         let drawings = spec.resolve(cast, self.registry)?;
-        let sized = spec.sized(cast, self.registry)?;
-        Compositor::new(&sized, &drawings, self.registry, self.theme, self.values)?
-            .run(spec.clone(), inherited)
+        let reader = stated::Reader {
+            scene: &spec.id,
+            cast,
+            registry: self.registry,
+            theme: self.theme,
+        };
+        let read = reader.read(spec.sized(cast, self.registry)?)?;
+        Compositor::new(&read, &drawings, reader, self.values)?.run(spec.clone(), inherited)
     }
 
     /// The spec with the instances of the continued scene filled in.
@@ -1399,6 +1406,8 @@ struct Compositor<'a> {
     duration: f64,
     registry: &'a Registry,
     theme: &'a Theme,
+    /// Reads the paints its steps name.
+    reader: stated::Reader<'a>,
     values: Option<&'a Values>,
     instances: Vec<Placed<'a>>,
     channels: Vec<(Slot, Channel)>,
@@ -2667,10 +2676,10 @@ impl<'a> Compositor<'a> {
     fn new(
         spec: &'a SceneSpec,
         drawings: &[String],
-        registry: &'a Registry,
-        theme: &'a Theme,
+        reader: stated::Reader<'a>,
         values: Option<&'a Values>,
     ) -> Result<Self, BuildError> {
+        let (registry, theme) = (reader.registry, reader.theme);
         let scene = spec.id.clone();
         if !valid_id(&scene) {
             return Err(BuildError::InvalidSceneId(scene));
@@ -2745,6 +2754,7 @@ impl<'a> Compositor<'a> {
             duration: spec.duration.as_secs_f64(),
             registry,
             theme,
+            reader,
             values,
             instances,
             channels,
@@ -3146,7 +3156,8 @@ impl<'a> Compositor<'a> {
         })
     }
 
-    /// `spec`'s steps with composites expanded, each with the index of the step it came from.
+    /// `spec`'s steps with composites expanded and the paints they read turned into roles, each
+    /// with the index of the step it came from.
     fn expanded_steps(&self, spec: &SceneSpec) -> Result<Vec<(usize, StepSpec)>, BuildError> {
         let mut acts: BTreeMap<_, _> = self
             .instances
@@ -3163,15 +3174,19 @@ impl<'a> Compositor<'a> {
                 acts.entry(name.as_str()).or_insert(Act::Absent);
             }
         }
-        composite::expand(
+        let mut steps = composite::expand(
             &self.scene,
             self.duration,
             &spec.steps,
             self.registry,
             &spec.marks,
             &acts,
-        )
-        .map(|expanded| expanded.steps)
+        )?
+        .steps;
+        for (_, step) in &mut steps {
+            self.reader.read_step(step)?;
+        }
+        Ok(steps)
     }
 
     fn run(
@@ -6830,7 +6845,13 @@ mod tests {
             );
             let spec: SceneSpec =
                 serde_json::from_str(&serde_json::to_string(&builder.spec).unwrap()).unwrap();
-            let compositor = Compositor::new(&spec, &[], &registry, &theme, None).unwrap();
+            let reader = stated::Reader {
+                scene: &spec.id,
+                cast: &Cast::new(),
+                registry: &registry,
+                theme: &theme,
+            };
+            let compositor = Compositor::new(&spec, &[], reader, None).unwrap();
             let samples = compositor.sample_times(20.0);
             assert_eq!(samples.len(), 1_000_001);
             assert_eq!(samples.first(), Some(&0.0));

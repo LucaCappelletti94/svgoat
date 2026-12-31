@@ -129,6 +129,15 @@ impl ParamValue {
             _ => Vec::new(),
         }
     }
+
+    /// The texts it holds, itself or in its values.
+    pub(crate) fn texts(&self) -> Vec<&str> {
+        match self {
+            Self::Text(text) => vec![text],
+            Self::List(values) => values.iter().flat_map(Self::texts).collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl From<AnchorPoint> for ParamValue {
