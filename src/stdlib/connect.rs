@@ -137,7 +137,7 @@ impl Animation for Connect {
                 "under",
                 ParamKind::Text,
                 None,
-                "Free instance it is drawn directly beneath, over every instance when absent.",
+                "Instance it is drawn directly beneath, or beneath what carries that, over every instance when absent.",
             ),
         ]
     }

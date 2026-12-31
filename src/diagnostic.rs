@@ -353,6 +353,16 @@ pub enum BuildError {
         /// Instance it names.
         covered: String,
     },
+    /// A stream is to be drawn beneath an instance the scene lacks.
+    #[error("scene `{scene}`: the stream of `{instance}` goes under unknown instance `{under}`")]
+    UnknownStreamUnder {
+        /// Scene id.
+        scene: String,
+        /// Instance the stream leaves.
+        instance: String,
+        /// Instance it names.
+        under: String,
+    },
     /// Instances attached to each other in a loop.
     #[error("scene `{scene}`: `{instance}` is attached, through its parents, to itself")]
     AttachmentCycle {

@@ -898,3 +898,37 @@ fn under_draws_the_connector_directly_beneath_the_instance() {
     let (_, path, second) = order(stroked());
     assert!(path > second);
 }
+
+#[test]
+fn under_a_carried_instance_the_connector_lies_beneath_its_carrier() {
+    let registry = registry();
+    let theme = DEFAULT.build();
+    let scene = SceneBuilder::new(
+        "carried",
+        Rect::new(0.0, 0.0, VIEW_WIDTH, 200.0),
+        Duration::from_secs(4),
+        &registry,
+        &theme,
+    )
+    .allowances(UNPACED)
+    .scene("a", "box", [60.0, 100.0])
+    .scene("b", "box", [180.0, 100.0])
+    .instance_spec(InstanceSpec::scene("rider", "box", [0.0, 0.0]).attach("b", "east"))
+    .step(
+        "connect",
+        &["a", "b"],
+        0.0,
+        DURATION,
+        stroked().with("under", "rider"),
+    )
+    .build()
+    .unwrap()
+    .output;
+    let frame = svgoat::compile::frame_element(scene.timeline(), 1.0, &RenderCtx::default());
+    let mut ids = Vec::new();
+    frame.walk(&mut |element| ids.extend(element.id().map(str::to_owned)));
+    let position = |id: &str| ids.iter().position(|seen| seen == id).unwrap();
+    assert!(position("svgoat-a") < position(PATH));
+    assert!(position(PATH) < position("svgoat-b"));
+    assert!(position("svgoat-b") < position("svgoat-rider"));
+}

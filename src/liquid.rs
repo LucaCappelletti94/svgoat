@@ -398,7 +398,7 @@ fn sides(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
 }
 
 /// Area enclosed by `polygon`, whichever way it winds.
-fn area(polygon: &[Point]) -> f64 {
+pub(crate) fn area(polygon: &[Point]) -> f64 {
     sides(polygon)
         .map(|(previous, point)| previous.x * point.y - point.x * previous.y)
         .sum::<f64>()
