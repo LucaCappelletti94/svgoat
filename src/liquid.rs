@@ -578,6 +578,27 @@ impl Vessel {
         ends.filter(|((low, _), (high, _))| high > low)
     }
 
+    /// Whether `amount` leaves no room in it beside the polygons `displaced`, which lie inside it
+    /// and apart.
+    fn filled(&self, amount: f64, displaced: &[Vec<Point>]) -> bool {
+        let least = self.capacity * 1e-9;
+        let taken: f64 = displaced.iter().map(|piece| area(piece)).sum();
+        amount > least && self.capacity - taken - amount <= least
+    }
+
+    /// Level across `normal` of the inside's furthest reach against it, with the least and
+    /// greatest position along the surface of the corners there.
+    fn brim(&self, normal: Point) -> (f64, (f64, f64)) {
+        let (top, bottom) = extent(self.outline.iter().copied(), normal);
+        let reached = top + (bottom - top) * 1e-9;
+        let corners = self
+            .outline
+            .iter()
+            .copied()
+            .filter(|&corner| dot(corner, normal) <= reached);
+        (top, extent(corners, Point::new(normal.y, -normal.x)))
+    }
+
     /// The inside lying within the convex polygon `region`.
     pub(crate) fn within(&self, region: &[Point]) -> Vec<Point> {
         clip_convex(&self.outline, region)
@@ -1413,6 +1434,8 @@ pub(crate) struct Shape {
     across: f64,
     /// Scene units per vessel unit along the surface.
     lengthwise: f64,
+    /// Whether the liquid leaves no room over it, so it has no free surface.
+    full: bool,
     /// Scene area per vessel area.
     scale: f64,
     /// Whether the vessel's units run along the surface the other way than the scene's.
@@ -1446,12 +1469,17 @@ impl Shape {
         let (normal, stretch) = inward(frame, angle)?;
         let [a, b, c, d, ..] = frame.matrix();
         let inward = Point::new(libm::cos(angle), libm::sin(angle));
-        let level = vessel.level(normal, amount, displaced);
         let along = Point::new(normal.y, -normal.x);
         let away = scaled(normal, -1.0);
-        let ((low, first), (high, last)) = vessel
-            .ends(normal, level)
-            .unwrap_or(((0.0, away), (0.0, away)));
+        let full = vessel.filled(amount, displaced);
+        let (level, ((low, first), (high, last))) = if full {
+            let (level, (low, high)) = vessel.brim(normal);
+            (level, ((low, away), (high, away)))
+        } else {
+            let level = vessel.level(normal, amount, displaced);
+            let ends = vessel.ends(normal, level);
+            (level, ends.unwrap_or(((0.0, away), (0.0, away))))
+        };
         let mapped = Point::new(a * along.x + c * along.y, b * along.x + d * along.y);
         let lengthwise = libm::hypot(mapped.x, mapped.y);
         let wall = |direction: Point| {
@@ -1485,6 +1513,7 @@ impl Shape {
             area,
             across: stretch,
             lengthwise,
+            full,
             scale,
             mirrored: dot(mapped, Point::new(inward.y, -inward.x)) < 0.0,
             middle: frame.apply(placed(normal, f64::midpoint(low, high), level)),
@@ -1494,9 +1523,14 @@ impl Shape {
         })
     }
 
-    /// Whether there is liquid enough to swing.
+    /// Whether the liquid is deep enough to swing and has a free surface to swing with.
     fn swings(&self) -> bool {
-        self.depth > 1e-6
+        !self.full && self.depth > 1e-6
+    }
+
+    /// Whether the liquid is too shallow to swing.
+    fn dry(&self) -> bool {
+        !self.full && self.depth <= 1e-6
     }
 
     /// Rate per radian at which the inertia of a swing grows, relative to itself, as the surface
@@ -1552,10 +1586,18 @@ impl Shape {
 
     /// Position along the surface and height above it of each point of the curve its tension
     /// bends it into from one wall to the other, meeting each at `contact` under a pull of
-    /// `strength`, all in the vessel's units, none without tension.
+    /// `strength`, all in the vessel's units, none without tension and straight along the brim of
+    /// a full vessel.
     fn meniscus(&self, contact: f64, strength: f64) -> Vec<(f64, f64)> {
         if self.tension <= 0.0 {
             return Vec::new();
+        }
+        if self.full {
+            let (start, width) = self.chord;
+            let last = 2 * WAVE_COLUMNS;
+            return (0..=last)
+                .map(|point| (start + width * f64::from(point) / f64::from(last), 0.0))
+                .collect();
         }
         meniscus::curve(
             self.width,
@@ -1844,7 +1886,8 @@ impl Motion {
         wrapped(self.angle - aim).abs() > FRAC_PI_2 && libm::sin(pull.angle) < 0.0
     }
 
-    /// The surface it gives `liquid` under `pull` where `shape` gives it in `vessel`.
+    /// The surface it gives `liquid` under `pull` where `shape` gives it in `vessel`, straight
+    /// along the brim of a full one.
     pub(crate) fn surface(
         &self,
         shape: &Shape,
@@ -1853,6 +1896,13 @@ impl Motion {
         vessel: &Vessel,
     ) -> Surface {
         let sign = if shape.mirrored { -1.0 } else { 1.0 };
+        let bent = |height: f64| {
+            if shape.full {
+                0.0
+            } else {
+                height / shape.across
+            }
+        };
         Surface {
             normal: shape.normal,
             level: shape.level,
@@ -1860,15 +1910,15 @@ impl Motion {
             waves: self
                 .waves
                 .iter()
-                .map(|(height, _)| sign * height / shape.across)
+                .map(|(height, _)| bent(sign * height))
                 .collect(),
             ripples: self
                 .ripples
                 .iter()
-                .map(|(height, _)| height / shape.across)
+                .map(|&(height, _)| bent(height))
                 .collect(),
             meniscus: shape.meniscus(liquid.contact, pull.strength),
-            dry: !shape.swings(),
+            dry: shape.dry(),
         }
         .holding(vessel)
     }
@@ -2152,12 +2202,17 @@ impl Packing {
         let rest = self.rest.as_ref().unwrap_or(vessel);
         let mut packed = 0.0;
         for solid in &mut self.solids {
-            let front = rest
-                .chord(shape.normal, rest.level(shape.normal, solid.afloat, &[]))
-                .map_or(shape.width, |(low, high)| (high - low) * shape.lengthwise);
-            let clearing = solid.carried.sedimentation * pull.strength * front / shape.scale;
-            let cleared =
-                libm::fminimum_num(clearing * step / (1.0 - solid.carried.share), solid.afloat);
+            let top = rest.level(shape.normal, solid.afloat, &[]);
+            let speed = solid.carried.sedimentation * pull.strength;
+            let clearing = if let Some((low, high)) = rest.chord(shape.normal, top) {
+                let front = (high - low) * shape.lengthwise;
+                speed * front / shape.scale * step / (1.0 - solid.carried.share)
+            } else {
+                // A brim may have no width to clear by, so this takes the area sunk past.
+                let sunk = speed * step / (1.0 - solid.carried.share) / shape.across;
+                rest.capacity() - rest.area_beyond(shape.normal, top + sunk)
+            };
+            let cleared = libm::fminimum_num(clearing, solid.afloat);
             if cleared <= 0.0 {
                 continue;
             }
@@ -2274,6 +2329,9 @@ impl Sloshed<'_> {
         reason = "a whole number clamped to 1..=1e6"
     )]
     fn slices(&self, shape: &Shape, pull: &Pull, step: f64) -> u32 {
+        if shape.full {
+            return 1;
+        }
         let half_waves = self
             .liquid
             .waves
@@ -2757,6 +2815,171 @@ mod tests {
                         "{} {}: at {time} s {drawn} drawn of {amount}",
                         liquid.capillary,
                         liquid.contact
+                    );
+                }
+            }
+        }
+    }
+
+    /// Vessels topped by a flat edge, a point and a curve of short sides, which are convex, and
+    /// one topped by two peaks of one height.
+    fn topped() -> [Vessel; 4] {
+        let vessel = |outline: &[(f64, f64)]| {
+            Vessel::new(outline.iter().map(|&(x, y)| Point::new(x, y)).collect())
+                .expect("The vessel holds an area.")
+        };
+        let round: Vec<(f64, f64)> = (0..=32_u32)
+            .map(|side| {
+                let turn = PI * f64::from(side) / 32.0;
+                (
+                    120.0 - 20.0 * libm::cos(turn),
+                    60.0 - 20.0 * libm::sin(turn),
+                )
+            })
+            .chain([(140.0, 100.0), (100.0, 100.0)])
+            .collect();
+        [
+            tank(),
+            vessel(&[
+                (120.0, 20.0),
+                (140.0, 60.0),
+                (140.0, 100.0),
+                (100.0, 100.0),
+                (100.0, 60.0),
+            ]),
+            vessel(&round),
+            vessel(&[
+                (110.0, 20.0),
+                (120.0, 40.0),
+                (130.0, 20.0),
+                (140.0, 60.0),
+                (140.0, 100.0),
+                (100.0, 100.0),
+                (100.0, 60.0),
+            ]),
+        ]
+    }
+
+    /// Liquids of a straight surface, of waves, and of a surface its tension curves.
+    fn surfaced() -> [Liquid; 3] {
+        [
+            straight(),
+            Liquid::default(),
+            Liquid {
+                capillary: 13.0,
+                ..Liquid::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn a_full_vessel_is_painted_whole_however_it_moves() {
+        let times: Vec<f64> = (0..=60_u32).map(|step| f64::from(step) / 60.0).collect();
+        let frames: [&dyn Fn(f64) -> Affine; 3] =
+            [&hard_jolt, &|_| Affine::rotate(30.0), &|time| {
+                Affine::rotate(180.0 * time)
+            }];
+        for liquid in surfaced() {
+            for (index, vessel) in topped().iter().enumerate() {
+                let capacity = vessel.capacity();
+                for (moved, frame) in frames.iter().enumerate() {
+                    for amount in [capacity, capacity * 1.5] {
+                        let pivot = vessel.outline[0];
+                        let sloshing = sloshed_in(&liquid, vessel, amount, pivot, frame, &times);
+                        assert_eq!(sloshing.surfaces.len(), times.len());
+                        for (surface, &time) in sloshing.surfaces.iter().zip(&times) {
+                            let drawn =
+                                area(&clip_convex(&vessel.outline, &surface.outline(vessel)));
+                            assert!(
+                                (drawn - capacity).abs() < capacity * 1e-6,
+                                "vessel {index} moved {moved} at {time} s: {drawn} of {capacity}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_vessel_full_beside_a_body_is_painted_whole() {
+        let body = vec![
+            Point::new(10.0, 40.0),
+            Point::new(30.0, 40.0),
+            Point::new(30.0, 60.0),
+            Point::new(10.0, 60.0),
+        ];
+        let (vessel, liquid, pull) = (tank(), straight(), Pull::new(4000.0, Point::default(), 0.0));
+        let motion = Motion::new(&liquid, None);
+        let drawn = |amount: f64| {
+            let displaced = core::slice::from_ref(&body);
+            let frame = Affine::rotate(20.0);
+            let shape = Shape::new(&vessel, &frame, motion.angle, amount, displaced, 0.0)
+                .expect("The frame keeps the plane.");
+            let surface = motion.surface(&shape, &liquid, &pull, &vessel);
+            area(&clip_convex(&vessel.outline, &surface.outline(&vessel)))
+        };
+        let (capacity, room) = (vessel.capacity(), vessel.capacity() - area(&body));
+        assert!((drawn(room) - capacity).abs() < 1e-6, "{}", drawn(room));
+        assert!((drawn(room - 100.0) - capacity + 100.0).abs() < 1e-6);
+        assert!(drawn(0.0) < 1e-6, "{}", drawn(0.0));
+    }
+
+    #[test]
+    fn a_full_vessel_stays_painted_whole_while_its_suspension_packs() {
+        let liquid = Liquid {
+            carries: vec![Carried {
+                share: 0.2,
+                sedimentation: 1e-2,
+                paint: "slot:debris".to_owned(),
+                takes_up: None,
+            }],
+            ..Liquid::default()
+        };
+        let still = |_: f64| Affine::default();
+        for (index, vessel) in topped().iter().enumerate() {
+            let capacity = vessel.capacity();
+            let pivot = vessel.outline[0];
+            let sloshing = sloshed_in(&liquid, vessel, capacity, pivot, &still, &instants(1.0));
+            for surface in &sloshing.surfaces {
+                let drawn = area(&clip_convex(&vessel.outline, &surface.outline(vessel)));
+                assert!(
+                    (drawn - capacity).abs() < capacity * 1e-6,
+                    "vessel {index}: {drawn} of {capacity}"
+                );
+            }
+            let layer = &sloshing
+                .sediment
+                .expect("The liquid carries a solid.")
+                .layers[0];
+            assert!(layer.pellet > 0.05, "vessel {index}: {layer:?}");
+        }
+    }
+
+    #[test]
+    fn a_vessel_filling_to_its_brim_is_painted_whole_between_instants() {
+        let still = |_: f64| Affine::default();
+        for liquid in surfaced() {
+            for (index, vessel) in topped()[..3].iter().enumerate() {
+                let capacity = vessel.capacity();
+                let outline = |share: f64| {
+                    let amount = capacity * share;
+                    sloshed_in(&liquid, vessel, amount, vessel.outline[0], &still, &[0.0]).surfaces
+                        [0]
+                    .outline(vessel)
+                };
+                let (nearly, full) = (outline(0.999), outline(1.0));
+                assert_eq!(nearly.len(), full.len());
+                for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let between: Vec<Point> = nearly
+                        .iter()
+                        .zip(&full)
+                        .map(|(&from, &to)| between(from, to, progress))
+                        .collect();
+                    let drawn = area(&clip_convex(&between, &vessel.outline));
+                    assert!(
+                        drawn > capacity * 0.99,
+                        "vessel {index} at {progress}: {drawn} of {capacity}"
                     );
                 }
             }
