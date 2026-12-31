@@ -171,6 +171,102 @@ fn closure_marks_belong_to_the_innermost_part_and_follow_it_when_it_is_cut_out()
 }
 
 #[test]
+fn anchors_of_nested_parts_stay_in_them_at_their_place_when_the_part_around_is_cut_out() {
+    let centrifuge = SvgAsset::parse(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-40 -40 80 80">
+        <g transform="translate(3 4)"><g id="part-carrier" transform="rotate(30) scale(0.013)">
+          <circle id="anchor-rim" cx="900" cy="0" r="1"/>
+          <g transform="skewX(20)"><g id="part-rotor" transform="translate(70 5)">
+            <rect width="800" height="600"/>
+            <circle id="anchor-seat" cx="613" cy="17" r="1"/>
+            <circle id="anchor-pivot-rotor" cx="400" cy="300" r="1"/>
+            <circle id="anchor-axis-rotor" cx="700" cy="300" r="1"/>
+            <g id="state-lit"><circle id="anchor-light-lid" cx="50" cy="60" r="1"/></g>
+            <g transform="scale(2)"><g id="part-vial"><rect width="50" height="90"/>
+              <circle id="anchor-inside" cx="25" cy="45" r="1"/></g></g>
+          </g></g>
+          <g id="state-on"><g id="part-lamp"><rect width="90" height="90"/>
+            <circle id="anchor-light" cx="40" cy="40" r="1"/></g></g>
+        </g></g>
+        <circle id="anchor-pivot-vial" cx="1" cy="2" r="1"/>
+        <circle id="anchor-axis-vial" cx="3" cy="7" r="1"/></svg>"#,
+    )
+    .unwrap();
+    let carrier = cut(&centrifuge, "carrier").unwrap().unwrap();
+    let near = |first: Point, second: Point| first.distance(second) < 1e-9;
+    for name in ["rotor", "vial", "lamp"] {
+        let whole = centrifuge.info().part(name).unwrap();
+        let piece = carrier.info().part(name).unwrap();
+        assert_eq!(piece.anchors, whole.anchors);
+        assert!(near(piece.pivot, whole.pivot), "{name}");
+        assert!((piece.axis - whole.axis).abs() < 1e-9, "{name}");
+        for anchor in &whole.anchors {
+            assert!(
+                near(
+                    carrier.info().anchors[anchor],
+                    centrifuge.info().anchors[anchor]
+                ),
+                "{anchor}"
+            );
+        }
+    }
+    assert!(near(
+        carrier.info().anchors["rim"],
+        centrifuge.info().anchors["rim"]
+    ));
+    assert!(
+        carrier
+            .info()
+            .parts
+            .iter()
+            .all(|part| !part.anchors.contains(&"rim".to_owned()))
+    );
+}
+
+#[test]
+fn an_anchor_in_a_nested_part_squashed_flat_keeps_its_place_when_the_part_around_is_cut_out() {
+    let drawing = asset(
+        r#"<g id="part-box"><rect width="9" height="9"/><g id="part-lid" transform="translate(0 3) scale(1 0)">
+        <rect width="9" height="2"/><circle id="anchor-knob" cx="4" cy="1" r="1"/></g></g>"#,
+    );
+    let piece = cut(&drawing, "box").unwrap().unwrap();
+    assert_eq!(piece.info().anchors["knob"], Point::new(4.0, 3.0));
+}
+
+#[test]
+fn the_view_box_of_a_cut_part_holds_its_outlines_and_its_pivot() {
+    for (part, pivot, expected) in [
+        (
+            r##"<rect x="-10" y="-10" width="20" height="20" stroke="#000000" stroke-width="6"/>"##,
+            [0, 0],
+            Rect::new(-13.0, -13.0, 26.0, 26.0),
+        ),
+        (
+            r##"<g transform="scale(2 1)" stroke="#000000"><g id="part-inner"><rect width="4" height="4" style="stroke-width:2"/></g></g>"##,
+            [0, 20],
+            Rect::new(-2.0, -1.0, 12.0, 21.0),
+        ),
+        (
+            r##"<path d="M0 0H4" stroke="#000000" stroke-width="2" stroke-linecap="square"/>"##,
+            [2, 0],
+            Rect::new(-1.0, -1.0, 6.0, 2.0),
+        ),
+        (
+            r#"<rect width="4" height="4" stroke="none" stroke-width="2"/>"#,
+            [2, 2],
+            Rect::new(0.0, 0.0, 4.0, 4.0),
+        ),
+    ] {
+        let [x, y] = pivot;
+        let drawing = asset(&format!(
+            r#"<g id="part-piece">{part}</g><circle id="anchor-pivot-piece" cx="{x}" cy="{y}" r="1"/>"#
+        ));
+        let piece = cut(&drawing, "piece").unwrap().unwrap();
+        assert_eq!(piece.info().view_box, expected, "{part}");
+    }
+}
+
+#[test]
 fn root_tags_list_the_asset_under_each_word() {
     let tagged = SvgAsset::parse(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\" data-tags=\" container  glassware\n\"><rect width=\"20\" height=\"20\"/></svg>",

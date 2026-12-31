@@ -97,6 +97,19 @@ pub struct PaintedHull {
     pub clips: Vec<Arc<[PaintedHull]>>,
 }
 
+impl PaintedHull {
+    /// Box in asset units around the outline and its stroke, what confines the paint ignored.
+    fn extent(&self) -> Option<Rect> {
+        let (across, down) = self.stroke.half_extents();
+        Rect::from_points(self.points.iter().flat_map(|point| {
+            [
+                Point::new(point.x - across, point.y - down),
+                Point::new(point.x + across, point.y + down),
+            ]
+        }))
+    }
+}
+
 /// What an asset offers to scenes and animations.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AssetInfo {
@@ -1033,7 +1046,9 @@ pub(crate) fn covering_outlines(drawing: &Element, name: &str, view_box: Rect) -
 }
 
 /// Cuts part `name` out of `asset`, retaining inherited transforms, paints, definitions, nested
-/// parts and what it and they shut.
+/// parts with the anchors drawn in them and what it and they shut.
+///
+/// Its view box holds the part's bounds, its pivot and all it paints, outlines included.
 ///
 /// Returns `None` when the part has no drawing or bounds.
 ///
@@ -1082,13 +1097,6 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
         })
         .collect();
     drop_external_stumps(&mut piece, &nested);
-    let marker = |id: String, at: Point| {
-        Element::new("circle")
-            .with("id", id)
-            .with("cx", fmt_num(at.x))
-            .with("cy", fmt_num(at.y))
-            .with("r", "1")
-    };
     let Some(bounds) = Rect::from_points(part.bounds.corners().into_iter().chain([part.pivot]))
     else {
         return Ok(None);
@@ -1107,73 +1115,97 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
         );
     svg.children.extend(defs.into_iter().map(Node::Element));
     svg.push(piece);
-    svg.push(marker("anchor-origin".to_owned(), part.pivot));
-    svg.push(marker("anchor-pivot".to_owned(), part.pivot));
+    push_anchors(&mut svg, info, part, &nested);
     push_spines(&mut svg, part, &nested);
     mark_closures(&mut svg, part, &nested);
-    for carried in std::iter::once(part).chain(nested.iter().copied()) {
-        for anchor in &carried.anchors {
-            if matches!(anchor.as_str(), "origin" | "pivot")
-                || nested.iter().any(|inner| {
-                    anchor.strip_prefix("pivot-") == Some(inner.name.as_str())
-                        || anchor.strip_prefix("axis-") == Some(inner.name.as_str())
-                })
-            {
-                continue;
-            }
-            if let Some(&at) = info.anchors.get(anchor) {
-                push_anchor(
-                    &mut svg,
-                    &info.lamps,
-                    anchor,
-                    marker(format!("anchor-{anchor}"), at),
-                );
-            }
+    let mut piece = SvgAsset::parse(&svg.to_string())?;
+    piece.info.view_box = piece
+        .info
+        .painted_hulls
+        .iter()
+        .filter_map(PaintedHull::extent)
+        .fold(piece.info.view_box, |reach, painted| reach.union(&painted));
+    Ok(Some(piece))
+}
+
+/// The marker of anchor `name` at `at`.
+fn anchor_marker(name: &str, at: Point) -> Element {
+    Element::new("circle")
+        .with("id", format!("anchor-{name}"))
+        .with("cx", at.x.to_string())
+        .with("cy", at.y.to_string())
+        .with("r", "1")
+}
+
+/// Pushes onto `svg`, a drawing cut out of the one `info` describes as `part` with the parts
+/// `nested` in it, a marker for its origin and pivot, for each anchor drawn in them, inside the
+/// part that carries it, and for the pivot and axis of each nested part.
+fn push_anchors(svg: &mut Element, info: &AssetInfo, part: &Part, nested: &[&Part]) {
+    svg.push(anchor_marker("origin", part.pivot));
+    svg.push(anchor_marker("pivot", part.pivot));
+    let mut placed = BTreeSet::new();
+    for carrier in std::iter::once(part).chain(nested.iter().copied()) {
+        let anchors = carrier
+            .anchors
+            .iter()
+            .filter(|anchor| !matches!(anchor.as_str(), "origin" | "pivot"))
+            .filter_map(|anchor| Some((anchor, *info.anchors.get(anchor)?)));
+        for (anchor, at) in anchors {
+            placed.insert(anchor.as_str());
+            let state = info
+                .lamps
+                .iter()
+                .find(|lamp| lamp.name == *anchor)
+                .and_then(|lamp| lamp.state.as_ref());
+            let groups = [
+                (carrier.name != part.name).then(|| format!("part-{}", carrier.name)),
+                state.map(|state| format!("state-{state}")),
+            ];
+            push_anchor(svg, groups.into_iter().flatten(), anchor, at);
         }
     }
     for inner in nested {
-        svg.push(marker(format!("anchor-pivot-{}", inner.name), inner.pivot));
-        if inner.axis.abs() > f64::EPSILON {
+        let (pivot, axis) = (
+            format!("pivot-{}", inner.name),
+            format!("axis-{}", inner.name),
+        );
+        if !placed.contains(pivot.as_str()) {
+            svg.push(anchor_marker(&pivot, inner.pivot));
+        }
+        if inner.axis.abs() > f64::EPSILON && !placed.contains(axis.as_str()) {
             let (sin, cos) = libm::sincos(inner.axis.to_radians());
             let end = Point::new(inner.pivot.x + cos, inner.pivot.y + sin);
-            svg.push(marker(format!("anchor-axis-{}", inner.name), end));
+            svg.push(anchor_marker(&axis, end));
         }
     }
-    SvgAsset::parse(&svg.to_string()).map(Some)
 }
 
-/// Puts `placed`, the marker of `anchor`, into `svg`, inside the state group the light among
-/// `lamps` it carries shines in.
-fn push_anchor(svg: &mut Element, lamps: &[Lamp], anchor: &str, placed: Element) {
-    match lamps
-        .iter()
-        .find(|lamp| lamp.name == anchor)
-        .and_then(|lamp| lamp.state.as_deref())
-    {
-        Some(state) => push_within(svg, &format!("state-{state}"), placed),
-        None => svg.push(placed),
+/// Puts the marker of `anchor`, at `at` in the units of `svg`, inside the innermost group of `svg`
+/// that `ids` lead to, each looked for inside the one before and passed over when it is not there.
+/// It goes into `svg` itself when none is there or the transforms around the group flatten it.
+fn push_anchor(svg: &mut Element, ids: impl Iterator<Item = String>, anchor: &str, at: Point) {
+    let mut path = vec![&*svg];
+    let mut innermost = None;
+    for id in ids {
+        let mut deeper = Vec::new();
+        if path
+            .last()
+            .is_some_and(|group| path_to(group, &id, &mut deeper))
+        {
+            path.pop();
+            path.append(&mut deeper);
+            innermost = Some(id);
+        }
     }
-}
-
-/// Puts `marker`, drawn in the units of `svg`, inside the group of `svg` with `id`, undoing the
-/// transforms around that group, or into `svg` itself when it lacks the group.
-fn push_within(svg: &mut Element, id: &str, marker: Element) {
-    let mut path = Vec::new();
-    let undone = path_to(svg, id, &mut path)
-        .then(|| {
-            path.iter()
-                .fold(Affine::default(), |transform, group| {
-                    transform.then(&local_transform(group))
-                })
-                .inverse()
+    let undone = path
+        .iter()
+        .fold(Affine::default(), |transform, group| {
+            transform.then(&local_transform(group))
         })
-        .flatten();
-    match (undone, svg.find_mut(id)) {
-        (Some(undone), Some(group)) => group.push(marker.with(
-            "transform",
-            format!("matrix({})", undone.matrix().map(fmt_num).join(" ")),
-        )),
-        _ => svg.push(marker),
+        .inverse();
+    match undone.zip(innermost.and_then(|id| svg.find_mut(&id))) {
+        Some((undone, group)) => group.push(anchor_marker(anchor, undone.apply(at))),
+        None => svg.push(anchor_marker(anchor, at)),
     }
 }
 

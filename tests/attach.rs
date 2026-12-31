@@ -75,6 +75,49 @@ fn attached_instance_follows_its_parent_and_reports_scene_units() {
 }
 
 #[test]
+fn what_hangs_in_a_nested_part_follows_it_in_a_cut_drawing_as_in_the_whole() {
+    const CENTRIFUGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -20 40 40">
+      <g id="part-carrier"><g transform="translate(2 0) scale(0.5)"><g id="part-rotor">
+        <rect x="-20" y="-20" width="40" height="40" fill="role:paper" stroke="role:ink"/>
+        <circle id="anchor-seat" cx="16" cy="0" r="1"/>
+        <circle id="anchor-inside" cx="0" cy="12" r="1"/></g></g></g>
+      <circle id="anchor-origin" cx="0" cy="0" r="1"/>
+      <circle id="anchor-pivot-carrier" cx="0" cy="0" r="1"/>
+      <circle id="anchor-pivot-rotor" cx="2" cy="0" r="1"/>
+    </svg>"#;
+    let (mut registry, theme) = (registry(), THEME.build());
+    registry.register_asset("centrifuge", SvgAsset::parse(CENTRIFUGE).unwrap());
+    for asset in ["centrifuge", "centrifuge/carrier"] {
+        let scene = SceneBuilder::new("spin", VIEW, Duration::from_secs(2), &registry, &theme)
+            .allowances(UNPACED)
+            .scene("centrifuge", asset, [100.0, 100.0])
+            .instance_spec(
+                InstanceSpec::scene("vial", "tag", [0.0, 0.0]).attach("centrifuge", "seat"),
+            )
+            .instance_spec(InstanceSpec::scene("sample", "tag", [0.0, 0.0]).inside("centrifuge"))
+            .step(
+                "tween",
+                &["centrifuge"],
+                0.0,
+                1.0,
+                Params::new().with("part", "rotor").with("rotate", 90.0),
+            )
+            .build()
+            .unwrap()
+            .output;
+        let (entry, exit) = (scene.entry_state(), scene.exit_state());
+        for (instance, from, to) in [
+            ("vial", [110.0, 100.0], [102.0, 108.0]),
+            ("sample", [102.0, 106.0], [96.0, 100.0]),
+        ] {
+            let (before, after) = (&entry.instances[instance], &exit.instances[instance]);
+            assert!(near(before, from[0], from[1]), "{asset} {before:?}");
+            assert!(near(after, to[0], to[1]), "{asset} {after:?}");
+        }
+    }
+}
+
+#[test]
 fn attached_steps_move_in_the_parent_units() {
     let (registry, theme) = (registry(), THEME.build());
     let scene = SceneBuilder::new("own", VIEW, Duration::from_secs(2), &registry, &theme)
