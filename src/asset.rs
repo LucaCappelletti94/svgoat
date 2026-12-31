@@ -15,7 +15,7 @@ use crate::xml::{Element, Node, XmlError};
 
 mod sized;
 
-pub(crate) use sized::{Widths, sized};
+pub(crate) use sized::sized;
 
 /// How a closure moves onto its seat and off it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

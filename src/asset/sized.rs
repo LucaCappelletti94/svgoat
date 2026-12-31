@@ -2,33 +2,20 @@
 
 use std::sync::Arc;
 
-use super::{Asset, AssetInfo, PaintedHull, Part, SvgAsset, divide_strokes, mark_on};
+use super::{Asset, AssetInfo, PaintedHull, Part, SvgAsset, mark_on};
 use crate::geom::{Affine, Point, Rect};
 use crate::light::Lamp;
 use crate::time::fmt_num;
 use crate::xml::Element;
 
-/// What becomes of the stroke widths of a drawing made at another size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Widths {
-    /// They stay as wide as drawn.
-    Kept,
-    /// They grow and shrink with the drawing.
-    Sized,
-}
-
-/// `asset` drawn `ratio` times as large about the origin of its units, everything it states in
-/// asset units being so too.
-pub(crate) fn sized(asset: &dyn Asset, ratio: f64, widths: Widths) -> SvgAsset {
+/// `asset` drawn `ratio` times as large about the origin of its units, its strokes and everything
+/// it states in asset units being so too.
+pub(crate) fn sized(asset: &dyn Asset, ratio: f64) -> SvgAsset {
     let resize = Resize {
         ratio,
         affine: Affine::scale(ratio, ratio),
-        widths,
     };
     let mut drawing = asset.render();
-    if widths == Widths::Kept {
-        divide_strokes(&mut drawing, ratio);
-    }
     let own = drawing.remove("transform").unwrap_or_default();
     drawing.set("transform", format!("scale({ratio}) {own}").trim_end());
     let root = Element::new("g").child(drawing);
@@ -43,7 +30,6 @@ struct Resize {
     ratio: f64,
     /// The drawn units to the units of the drawing at its new size.
     affine: Affine,
-    widths: Widths,
 }
 
 impl Resize {
@@ -81,7 +67,7 @@ impl Resize {
             marks: info
                 .marks
                 .iter()
-                .filter_map(|mark| mark_on(mark.sized(self.ratio, self.widths), &painted_hulls))
+                .filter_map(|mark| mark_on(mark.sized(self.ratio), &painted_hulls))
                 .collect(),
             lamps: info
                 .lamps
@@ -111,26 +97,10 @@ impl Resize {
     }
 
     fn hull(&self, hull: &PaintedHull) -> PaintedHull {
-        let kept = self.widths == Widths::Kept;
-        let points = match hull.stroke_origin.filter(|_| kept) {
-            // Such points lie off their origin by what the stroke paints alone.
-            Some(origin) => {
-                let at = self.point(origin);
-                hull.points
-                    .iter()
-                    .map(|point| Point::new(at.x + point.x - origin.x, at.y + point.y - origin.y))
-                    .collect()
-            }
-            None => self.points(&hull.points),
-        };
         PaintedHull {
             part: hull.part.clone(),
-            points,
-            stroke: if kept {
-                hull.stroke
-            } else {
-                hull.stroke.mapped(self.affine)
-            },
+            points: self.points(&hull.points),
+            stroke: hull.stroke.mapped(self.affine),
             stroke_origin: hull.stroke_origin.map(|origin| self.point(origin)),
             clips: hull
                 .clips

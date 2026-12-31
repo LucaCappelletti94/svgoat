@@ -5,8 +5,9 @@ use std::time::Duration;
 use svgoat::render::Renderer;
 use svgoat::state::{DifferenceKind, PartState};
 use svgoat::{
-    Cast, Fit, FitError, Fracture, Grains, InstanceSpec, Light, Mechanics, Params, Placeholder,
-    Rect, Registry, RenderCtx, Scene, SceneBuilder, SceneState, StandardScene, StepSpec, SvgAsset,
+    Built, Cast, DiagnosticCode, Fit, FitError, Fracture, Grains, InstanceSpec, Light, Mechanics,
+    Params, Placeholder, Rect, Registry, RenderCtx, Scene, SceneBuilder, SceneState, StandardScene,
+    StepSpec, SvgAsset,
 };
 use svgoat_test_support::theme::ThemeFixture;
 use svgoat_test_support::vessels::{FLASK, TUB};
@@ -34,15 +35,15 @@ const CRATE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 6
 <circle id="anchor-pivot-lid" cx="0" cy="8" r="1"/>
 </svg>"#;
 
-/// A tray of outlined liquid with a stripe of shine on it, its coordinates `size` times those of
-/// a tray 60 units tall and its strokes the same at every size.
+/// A dashed tray of outlined liquid with a stripe of shine on it, its coordinates and strokes
+/// `size` times those of a tray 60 units tall.
 fn basin(size: f64) -> String {
     let at = |length: f64| length * size;
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {0} {0}" stroke-width="3">
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {0} {0}" stroke-width="{10}">
 <defs><clipPath id="inner"><rect x="{1}" y="{1}" width="{2}" height="{2}"/></clipPath></defs>
-<path d="M{3} {3}V{4}H{4}V{3}" fill="none" stroke="role:ink" stroke-width="2"/>
-<g clip-path="url(#inner)"><g id="part-liquid"><rect x="{1}" y="{5}" width="{2}" height="{6}" fill="slot:liquid" stroke="role:ink" stroke-width="2"/>
+<path d="M{3} {3}V{4}H{4}V{3}" fill="none" stroke="role:ink" stroke-width="{3}" stroke-dasharray="{7} {1}"/>
+<g clip-path="url(#inner)"><g id="part-liquid"><rect x="{1}" y="{5}" width="{2}" height="{6}" fill="slot:liquid" stroke="role:ink" stroke-width="{3}"/>
 <path id="shine" d="M{7} {8}H{8}" fill="none" stroke="role:paper"/></g></g>
 <circle id="anchor-origin" cx="{9}" cy="{4}" r="1"/>
 </svg>"#,
@@ -56,6 +57,7 @@ fn basin(size: f64) -> String {
         at(10.0),
         at(24.0),
         at(30.0),
+        at(3.0),
     )
 }
 
@@ -78,8 +80,8 @@ const GRAIN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 4 
 </svg>"#;
 
 /// `svg`, whose view box starts at the origin of its units, drawn `size` times as large, its
-/// strokes `stroke` times as wide.
-fn redrawn(svg: &str, size: f64, stroke: f64) -> SvgAsset {
+/// strokes included.
+fn redrawn(svg: &str, size: f64) -> SvgAsset {
     let (head, body) = svg.split_once('>').unwrap();
     let (before, rest) = head.split_once("viewBox=\"").unwrap();
     let (view_box, attributes) = rest.split_once('"').unwrap();
@@ -87,24 +89,16 @@ fn redrawn(svg: &str, size: f64, stroke: f64) -> SvgAsset {
         .split(' ')
         .map(|side| (side.parse::<f64>().unwrap() * size).to_string())
         .collect();
-    let mut text = format!(
+    let text = format!(
         "{before}viewBox=\"{}\"><g transform=\"scale({size})\"{attributes}>{}</g></svg>",
         sides.join(" "),
         body.trim_end().strip_suffix("</svg>").unwrap(),
     );
-    for width in ["2", "3"] {
-        let own: f64 = width.parse().unwrap();
-        text = text.replace(
-            &format!("stroke-width=\"{width}\""),
-            &format!("stroke-width=\"{}\" ", own * stroke / size),
-        );
-    }
     SvgAsset::parse(&text).unwrap()
 }
 
-/// A registry whose drawings to fit are drawn `size` times as large, their strokes coming out
-/// `stroke` times as wide.
-fn registry(size: f64, stroke: f64) -> Registry {
+/// A registry whose drawings to fit are drawn `size` times as large.
+fn registry(size: f64) -> Registry {
     let mut registry = Registry::standard();
     for (name, svg) in [
         ("crate", CRATE),
@@ -114,7 +108,7 @@ fn registry(size: f64, stroke: f64) -> Registry {
         ("flask", FLASK),
         ("tub", TUB),
     ] {
-        registry.register_asset(name, redrawn(svg, size, stroke));
+        registry.register_asset(name, redrawn(svg, size));
     }
     registry.register_asset("grain", SvgAsset::parse(GRAIN).unwrap());
     registry
@@ -144,6 +138,15 @@ fn play(
     instances: &[InstanceSpec],
     steps: &[StepSpec],
 ) -> StandardScene {
+    build(registry, previous, instances, steps).output
+}
+
+fn build(
+    registry: &Registry,
+    previous: Option<&StandardScene>,
+    instances: &[InstanceSpec],
+    steps: &[StepSpec],
+) -> Built<StandardScene> {
     let (theme, cast) = (THEME.build(), cast());
     let mut builder =
         SceneBuilder::new("fit", VIEW, Duration::from_secs(2), registry, &theme).cast(&cast);
@@ -158,7 +161,7 @@ fn play(
     for step in steps {
         builder = builder.step_spec(step.clone());
     }
-    builder.build().unwrap().output
+    builder.build().unwrap()
 }
 
 /// `state` with every instance stated as if its drawing had been registered at the size shown.
@@ -210,10 +213,10 @@ fn assert_alike(one: &StandardScene, other: &StandardScene) {
 
 /// Plays `instances` and `steps` with the drawings at several sizes, all fitted alike.
 fn assert_size_is_free(instances: &[InstanceSpec], steps: &[StepSpec]) {
-    let played = |size, stroke| play(&registry(size, stroke), None, instances, steps);
-    let drawn = played(1.0, 1.0);
-    assert_alike(&drawn, &played(2.0, 1.0));
-    assert_alike(&drawn, &played(0.5, 1.0));
+    let played = |size| play(&registry(size), None, instances, steps);
+    let drawn = played(1.0);
+    assert_alike(&drawn, &played(2.0));
+    assert_alike(&drawn, &played(0.5));
 }
 
 fn fitted(key: &str, at: [f64; 2], height: f64) -> InstanceSpec {
@@ -255,7 +258,7 @@ fn what_a_fitted_drawing_holds_and_carries_is_in_units_of_its_room() {
             step("tween", &["crate"], [0.5, 1.6], moved([-20.0, 0.0])),
         ];
         assert_size_is_free(&instances, &steps);
-        let scene = play(&registry(2.0, 1.0), None, &instances, &steps);
+        let scene = play(&registry(2.0), None, &instances, &steps);
         let crated = &scene.entry_state().instances["crate"];
         assert!((crated.scale_x - height / 120.0).abs() < 1e-9);
         assert!((crated.fitted - height / 120.0).abs() < 1e-9);
@@ -274,18 +277,44 @@ fn a_scale_reaches_what_a_fitted_drawing_holds() {
         grain("held", [-10.0, -14.0]).inside("crate"),
     ];
     assert_size_is_free(&instances, &[]);
-    let scene = play(&registry(2.0, 1.0), None, &instances, &[]);
+    let scene = play(&registry(2.0), None, &instances, &[]);
     let held = &scene.entry_state().instances["held"];
     assert!((held.bounds.width - 8.0).abs() < 1e-9);
     assert!((held.x - 100.0).abs() < 1e-9);
 }
 
 #[test]
-fn strokes_that_follow_the_size_of_a_drawing_follow_its_fit() {
-    let instances = [fitted("crate", [120.0, 200.0], 120.0).strokes_follow_size()];
-    let played = |size| play(&registry(size, size), None, &instances, &[]);
-    assert_alike(&played(1.0), &played(2.0));
-    assert_alike(&played(1.0), &played(0.5));
+fn a_fitted_drawing_shows_the_strokes_of_one_drawn_at_the_size_of_its_room() {
+    let outright = InstanceSpec::placeholder("crate", "crate", [120.0, 200.0])
+        .slot("liquid", "liquid")
+        .scale(0.5);
+    for outright in [outright.clone(), outright.strokes_follow_size()] {
+        let fitted = outright.clone().fit(Fit::height(120.0));
+        assert_size_is_free(std::slice::from_ref(&fitted), &[]);
+        assert_alike(
+            &play(&registry(2.0), None, &[outright], &[]),
+            &play(&registry(1.0), None, &[fitted], &[]),
+        );
+    }
+}
+
+#[test]
+fn a_fitted_drawing_leaves_the_frame_by_the_strokes_it_shows() {
+    // The outline is 4 units wide in the room and on the screen, so the slab paints from 58 units
+    // left of its middle at its full size and from 30 at half of it.
+    for (scale, reach) in [(1.0, 58.0), (0.5, 30.0)] {
+        for (x, crosses) in [(reach + 1.0, false), (reach - 1.0, true)] {
+            for size in [0.5, 1.0, 2.0, 4.0] {
+                let slab = fitted("slab", [x, 120.0], 120.0).scale(scale);
+                let built = build(&registry(size), None, &[slab], &[]);
+                let warned = built
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds);
+                assert_eq!(warned, crosses, "scale {scale}, x {x}, size {size}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -305,7 +334,7 @@ fn parts_of_a_fitted_drawing_are_posed_and_released_in_units_of_its_room() {
     ];
     assert_size_is_free(&instances, &steps);
 
-    let registry = registry(2.0, 1.0);
+    let registry = registry(2.0);
     let first = play(&registry, None, &instances, &steps);
     let loose = first.exit_state().instances["loose"].bounds;
     assert!((loose.width - 60.0).abs() < 0.1, "{loose:?}");
@@ -323,7 +352,7 @@ fn a_part_attached_to_its_own_drawing_states_the_fit_itself() {
             .attach("crate", "knob");
     let instances = [fitted("crate", [120.0, 200.0], 60.0), part];
     assert_size_is_free(&instances, &[]);
-    let scene = play(&registry(2.0, 1.0), None, &instances, &[]);
+    let scene = play(&registry(2.0), None, &instances, &[]);
     let copy = scene.entry_state().instances["copy"].bounds;
     let expected = Rect::new(114.0, 136.0, 12.0, 6.0);
     for (corner, wanted) in copy.corners().into_iter().zip(expected.corners()) {
@@ -344,7 +373,7 @@ fn an_instance_goes_into_a_fitted_drawing_by_its_mouth() {
         Params::new().with("at", [10.0, -12.0]),
     )];
     assert_size_is_free(&instances, &steps);
-    let scene = play(&registry(2.0, 1.0), None, &instances, &steps);
+    let scene = play(&registry(2.0), None, &instances, &steps);
     let held = &scene.exit_state().instances["held"];
     assert!((held.x - 90.0).abs() < 1e-3 && (held.y - 187.0).abs() < 1e-3);
 }
@@ -369,16 +398,16 @@ fn liquid_pours_between_fitted_vessels_alike() {
 }
 
 #[test]
-fn a_moving_liquid_keeps_the_strokes_of_its_drawing_and_of_its_shine() {
+fn a_moving_liquid_and_its_shine_have_the_strokes_of_the_size_of_their_room() {
     let steps = [step("tween", &["basin"], [0.2, 0.9], moved([40.0, 0.0]))];
     for height in [30.0, 60.0, 120.0] {
         let instances = [fitted("basin", [100.0, 200.0], height)];
         assert_size_is_free(&instances, &steps);
-        let mut outright = registry(1.0, 1.0);
+        let mut outright = registry(1.0);
         outright.register_asset("basin", SvgAsset::parse(&basin(height / 60.0)).unwrap());
         assert_alike(
             &play(&outright, None, &instances, &steps),
-            &play(&registry(1.0, 1.0), None, &instances, &steps),
+            &play(&registry(1.0), None, &instances, &steps),
         );
     }
 }
@@ -421,7 +450,7 @@ fn a_fitted_drawing_breaks_into_pieces_of_its_size() {
         [0.5, 0.5],
         Params::new().with("energy", 3.0e4),
     )];
-    let registry = registry(2.0, 1.0);
+    let registry = registry(2.0);
     let first = play(&registry, None, &instances, &steps);
     let pieces = &first.exit_state().instances;
     assert!(pieces.len() > 1, "{:?}", pieces.keys());
@@ -435,7 +464,7 @@ fn a_fitted_drawing_breaks_into_pieces_of_its_size() {
 
 #[test]
 fn scenes_join_when_they_fit_a_fill_alike() {
-    let registry = registry(2.0, 1.0);
+    let registry = registry(2.0);
     let contents = [
         grain("held", [-10.0, -14.0]).inside("crate"),
         grain("knobbed", [0.0, -4.0]).attach("crate", "knob"),

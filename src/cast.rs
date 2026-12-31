@@ -203,10 +203,10 @@ impl fmt::Display for Placeholder {
 }
 
 /// Room the drawing filling a placeholder takes at most, in the units the instance is placed in.
-/// The whole drawing is shown as if drawn at the largest size within it, its proportions kept, and
-/// a part shown alone at the size it has in the drawing it is taken from. What an instance holds
-/// or carries, and the steps that move that or its parts, are in the units of the room, whatever
-/// size the fill is drawn at.
+/// The whole drawing is shown as if drawn at the largest size within it, its proportions kept and
+/// its strokes and their dashes resized with it, and a part shown alone at the size it has in the
+/// drawing it is taken from. What an instance holds or carries, and the steps that move that or its
+/// parts, are in the units of the room, whatever size the fill is drawn at.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fit {
