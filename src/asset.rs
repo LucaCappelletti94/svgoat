@@ -1148,7 +1148,8 @@ pub(crate) fn covering_outlines(drawing: &Element, name: &str, view_box: Rect) -
 }
 
 /// Cuts part `name` out of `asset`, retaining inherited transforms, paints, definitions, nested
-/// parts with the anchors drawn in them and what it and they shut.
+/// parts with the anchors drawn in them and what it and they shut. An `inside` shape among the
+/// definitions or in the part lies where it does in `asset`.
 ///
 /// Its view box holds the part's bounds, its pivot and all it paints, outlines included.
 ///
@@ -1221,6 +1222,10 @@ pub fn cut(asset: &dyn Asset, name: &str) -> Result<Option<SvgAsset>, AssetError
     push_spines(&mut svg, part, &nested);
     mark_closures(&mut svg, part, &nested);
     let mut piece = SvgAsset::parse(&svg.to_string())?;
+    // The groups around definitions stay behind, and their transforms with them.
+    if piece.info.inside.is_some() {
+        piece.info.inside.clone_from(&info.inside);
+    }
     piece.info.view_box = piece
         .info
         .painted_hulls

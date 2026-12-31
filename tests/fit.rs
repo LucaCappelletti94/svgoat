@@ -361,6 +361,57 @@ fn a_part_attached_to_its_own_drawing_states_the_fit_itself() {
 }
 
 #[test]
+fn a_part_of_a_fitted_drawing_holds_what_it_would_at_the_size_of_its_room() {
+    let jar = |size: f64| {
+        let at = |length: f64| length * size;
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {0} {0}">
+<defs><rect id="inside" x="{1}" y="{1}" width="{2}" height="{2}"/></defs>
+<g id="part-body"><path d="M{3} {1}V{4}H{4}V{1}" fill="none" stroke="role:ink" stroke-width="{3}"/>
+<circle id="anchor-mouth" cx="{5}" cy="{1}" r="1"/><circle id="anchor-inside" cx="{5}" cy="{6}" r="1"/></g>
+<circle id="anchor-origin" cx="{5}" cy="{4}" r="1"/>
+</svg>"#,
+            at(60.0),
+            at(3.0),
+            at(54.0),
+            at(2.0),
+            at(58.0),
+            at(30.0),
+            at(57.0),
+        )
+    };
+    let played = |size: f64, instances: &[InstanceSpec]| {
+        let mut registry = registry(1.0);
+        registry.register_asset("crate", SvgAsset::parse(&jar(size)).unwrap());
+        play(&registry, None, instances, &[])
+    };
+    for height in [30.0, 120.0] {
+        let ratio = height / 60.0;
+        let body = InstanceSpec::placeholder(
+            "body",
+            Placeholder::new("crate").part("body"),
+            [120.0, 200.0],
+        )
+        .fit(Fit::height(height));
+        let held = [
+            body.clone(),
+            grain("left", [-24.0 * ratio, -10.0 * ratio]).inside("body"),
+            grain("right", [24.0 * ratio, -40.0 * ratio]).inside("body"),
+            grain("out", [40.0 * ratio, -20.0 * ratio]).inside("body"),
+        ];
+        assert_alike(&played(ratio, &held), &played(1.0, &held));
+        let filled = [
+            body.mechanics(Mechanics::default()),
+            grain("sand", [0.0, 0.0])
+                .grains(Grains::new(20))
+                .inside("body")
+                .mechanics(Mechanics::default()),
+        ];
+        assert_alike(&played(ratio, &filled), &played(1.0, &filled));
+    }
+}
+
+#[test]
 fn an_instance_goes_into_a_fitted_drawing_by_its_mouth() {
     let instances = [
         fitted("crate", [80.0, 200.0], 60.0),
