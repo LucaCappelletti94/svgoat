@@ -13,7 +13,7 @@ use crate::animation::{
     StepOutput, Target, TargetPath, TargetPoint, parse_easing,
 };
 use crate::asset::{
-    Asset, AssetInfo, GEOMETRY, PaintedHull, Part, Widths, covering_outlines, divide_strokes,
+    Asset, AssetInfo, GEOMETRY, PaintedHull, Part, covering_outlines, divide_strokes,
     local_transform, paint_attributes, shape_hull, stretch_strokes, width_within,
 };
 use crate::camera::{self, CAMERA_ID, CLIP_ID, CameraSpec, DEPTH_ID, FIXED_ID, Shots};
@@ -349,8 +349,9 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exits: bool,
     /// Draws its strokes in proportion to the size it is shown at, under its `scale`, the scales
-    /// of what carries it and every camera zoom, where they otherwise keep their width on the
-    /// screen. What rides on it or lies inside it keeps its own choice.
+    /// of what carries it and every camera zoom, where they otherwise keep on the screen the width
+    /// they are drawn with, or the one its `fit` gives them. What rides on it or lies inside it
+    /// keeps its own choice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strokes_follow_size: bool,
     /// Drawn in the frame's own units over everything the camera moves, so it keeps its place and
@@ -1070,20 +1071,13 @@ impl<'a> SceneBuilder<'a> {
             theme: self.theme,
         };
         let ratios = spec.ratios(cast, self.registry)?;
-        let sized: Vec<Option<Registry>> = spec
-            .instances
+        let sized: Vec<Option<Registry>> = drawings
             .iter()
-            .zip(&drawings)
             .zip(&ratios)
-            .map(|((instance, drawing), &ratio)| {
+            .map(|(drawing, &ratio)| {
                 let whole = self.registry.named_whole(drawing);
                 let (name, asset) = whole.filter(|_| ratio.total_cmp(&1.0).is_ne())?;
-                let widths = if instance.strokes_follow_size {
-                    Widths::Sized
-                } else {
-                    Widths::Kept
-                };
-                Some(Registry::of_sized(name, asset, ratio, widths))
+                Some(Registry::of_sized(name, asset, ratio))
             })
             .collect();
         let drawings: Vec<Fitted<'_>> = drawings

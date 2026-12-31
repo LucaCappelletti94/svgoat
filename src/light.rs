@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::asset::{Widths, stretch_strokes, stroke_width};
+use crate::asset::stretch_strokes;
 use crate::geom::{Affine, Point, convex_hull};
 use crate::time::fmt_num;
 use crate::timeline::{Contour, written_path};
@@ -215,16 +215,9 @@ impl Mark {
         })
     }
 
-    /// The mark as taken out of a drawing `ratio` times as large, its stroke widths as `widths`
-    /// says.
-    pub(crate) fn sized(&self, ratio: f64, widths: Widths) -> Taken {
+    /// The mark as taken out of a drawing `ratio` times as large, its strokes included.
+    pub(crate) fn sized(&self, ratio: f64) -> Taken {
         let shapes = self.shapes.iter().map(|shape| {
-            let mut paint = shape.paint.clone();
-            if widths == Widths::Kept
-                && let Some(width) = paint.get("stroke-width").and_then(stroke_width)
-            {
-                paint.set("stroke-width", fmt_num(width / ratio));
-            }
             let mut corners = shape.corners.iter().copied();
             let runs = shape
                 .contours
@@ -234,7 +227,7 @@ impl Mark {
                     (run, contour.closed)
                 })
                 .collect();
-            (paint, runs)
+            (shape.paint.clone(), runs)
         });
         Taken {
             id: self.id.clone(),

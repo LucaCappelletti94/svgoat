@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::animation::Animation;
-use crate::asset::{Asset, AssetError, Widths, cut, sized};
+use crate::asset::{Asset, AssetError, cut, sized};
 use crate::composite::Composite;
 use crate::material::Material;
 use crate::mechanics::rig::nested;
@@ -118,9 +118,9 @@ impl Registry {
 
     /// A registry of the asset `name` alone, under that name, `ratio` times as large as `asset`
     /// draws it, so parts are cut out of it at that size.
-    pub(crate) fn of_sized(name: &str, asset: &dyn Asset, ratio: f64, widths: Widths) -> Self {
+    pub(crate) fn of_sized(name: &str, asset: &dyn Asset, ratio: f64) -> Self {
         let mut registry = Self::empty();
-        registry.register_asset(name, sized(asset, ratio, widths));
+        registry.register_asset(name, sized(asset, ratio));
         registry
     }
 
