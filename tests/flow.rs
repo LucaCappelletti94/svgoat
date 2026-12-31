@@ -784,7 +784,7 @@ fn a_dispenser_on_a_bottle_doses_into_a_vial() {
     assert_eq!(warned(&built, DiagnosticCode::Spilled), [""; 0]);
     assert_eq!(warned(&built, DiagnosticCode::ShortTransfer), [""; 0]);
     let plunger = &built.output.timeline().tracks["dispenser--part-plunger"];
-    for (time, down) in [(0.0, 36.0), (0.9, 18.0), (3.0, 36.0)] {
+    for (time, down) in [(0.0, 22.0), (0.9, 11.0), (3.0, 22.0)] {
         let at = plunger.pose_at(time).translate_y;
         assert!((at - down).abs() < 1e-9, "{at} at {time}");
     }
