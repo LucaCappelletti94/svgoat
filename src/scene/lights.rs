@@ -9,7 +9,7 @@ use super::{
     thinned_by, valid_id,
 };
 use crate::animation::parse_easing;
-use crate::asset::drawn_shapes;
+use crate::asset::{drawn_shapes, width_within};
 use crate::diagnostic::{BuildError, LightError};
 use crate::geom::{Affine, Point};
 use crate::light::{Hull, Light, LightState, Mark, MarkKind, Source, seen_from};
@@ -588,9 +588,16 @@ impl<'a> Compositor<'a> {
                 continue;
             };
             let world = |time| self.body_world(index, mark.part.as_deref(), on_liquid, time);
-            let drawn = self.drawn(mark, &times, &lamps, index, &world, &body);
+            let mark = if on_liquid {
+                // The poured liquid has taken the place of the group the mark was drawn in.
+                let around = width_within(&self.instances[index].asset.render(), &mark.id);
+                Cow::Owned(mark.lifted(around))
+            } else {
+                Cow::Borrowed(mark)
+            };
+            let drawn = self.drawn(&mark, &times, &lamps, index, &world, &body);
             let id = format!("{key}--{}", mark.id);
-            let copies = Self::copies(mark, &id, &times, drawn, output, tracks);
+            let copies = Self::copies(&mark, &id, &times, drawn, output, tracks);
             group.children.extend(copies.into_iter().map(Node::Element));
         }
     }
@@ -609,11 +616,17 @@ impl<'a> Compositor<'a> {
         tracks: &mut BTreeMap<String, Track>,
     ) -> Result<BTreeMap<usize, Element>, BuildError> {
         let asset = self.instances[index].asset;
-        let marks = &asset.info().marks;
         let mut shines = BTreeMap::new();
-        if marks.is_empty() {
+        if asset.info().marks.is_empty() {
             return Ok(shines);
         }
+        let grain_drawing = asset.render();
+        let marks: Vec<Mark> = asset
+            .info()
+            .marks
+            .iter()
+            .map(|mark| mark.lifted(width_within(&grain_drawing, &mark.id)))
+            .collect();
         let lamps = self.lamps();
         let times = self.shine_times(index, core::iter::empty());
         let slots = self.instances[index].spec.slots.clone();
@@ -629,7 +642,7 @@ impl<'a> Compositor<'a> {
                 "transform",
                 format!("matrix({})", drawn_at.matrix().map(fmt_num).join(" ")),
             );
-            for mark in marks {
+            for mark in &marks {
                 let world = |time| {
                     let pose = |slot: &Slot, time: f64| Self::pose(&self.channels, slot, time);
                     self.frame(index, time, &pose)

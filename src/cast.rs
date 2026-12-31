@@ -203,8 +203,10 @@ impl fmt::Display for Placeholder {
 }
 
 /// Room the drawing filling a placeholder takes at most, in the units the instance is placed in.
-/// The whole drawing is scaled about its origin to the largest size within it, its proportions
-/// kept, and a part shown alone takes the scale of the drawing it is taken from.
+/// The whole drawing is shown as if drawn at the largest size within it, its proportions kept, and
+/// a part shown alone at the size it has in the drawing it is taken from. What an instance holds
+/// or carries, and the steps that move that or its parts, are in the units of the room, whatever
+/// size the fill is drawn at.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fit {
@@ -266,8 +268,13 @@ impl Fit {
         self
     }
 
-    /// Factor that brings a drawing of `view_box` to the room.
-    pub(crate) fn ratio(&self, view_box: ViewBox) -> Result<f64, FitError> {
+    /// Factor that brings a drawing of `view_box` to the room, which is also how much further
+    /// apart than drawn its anchors come to lie.
+    ///
+    /// # Errors
+    /// [`FitError::Empty`] when it states neither side and [`FitError::NotPositive`] for a side
+    /// that is not positive and finite.
+    pub fn ratio(&self, view_box: ViewBox) -> Result<f64, FitError> {
         let sides = [(self.width, view_box.width), (self.height, view_box.height)];
         let mut ratio: Option<f64> = None;
         for (room, side) in sides {

@@ -13,6 +13,10 @@ use crate::path::{self, Segment};
 use crate::time::fmt_num;
 use crate::xml::{Element, Node, XmlError};
 
+mod sized;
+
+pub(crate) use sized::{Widths, sized};
+
 /// How a closure moves onto its seat and off it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -543,6 +547,55 @@ fn view_box_of(root: &Element) -> Result<Rect, AssetError> {
 
 const STROKE_LENGTHS: [&str; 3] = ["stroke-width", "stroke-dasharray", "stroke-dashoffset"];
 
+/// Divides every `stroke-width` of `drawing` by `scale`, giving the root the divided default, so
+/// its strokes keep their width under that scale.
+pub(crate) fn divide_strokes(drawing: &mut Element, scale: f64) {
+    if drawing.get("stroke-width").is_none() {
+        drawing.set("stroke-width", "1");
+    }
+    if (scale - 1.0).abs() < 1e-12 {
+        return;
+    }
+    drawing.walk_mut(&mut |element| {
+        if let Some(width) = element.get("stroke-width").and_then(stroke_width) {
+            element.set("stroke-width", fmt_num(width / scale));
+        }
+    });
+}
+
+/// Multiplies the stroke width and the dash pattern `element` states by `factor`, giving it
+/// `around`, the width it would inherit, when it states none.
+pub(crate) fn stretch_strokes(element: &mut Element, around: f64, factor: f64) {
+    if (factor - 1.0).abs() < 1e-9 {
+        return;
+    }
+    if element.get("stroke-width").is_none() {
+        element.set("stroke-width", fmt_num(around));
+    }
+    for name in STROKE_LENGTHS {
+        let stretched = element.get(name).and_then(|value| {
+            value
+                .split(|character: char| character == ',' || character.is_ascii_whitespace())
+                .filter(|length| !length.is_empty())
+                .map(|length| stroke_width(length).map(|length| fmt_num(length * factor)))
+                .collect::<Option<Vec<String>>>()
+        });
+        if let Some(stretched) = stretched {
+            element.set(name, stretched.join(" "));
+        }
+    }
+}
+
+/// Stroke width what the element `id` of `drawing` holds takes unless it states its own.
+pub(crate) fn width_within(drawing: &Element, id: &str) -> f64 {
+    let mut path = Vec::new();
+    path_to(drawing, id, &mut path);
+    path.iter()
+        .rev()
+        .find_map(|element| element.get("stroke-width").and_then(stroke_width))
+        .unwrap_or(1.0)
+}
+
 /// Moves inline stroke widths and dash patterns into attributes and converts pixel widths to
 /// numbers.
 fn normalise_strokes(element: &mut Element) {
@@ -693,15 +746,21 @@ fn marks_on(taken: Vec<Taken>, painted_hulls: &[PaintedHull]) -> Result<Vec<Mark
     taken
         .into_iter()
         .map(|taken| {
-            let outline = painted_hulls
-                .iter()
-                .filter(|hull| hull.part == taken.part)
-                .flat_map(|hull| hull.points.iter().copied())
-                .collect();
             let id = taken.id.clone();
-            taken.on(outline).ok_or(AssetError::MarkWithoutBody(id))
+            mark_on(taken, painted_hulls).ok_or(AssetError::MarkWithoutBody(id))
         })
         .collect()
+}
+
+/// `taken` lying on the outline of what its body paints among `painted_hulls`, `None` when that
+/// encloses no area.
+fn mark_on(taken: Taken, painted_hulls: &[PaintedHull]) -> Option<Mark> {
+    let outline = painted_hulls
+        .iter()
+        .filter(|hull| hull.part == taken.part)
+        .flat_map(|hull| hull.points.iter().copied())
+        .collect();
+    taken.on(outline)
 }
 
 /// Takes every shine and shade mark below `element`, whose units `transform` maps to the
@@ -1296,7 +1355,7 @@ fn drop_external_stumps(element: &mut Element, parts: &[&Part]) {
     });
 }
 
-fn local_transform(element: &Element) -> Affine {
+pub(crate) fn local_transform(element: &Element) -> Affine {
     let mut transform = element
         .get("transform")
         .and_then(Affine::parse)

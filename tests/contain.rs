@@ -1581,9 +1581,10 @@ const BAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 4"
   <circle id="anchor-origin" cx="50" cy="4" r="1"/>
 </svg>"#;
 
-/// A scene with a jar at `at` holding a bar 100 wide lying across it past its mouth.
-fn barred(at: [f64; 2]) -> svgoat::Built<StandardScene> {
+/// A scene with `jar` at `at` holding a bar 100 wide lying across it past its mouth.
+fn barred(jar: &str, at: [f64; 2]) -> svgoat::Built<StandardScene> {
     let mut registry = registry();
+    registry.register_asset("jar", SvgAsset::parse(jar).unwrap());
     registry.register_asset("bar", SvgAsset::parse(BAR).unwrap());
     SceneBuilder::new(
         "barred",
@@ -1598,14 +1599,14 @@ fn barred(at: [f64; 2]) -> svgoat::Built<StandardScene> {
     .unwrap()
 }
 
-#[test]
-fn contents_show_whole_where_they_stick_out_past_the_mouth() {
-    let scene = barred([200.0, 200.0]).output;
+/// How much of the frame a bar across the mouth of `jar` covers.
+fn bar_shown(jar: &str) -> f64 {
+    let scene = barred(jar, [200.0, 200.0]).output;
     let frame = svgoat::compile::frame(scene.timeline(), 0.0, &svgoat::RenderCtx::default());
     let pixels = svgoat::render::Renderer::new()
         .rasterise(&frame, 400)
         .unwrap();
-    let accent: f64 = pixels
+    pixels
         .pixels()
         .iter()
         .filter_map(|pixel| {
@@ -1615,14 +1616,25 @@ fn contents_show_whole_where_they_stick_out_past_the_mouth() {
                 && color.blue().abs_diff(0x28) < 12)
                 .then(|| f64::from(color.alpha()) / 255.0)
         })
-        .sum();
-    assert!((accent - 400.0).abs() < 40.0, "{accent}");
+        .sum()
+}
+
+#[test]
+fn contents_show_whole_where_they_stick_out_past_the_mouth() {
+    let transformed = JAR.replace(
+        r#"d="M4 -40H36V56H4Z""#,
+        r#"transform="scale(0.1)" d="M40 -400H360V560H40Z""#,
+    );
+    for jar in [JAR, &transformed] {
+        let shown = bar_shown(jar);
+        assert!((shown - 400.0).abs() < 40.0, "{shown}");
+    }
 }
 
 #[test]
 fn contents_sticking_out_of_the_view_past_the_mouth_warn() {
     let warned = |at: [f64; 2]| {
-        barred(at)
+        barred(JAR, at)
             .diagnostics
             .iter()
             .filter(|diagnostic| diagnostic.code == DiagnosticCode::OutOfBounds)
