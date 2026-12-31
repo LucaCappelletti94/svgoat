@@ -11,6 +11,7 @@ use svgoat::diagnostic::DiagnosticCode;
 use svgoat::liquid::{Carried, Extract, Liquid, LiquidError, Mixed};
 use svgoat::render::Renderer;
 use svgoat::state::{DifferenceKind, PartState};
+use svgoat::xml::Element;
 use svgoat::{
     BuildError, Built, Grains, InstanceSpec, Mechanics, Params, Point, Rect, Registry, Scene,
     SceneBuilder, StandardScene, SvgAsset,
@@ -670,11 +671,16 @@ fn a_tip_inside_a_container_lets_its_liquid_into_it() {
     assert_eq!(warned(&built, DiagnosticCode::ShortTransfer), [""; 0]);
 }
 
-#[test]
-fn a_dropper_lifted_out_of_its_holder_and_released_keeps_its_liquid() {
+/// A scene of 4 seconds in which a dropper riding on a tub draws from it, rises out of it, is
+/// released and expels what it holds into a cup, its stream beneath itself when `under`.
+fn lifted(under: bool) -> Built<StandardScene> {
     let registry = registry();
     let theme = THEME.build();
-    let built = SceneBuilder::new(
+    let dropper = InstanceSpec::scene("dropper", "dropper", [0.0, 31.0])
+        .attach("source", "mouth")
+        .slot("liquid", "liquid")
+        .part("liquid", full(0.0));
+    SceneBuilder::new(
         "lift",
         Rect::new(0.0, 0.0, 240.0, 240.0),
         Duration::from_secs(4),
@@ -691,12 +697,11 @@ fn a_dropper_lifted_out_of_its_holder_and_released_keeps_its_liquid() {
             .slot("liquid", "liquid")
             .part("liquid", full(0.0)),
     )
-    .instance_spec(
-        InstanceSpec::scene("dropper", "dropper", [0.0, 31.0])
-            .attach("source", "mouth")
-            .slot("liquid", "liquid")
-            .part("liquid", full(0.0)),
-    )
+    .instance_spec(if under {
+        dropper.stream_under("dropper")
+    } else {
+        dropper
+    })
     .step(
         "draw",
         &["dropper"],
@@ -721,7 +726,19 @@ fn a_dropper_lifted_out_of_its_holder_and_released_keeps_its_liquid() {
     )
     .step("expel", &["dropper"], 2.4, 3.0, Params::new())
     .build()
-    .expect("The scene builds.");
+    .expect("The scene builds.")
+}
+
+#[test]
+fn a_stream_is_beneath_the_copy_of_a_released_instance_drawn_as_it_flows() {
+    let stream = "dropper--stream-liquid";
+    assert_eq!(drawn(&lifted(false)), ["source", "cup", "dropper", stream]);
+    assert_eq!(drawn(&lifted(true)), ["source", "cup", stream, "dropper"]);
+}
+
+#[test]
+fn a_dropper_lifted_out_of_its_holder_and_released_keeps_its_liquid() {
+    let built = lifted(false);
     assert!(
         (ends(&built, "cup") - 440.0 / 2280.0).abs() < 0.01,
         "{}",
@@ -739,11 +756,15 @@ fn a_dropper_lifted_out_of_its_holder_and_released_keeps_its_liquid() {
     }
 }
 
-#[test]
-fn a_dispenser_on_a_bottle_doses_into_a_vial() {
+/// A scene of 3 seconds in which a dispenser on a bottle at `depth` draws up half its measure and
+/// expels it into a vial listed after both, `stated` finishing the dispenser.
+fn dispensed(
+    depth: f64,
+    stated: impl FnOnce(InstanceSpec) -> InstanceSpec,
+) -> Result<Built<StandardScene>, BuildError> {
     let registry = Registry::standard();
-    let theme = THEME.build();
-    let built = SceneBuilder::new(
+    let theme = PAINTS.build();
+    SceneBuilder::new(
         "dose",
         Rect::new(0.0, 0.0, 240.0, 240.0),
         Duration::from_secs(3),
@@ -752,18 +773,20 @@ fn a_dispenser_on_a_bottle_doses_into_a_vial() {
     )
     .instance_spec(
         InstanceSpec::scene("bottle", "bottle", [120.0, 200.0])
-            .slot("liquid", "liquid")
+            .slot("liquid", "blue")
+            .liquid(half_red())
+            .depth(depth)
             .part("liquid", full(0.6)),
     )
-    .instance_spec(
+    .instance_spec(stated(
         InstanceSpec::scene("dispenser", "dispenser", [0.0, -93.0])
             .inside("bottle")
-            .slot("liquid", "liquid")
+            .slot("liquid", "blue")
             .part("liquid", full(0.0)),
-    )
+    ))
     .instance_spec(
         InstanceSpec::scene("vial", "vial", [160.0, 200.0])
-            .slot("liquid", "liquid")
+            .slot("liquid", "blue")
             .slot("powder", "ink")
             .slot("solid", "ink")
             .part("liquid", full(0.0)),
@@ -777,7 +800,32 @@ fn a_dispenser_on_a_bottle_doses_into_a_vial() {
     )
     .step("expel", &["dispenser"], 1.2, 1.8, Params::new())
     .build()
-    .expect("The scene builds.");
+}
+
+/// Ids of the free instances and streams of `built` in drawing order, those at a depth of their
+/// own after the id of the group that depth gives them.
+fn drawn(built: &Built<StandardScene>) -> Vec<String> {
+    let root = &built.output.timeline().root;
+    let camera = root.find("camera--frame").expect("The scene is framed.");
+    let mut ids = Vec::new();
+    for element in camera.elements() {
+        let id = element.id().expect("What the camera moves has an id.");
+        ids.push(id.to_owned());
+        if id.starts_with("camera--depth-") {
+            ids.extend(
+                element
+                    .elements()
+                    .filter_map(Element::id)
+                    .map(str::to_owned),
+            );
+        }
+    }
+    ids
+}
+
+#[test]
+fn a_dispenser_on_a_bottle_doses_into_a_vial() {
+    let built = dispensed(1.0, |dispenser| dispenser).expect("The scene builds.");
     assert!(ends(&built, "dispenser") < 1e-3);
     assert!(ends(&built, "bottle") < 0.6 - 1e-3);
     assert!(ends(&built, "vial") > 0.2, "{}", ends(&built, "vial"));
@@ -788,6 +836,69 @@ fn a_dispenser_on_a_bottle_doses_into_a_vial() {
         let at = plunger.pose_at(time).translate_y;
         assert!((at - down).abs() < 1e-9, "{at} at {time}");
     }
+}
+
+#[test]
+fn a_stream_is_drawn_beneath_the_free_instance_carrying_the_one_it_is_under() {
+    let streams = ["dispenser--stream-liquid", "dispenser--stream-mix-0-liquid"];
+    let order = |under: Option<&str>| {
+        drawn(
+            &dispensed(1.0, |dispenser| match under {
+                Some(under) => dispenser.stream_under(under),
+                None => dispenser,
+            })
+            .expect("The scene builds."),
+        )
+    };
+    let [base, mix] = streams;
+    assert_eq!(order(None), ["bottle", "vial", base, mix]);
+    assert_eq!(order(Some("dispenser")), [base, mix, "bottle", "vial"]);
+    assert_eq!(order(Some("bottle")), [base, mix, "bottle", "vial"]);
+    assert_eq!(order(Some("vial")), ["bottle", base, mix, "vial"]);
+}
+
+#[test]
+fn a_stream_drawn_beneath_an_instance_keeps_the_depth_of_its_source() {
+    let [base, mix] = ["dispenser--stream-liquid", "dispenser--stream-mix-0-liquid"];
+    let order = |under: &str| {
+        drawn(
+            &dispensed(2.0, |dispenser| dispenser.stream_under(under)).expect("The scene builds."),
+        )
+    };
+    assert_eq!(
+        order("dispenser"),
+        ["camera--depth-1", base, mix, "bottle", "vial"]
+    );
+    assert_eq!(
+        order("vial"),
+        ["camera--depth-1", "bottle", base, mix, "vial"]
+    );
+}
+
+#[test]
+fn a_stream_under_an_instance_the_scene_lacks_does_not_build() {
+    let refused = dispensed(1.0, |dispenser| dispenser.stream_under("rack")).map(|_| ());
+    assert!(
+        matches!(
+            &refused,
+            Err(BuildError::UnknownStreamUnder { instance, under, .. })
+                if instance == "dispenser" && under == "rack"
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_scene_file_states_what_a_stream_is_under() {
+    let source = serde_json::json!({
+        "id": "dispenser", "drawing": "dispenser", "at": [0.0, 0.0], "stream_under": "dispenser"
+    });
+    let read: InstanceSpec = serde_json::from_value(source).expect("The instance reads.");
+    let stated =
+        InstanceSpec::scene("dispenser", "dispenser", [0.0, 0.0]).stream_under("dispenser");
+    assert_eq!(read, stated);
+    let written = serde_json::to_value(&stated).expect("The instance writes.");
+    assert_eq!(written["stream_under"], "dispenser");
 }
 
 #[test]

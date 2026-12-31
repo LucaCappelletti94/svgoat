@@ -336,8 +336,9 @@ pub struct Overlay {
     pub pivot: Option<Point>,
     /// Draw under the parent's drawing instead of over it.
     pub behind: bool,
-    /// Free instance a scene-level overlay is drawn directly beneath, over every instance the
-    /// camera moves when absent, carried by another or fixed to the frame.
+    /// Instance a scene-level overlay is drawn directly beneath as its step starts, over every
+    /// instance the camera moves when absent or fixed to the frame. Beneath one that rides on or
+    /// lies inside another is beneath the free instance that carries it.
     pub under: Option<String>,
     /// Renderings that draw it.
     pub showing: Showing,
@@ -441,7 +442,7 @@ impl Overlay {
         self
     }
 
-    /// Draws a scene-level overlay directly beneath the free instance `instance`.
+    /// Draws a scene-level overlay directly beneath `instance`, or beneath what carries that.
     #[must_use]
     pub fn under(mut self, instance: impl Into<String>) -> Self {
         self.under = Some(instance.into());

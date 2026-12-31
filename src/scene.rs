@@ -29,7 +29,8 @@ use crate::grains::{Grains, Heap};
 use crate::light::Light;
 use crate::liquid::{
     Carried, Deposit, Extract, LIQUID_PART, Liquid, LiquidError, Mixed, Moment, Opening, Sediment,
-    Sloshed, Sloshing, Swing, Tool, Uptake, Vessel, asked, covered, covering, veil, vessel_of,
+    Sloshed, Sloshing, Swing, Tool, Uptake, Vessel, area, asked, covered, covering, veil,
+    vessel_of,
 };
 use crate::mechanics::{Bodies, Mechanics};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
@@ -397,6 +398,11 @@ pub struct InstanceSpec {
     /// Instances whose readable marks it may draw over, as a hand that takes a vial by its label.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub covers: BTreeSet<String>,
+    /// Instance the stream leaving it is drawn directly beneath, itself allowed, over every
+    /// instance the camera moves when absent. Beneath one that rides on or lies inside another is
+    /// beneath the free instance that carries it. The stream keeps the depth of what it leaves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_under: Option<String>,
 }
 
 /// Where an instance is attached.
@@ -476,6 +482,7 @@ impl InstanceSpec {
             heap: None,
             piece: None,
             covers: BTreeSet::new(),
+            stream_under: None,
         }
     }
 
@@ -504,6 +511,13 @@ impl InstanceSpec {
     #[must_use]
     pub fn covers(mut self, covered: impl Into<String>) -> Self {
         self.covers.insert(covered.into());
+        self
+    }
+
+    /// Draws the stream leaving it directly beneath `instance`, or beneath what carries that.
+    #[must_use]
+    pub fn stream_under(mut self, instance: impl Into<String>) -> Self {
+        self.stream_under = Some(instance.into());
         self
     }
 
@@ -1244,6 +1258,8 @@ struct PlacedOverlay {
     joins: Vec<usize>,
     /// Depth it is drawn at when it lies on no instance and beneath none.
     depth: f64,
+    /// Instance it is drawn beneath, by index.
+    under: Option<usize>,
 }
 
 /// An instance as the compositor places it.
@@ -2242,17 +2258,34 @@ fn stream(drawing: &Element, painting: &str, id: String, first: &Outline) -> Ele
 struct Flowed {
     /// What its liquid draws, absent when it neither moves nor flows.
     liquid: Option<Poured>,
-    /// Outlines of the stream leaving it in scene units, absent when nothing leaves it.
-    stream: Option<Vec<Outline>>,
+    /// The stream leaving it, absent when nothing leaves it.
+    stream: Option<Flowing>,
+}
+
+/// The stream leaving one instance through the scene.
+struct Flowing {
+    /// Its outlines in scene units.
+    outlines: Vec<Outline>,
+    /// Instant it first shows at.
+    start: f64,
 }
 
 /// An element after the depth it is drawn at.
 type Deep = (f64, Element);
 
+/// An element of the scene itself, drawn over every free instance unless it names one.
+struct Loose {
+    element: Element,
+    /// Depth it is drawn at.
+    depth: f64,
+    /// Instance it is drawn beneath, by index.
+    under: Option<usize>,
+}
+
 /// Overlays drawn for the scene.
 struct DrawnOverlays {
-    /// Those of the scene itself, each after its index.
-    scene: Vec<(usize, Element)>,
+    /// Those of the scene itself.
+    scene: Vec<Loose>,
     /// Those behind and those in front of each instance.
     instances: BTreeMap<usize, (Vec<Element>, Vec<Element>)>,
 }
@@ -3619,9 +3652,7 @@ impl<'a> Compositor<'a> {
                     .collect::<Result<Vec<_>, _>>()?,
                 OverlaySource::Asset { .. } | OverlaySource::Drawing(_) => Vec::new(),
             };
-            if let Some(under) = &overlay.under {
-                self.find_instance(index, under)?;
-            }
+            let under = self.beneath_overlay(index, step, &overlay)?;
             let depth = self.common_depth(indices);
             parented.push(PlacedOverlay {
                 layer: self.overlays.len() + parented.len(),
@@ -3634,6 +3665,7 @@ impl<'a> Compositor<'a> {
                 parent,
                 joins,
                 depth,
+                under,
             });
         }
         self.channels.extend(placed);
@@ -3656,6 +3688,26 @@ impl<'a> Compositor<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Instance `overlay` of step `step`, number `index`, is drawn beneath, failing when the scene
+    /// lacks the one it names.
+    fn beneath_overlay(
+        &self,
+        index: usize,
+        step: &StepSpec,
+        overlay: &Overlay,
+    ) -> Result<Option<usize>, BuildError> {
+        let Some(name) = &overlay.under else {
+            return Ok(None);
+        };
+        self.shown_copy(name, step.start)
+            .map(Some)
+            .ok_or_else(|| BuildError::UnknownInstance {
+                scene: self.scene.clone(),
+                step: index,
+                name: name.clone(),
+            })
     }
 
     /// Instance the connector point `point` of step `step`, number `index`, lies on, failing when
@@ -3872,6 +3924,7 @@ impl<'a> Compositor<'a> {
             scale,
             joins: Vec::new(),
             depth: 1.0,
+            under: None,
         });
         Ok(())
     }
@@ -4170,6 +4223,43 @@ impl<'a> Compositor<'a> {
         }
     }
 
+    /// The copy of instance `name` drawn at `time`, the latest one when none is, absent when the
+    /// scene has no such instance.
+    fn shown_copy(&self, name: &str, time: f64) -> Option<usize> {
+        let mut copies = (0..self.instances.len())
+            .rev()
+            .filter(|&index| self.instances[index].spec.id == name);
+        copies
+            .clone()
+            .find(|&index| self.present(index).contains(&time))
+            .or_else(|| copies.next())
+    }
+
+    /// Instance the stream leaving instance `index` from `time` on is drawn beneath.
+    fn beneath_stream(&self, index: usize, time: f64) -> Option<usize> {
+        self.instances[index]
+            .spec
+            .stream_under
+            .as_ref()
+            .and_then(|name| self.shown_copy(name, time))
+    }
+
+    /// Fails when a stream is to be drawn beneath an instance the scene lacks.
+    fn check_streams(&self) -> Result<(), BuildError> {
+        for Placed { spec, .. } in &self.instances {
+            if let Some(under) = &spec.stream_under
+                && self.instances.iter().all(|other| other.spec.id != *under)
+            {
+                return Err(BuildError::UnknownStreamUnder {
+                    scene: self.scene.clone(),
+                    instance: spec.id.clone(),
+                    under: under.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn undrawn(&self, instance: usize) -> bool {
         self.present(instance).is_empty()
     }
@@ -4225,6 +4315,7 @@ impl<'a> Compositor<'a> {
         &mut self,
         caption: Option<&Caption>,
     ) -> Result<(Element, BTreeMap<String, Track>), BuildError> {
+        self.check_streams()?;
         let mut tracks: BTreeMap<String, Track> = BTreeMap::new();
         let mut root = Element::new("g");
         let DrawnOverlays {
@@ -4261,7 +4352,7 @@ impl<'a> Compositor<'a> {
             }
             self.add_shines(index, &id, &mut drawing, liquid.as_ref(), &mut tracks);
             self.finish_drawing(&mut drawing, &id, &slots)?;
-            if let Some(outlines) = flowing {
+            if let Some(Flowing { outlines, start }) = flowing {
                 let mut poured = Vec::new();
                 pour_stream(
                     &drawing,
@@ -4271,7 +4362,12 @@ impl<'a> Compositor<'a> {
                     &mut tracks,
                 );
                 let depth = self.instances[index].spec.shown_depth();
-                streams.extend(poured.into_iter().map(|stream| (depth, stream)));
+                let under = self.beneath_stream(index, start);
+                streams.extend(poured.into_iter().map(|element| Loose {
+                    element,
+                    depth,
+                    under,
+                }));
             }
             if let Some(poured) = liquid {
                 surfaces.push((id.clone(), poured));
@@ -4307,7 +4403,8 @@ impl<'a> Compositor<'a> {
         self.attach_channels(&mut tracks);
         add_surface_tracks(surfaces, &mut tracks);
         let (mut free, fixed) = self.nest(pieces, &tracks)?;
-        let over = self.slip_under(&mut free, scene_overlays);
+        let streams = self.slip_under(&mut free, streams, |own, _| own);
+        let over = self.slip_under(&mut free, scene_overlays, |_, around| around);
         let content = free.into_iter().chain(streams).chain(over);
         root.children = self.at_depths(content, &mut tracks);
         self.add_turnovers(&mut root, &mut tracks);
@@ -4381,22 +4478,35 @@ impl<'a> Compositor<'a> {
         tracks.insert(CAMERA_ID.to_owned(), self.shots.track(self.view_box, None));
     }
 
-    /// Puts each of `overlays` directly beneath the group in `free` of the free instance it names,
-    /// at its depth, returning those naming none there, drawn over every instance the camera moves.
-    fn slip_under(&self, free: &mut Vec<Deep>, overlays: Vec<(usize, Element)>) -> Vec<Deep> {
-        let mut over = Vec::with_capacity(overlays.len());
-        for (overlay, element) in overlays {
-            let placed = &self.overlays[overlay];
-            let beneath = placed.overlay.under.as_ref().and_then(|name| {
-                free.iter().position(|(_, group)| {
-                    self.instances.iter().any(|placed| {
-                        placed.spec.id == *name && group.id() == Some(root_id(&placed.key).as_str())
-                    })
-                })
+    /// Puts each of `loose` directly beneath the group in `free` of the free instance it is under
+    /// or that carries the one it is under, at the depth `depth_of` picks from its own and that
+    /// group's. Returns the rest, drawn over every instance the camera moves.
+    fn slip_under(
+        &self,
+        free: &mut Vec<Deep>,
+        loose: Vec<Loose>,
+        depth_of: impl Fn(f64, f64) -> f64,
+    ) -> Vec<Deep> {
+        let mut over = Vec::with_capacity(loose.len());
+        for Loose {
+            element,
+            depth,
+            under,
+        } in loose
+        {
+            let beneath = under.and_then(|mut carrier| {
+                while let Some(mount) = &self.instances[carrier].mount {
+                    carrier = mount.parent;
+                }
+                let id = root_id(&self.instances[carrier].key);
+                free.iter()
+                    .position(|(_, group)| group.id() == Some(id.as_str()))
             });
             match beneath {
-                Some(position) => free.insert(position, (free[position].0, element)),
-                None => over.push((placed.depth, element)),
+                Some(position) => {
+                    free.insert(position, (depth_of(depth, free[position].0), element));
+                }
+                None => over.push((depth, element)),
             }
         }
         over
@@ -4426,7 +4536,11 @@ impl<'a> Compositor<'a> {
             }
             tracks.insert(id, track);
             let PlacedOverlay {
-                overlay, parent, ..
+                overlay,
+                parent,
+                depth,
+                under,
+                ..
             } = &self.overlays[index];
             match parent {
                 Some(instance) => {
@@ -4437,7 +4551,11 @@ impl<'a> Compositor<'a> {
                         entry.1.push(element);
                     }
                 }
-                None => scene_overlays.push((index, element)),
+                None => scene_overlays.push(Loose {
+                    element,
+                    depth: *depth,
+                    under: *under,
+                }),
             }
         }
         Ok(DrawnOverlays {
@@ -6114,14 +6232,20 @@ impl<'a> Compositor<'a> {
                 },
             );
         }
-        let stream = (!sloshing.stream.is_empty()).then(|| {
-            thinned(
+        let shows = times
+            .iter()
+            .zip(&sloshing.stream)
+            .find(|(_, corners)| area(corners) > 1e-9)
+            .map(|(&time, _)| time);
+        let stream = (!sloshing.stream.is_empty()).then(|| Flowing {
+            outlines: thinned(
                 times
                     .iter()
                     .zip(sloshing.stream)
                     .map(|(&time, corners)| Outline { time, corners }),
                 LIQUID_TOLERANCE,
-            )
+            ),
+            start: shows.unwrap_or_default(),
         });
         Flowed {
             liquid: surface,
