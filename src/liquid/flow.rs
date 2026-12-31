@@ -21,9 +21,6 @@ const OPENING_SAMPLES: u32 = 16;
 
 const STREAM_POINTS: u32 = 24;
 
-/// Points on each side whose widths a point of a stream averages.
-const SMOOTHING: usize = 2;
-
 /// How many times the way a parcel moves in a step it may lie from the one that left right before
 /// it for the stream to run between them.
 const JUMP: f64 = 4.0;
@@ -1713,12 +1710,10 @@ fn joined(newer: &Parcel, older: &Parcel) -> bool {
 }
 
 /// Centre and width of the stream through `chain`, newest first, at `STREAM_POINTS` points spread
-/// evenly along it, absent when it is empty. Each parcel spreads its area along the stream halfway
-/// to each neighbour it is joined to, and each point is as wide as the area along the stretch
-/// nearest it over the length of that stretch, so the band holds the area in flight. Every point
-/// within a stretch of a break between parcels that are not joined is broken and has no width,
-/// so nothing shows across the break and the stream tapers to it from each side. The centre and
-/// the widths are then smoothed along the stream, the widths keeping the area.
+/// evenly along it, absent when it is empty. Every point within a stretch of a break between
+/// parcels that are not joined is broken and has no width, so nothing shows across the break and
+/// the stream tapers to it from each side. The others share the one width at which the band holds
+/// the area in flight, and the centre is smoothed along the stream.
 fn spine<'p>(chain: impl Iterator<Item = &'p Parcel>) -> Option<Vec<(Point, f64)>> {
     let chain: Vec<&Parcel> = chain.collect();
     let last = chain.len().checked_sub(1)?;
@@ -1729,154 +1724,81 @@ fn spine<'p>(chain: impl Iterator<Item = &'p Parcel>) -> Option<Vec<(Point, f64)
         length += pair[0].position.distance(pair[1].position);
         lengths.push(length);
     }
-    let links: Vec<bool> = chain
-        .windows(2)
-        .map(|pair| joined(pair[0], pair[1]))
-        .collect();
-    let stretches: Vec<(f64, f64)> = (0..=last)
-        .map(|index| {
-            let start = if index > 0 && links[index - 1] {
-                f64::midpoint(lengths[index - 1], lengths[index])
-            } else {
-                lengths[index]
-            };
-            let end = if index < last && links[index] {
-                f64::midpoint(lengths[index], lengths[index + 1])
-            } else {
-                lengths[index]
-            };
-            (start, end)
-        })
-        .collect();
-    let held = |at: f64| -> f64 {
-        chain
-            .iter()
-            .zip(&stretches)
-            .map(|(parcel, &(start, end))| {
-                if end > start {
-                    parcel.amount * ((at - start) / (end - start)).clamp(0.0, 1.0)
-                } else if start < at {
-                    parcel.amount
-                } else {
-                    0.0
-                }
-            })
-            .sum()
-    };
-    let total: f64 = chain.iter().map(|parcel| parcel.amount).sum();
     let spacing = length / f64::from(STREAM_POINTS - 1);
-    let mut segment = 0;
-    let points: Vec<(Point, f64)> = (0..STREAM_POINTS)
+    let broken: Vec<bool> = (0..STREAM_POINTS)
         .map(|index| {
             let at = spacing * f64::from(index);
-            let (from, to) = (
-                if index == 0 { 0.0 } else { at - spacing / 2.0 },
-                if index + 1 == STREAM_POINTS {
-                    length
-                } else {
-                    at + spacing / 2.0
-                },
-            );
-            let area = if index + 1 == STREAM_POINTS {
-                total
-            } else {
-                held(to)
-            } - if index == 0 { 0.0 } else { held(from) };
-            let width = if to > from { area / (to - from) } else { 0.0 };
+            chain.windows(2).enumerate().any(|(newer, pair)| {
+                lengths[newer] < at + spacing
+                    && lengths[newer + 1] > at - spacing
+                    && !joined(pair[0], pair[1])
+            })
+        })
+        .collect();
+    let mut segment = 0;
+    let centres: Vec<Point> = (0..STREAM_POINTS)
+        .map(|index| {
             if last == 0 {
-                return (chain[0].position, width);
+                return chain[0].position;
             }
+            let at = spacing * f64::from(index);
             while segment + 1 < last && lengths[segment + 1] < at {
                 segment += 1;
             }
             let span = lengths[segment + 1] - lengths[segment];
             let fraction = ((at - lengths[segment]) / libm::fmaximum_num(span, f64::MIN_POSITIVE))
                 .clamp(0.0, 1.0);
-            (
-                between(
-                    chain[segment].position,
-                    chain[segment + 1].position,
-                    fraction,
-                ),
-                width,
+            between(
+                chain[segment].position,
+                chain[segment + 1].position,
+                fraction,
             )
         })
         .collect();
-    let broken: Vec<bool> = (0..STREAM_POINTS)
-        .map(|index| {
-            let at = spacing * f64::from(index);
-            links.iter().enumerate().any(|(newer, &link)| {
-                !link && lengths[newer] < at + spacing && lengths[newer + 1] > at - spacing
-            })
+    let end = centres.len() - 1;
+    let shown: f64 = broken
+        .iter()
+        .enumerate()
+        .filter(|&(_, &broken)| !broken)
+        .map(|(index, _)| {
+            if index == 0 || index == end {
+                spacing / 2.0
+            } else {
+                spacing
+            }
         })
-        .collect();
-    Some(smoothed(&points, &broken))
+        .sum();
+    let width = if shown > 0.0 {
+        chain.iter().map(|parcel| parcel.amount).sum::<f64>() / shown
+    } else {
+        0.0
+    };
+    Some(
+        smoothed(&centres, &broken)
+            .into_iter()
+            .zip(broken)
+            .map(|(centre, broken)| (centre, if broken { 0.0 } else { width }))
+            .collect(),
+    )
 }
 
-/// `points` of a spine evenly spread along it with each inner centre pulled towards its
-/// neighbours and each width averaged with those within `SMOOTHING` points short of a `broken`
-/// one, the widths scaled back to hold the area they held, the first and last points standing
-/// for half a stretch. A broken point has no width and pulls on no centre.
-fn smoothed(points: &[(Point, f64)], broken: &[bool]) -> Vec<(Point, f64)> {
-    let last = points.len() - 1;
-    let share = |index: usize| {
-        if index == 0 || index == last {
-            0.5
-        } else {
-            1.0
-        }
-    };
-    let mut widths: Vec<f64> = (0..=last)
-        .map(|index| {
-            if broken[index] {
-                return 0.0;
-            }
-            let low = (index.saturating_sub(SMOOTHING)..index)
-                .rev()
-                .take_while(|&near| !broken[near])
-                .last()
-                .unwrap_or(index);
-            let high = (index + 1..=(index + SMOOTHING).min(last))
-                .take_while(|&near| !broken[near])
-                .last()
-                .unwrap_or(index);
-            let (sum, count) = points[low..=high]
-                .iter()
-                .fold((0.0, 0.0), |(sum, count), &(_, width)| {
-                    (sum + width, count + 1.0)
-                });
-            sum / count
-        })
-        .collect();
-    let area = |widths: &mut dyn Iterator<Item = f64>| -> f64 {
-        widths
-            .enumerate()
-            .map(|(index, width)| width * share(index))
-            .sum()
-    };
-    let (before, after) = (
-        area(&mut points.iter().map(|&(_, width)| width)),
-        area(&mut widths.iter().copied()),
-    );
-    if after > 0.0 {
-        for width in &mut widths {
-            *width *= before / after;
-        }
-    }
+/// `centres` evenly spread along a spine, each inner one pulled towards its neighbours. A `broken`
+/// one pulls on none.
+fn smoothed(centres: &[Point], broken: &[bool]) -> Vec<Point> {
+    let last = centres.len() - 1;
     (0..=last)
         .map(|index| {
-            let centre = if index == 0 || index == last || broken[index - 1] || broken[index + 1] {
-                points[index].0
+            if index == 0 || index == last || broken[index - 1] || broken[index + 1] {
+                centres[index]
             } else {
                 scaled(
                     plus(
-                        plus(points[index - 1].0, points[index + 1].0),
-                        scaled(points[index].0, 2.0),
+                        plus(centres[index - 1], centres[index + 1]),
+                        scaled(centres[index], 2.0),
                     ),
                     0.25,
                 )
-            };
-            (centre, widths[index])
+            }
         })
         .collect()
 }

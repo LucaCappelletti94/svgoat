@@ -1889,6 +1889,39 @@ fn the_standard_pour_falls_in_a_smooth_stream() {
     assert!(bend < 35.0, "{bend}");
 }
 
+/// Widest over narrowest the stream of `instance` shows at one instant, away from its breaks.
+fn unevenness(built: &Built<StandardScene>, instance: &str) -> f64 {
+    let shown: Vec<Vec<f64>> = streams(built, instance)
+        .iter()
+        .map(|spine| spine.iter().map(|&(_, width)| width).collect::<Vec<_>>())
+        .map(|widths| widths.into_iter().filter(|&width| width > 0.05).collect())
+        .filter(|widths: &Vec<f64>| !widths.is_empty())
+        .collect();
+    assert!(!shown.is_empty(), "nothing leaves {instance}");
+    shown
+        .iter()
+        .map(|widths| {
+            let widest = widths.iter().copied().fold(0.0, libm::fmaximum_num);
+            let narrowest = widths
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, libm::fminimum_num);
+            widest / narrowest
+        })
+        .fold(1.0, libm::fmaximum_num)
+}
+
+#[test]
+fn a_falling_stream_is_as_wide_where_it_lands_as_where_it_leaves() {
+    for (built, instance) in [
+        (dosed(None, Held::Nothing), "dispenser"),
+        (poured_into_beaker(Params::new(), 3), "bottle"),
+    ] {
+        let uneven = unevenness(&built, instance);
+        assert!(uneven < 1.01, "{instance} {uneven}");
+    }
+}
+
 #[test]
 fn a_jolted_flask_breaks_its_stream_instead_of_folding_it() {
     let registry = registry();
