@@ -10,7 +10,7 @@ use super::solid::{Paint, Share, Solid};
 use super::world::{Body, Joint, Placing, World, intersection};
 use crate::asset::{AssetInfo, DrawnShape, shape_outline};
 use crate::diagnostic::MechanicsError;
-use crate::geom::{Affine, Point, convex_hull};
+use crate::geom::{Affine, Point, convex_hull, within};
 
 /// Scene units of spine a segment spans when the spine is long enough to share them evenly.
 const SEGMENT_LENGTH: f64 = 10.0;
@@ -507,8 +507,8 @@ pub(crate) fn inside<'a>(runs: impl IntoIterator<Item = &'a [Point]>, point: Poi
     crossings
 }
 
-/// Distance from `point` to the segment from `start` to `end`.
-pub(crate) fn distance_to(point: Point, start: Point, end: Point) -> f64 {
+/// The point of the segment from `start` to `end` nearest `point`.
+fn nearest_to(point: Point, start: Point, end: Point) -> Point {
     let (along_x, along_y) = (end.x - start.x, end.y - start.y);
     let span = along_x * along_x + along_y * along_y;
     let fraction = if span > 0.0 {
@@ -516,10 +516,12 @@ pub(crate) fn distance_to(point: Point, start: Point, end: Point) -> f64 {
     } else {
         0.0
     };
-    point.distance(Point::new(
-        start.x + along_x * fraction,
-        start.y + along_y * fraction,
-    ))
+    Point::new(start.x + along_x * fraction, start.y + along_y * fraction)
+}
+
+/// Distance from `point` to the segment from `start` to `end`.
+pub(crate) fn distance_to(point: Point, start: Point, end: Point) -> f64 {
+    point.distance(nearest_to(point, start, end))
 }
 
 /// Whether `point` lies within `reach` of the outline `runs`, each closing when it says so.
@@ -529,7 +531,7 @@ pub(crate) fn near(runs: &[(Vec<Point>, bool)], point: Point, reach: f64) -> boo
         run.windows(2)
             .map(|pair| (pair[0], pair[1]))
             .chain(closing)
-            .any(|(start, end)| distance_to(point, start, end) <= reach)
+            .any(|(start, end)| within(point, nearest_to(point, start, end), reach))
     })
 }
 

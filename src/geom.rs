@@ -119,6 +119,14 @@ impl Rect {
         )
     }
 
+    /// Whether `point` lies inside or on an edge.
+    pub(crate) fn contains(&self, point: Point) -> bool {
+        self.x <= point.x
+            && point.x <= self.right()
+            && self.y <= point.y
+            && point.y <= self.bottom()
+    }
+
     /// Whether the two rectangles share any area.
     #[must_use]
     pub fn intersects(&self, other: &Self) -> bool {
@@ -524,6 +532,23 @@ pub(crate) fn extent(points: impl IntoIterator<Item = Point>, axis: Point) -> (f
     )
 }
 
+/// Share by which squares of two lengths differ when rounding cannot have swapped the lengths.
+const SQUARE_SLACK: f64 = 1e-12;
+
+/// Whether `first` and `second` lie at most `reach` apart, as [`Point::distance`] gives it, which
+/// is only taken where their squares are too close to tell.
+pub(crate) fn within(first: Point, second: Point, reach: f64) -> bool {
+    let gap = minus(first, second);
+    let (square, limit) = (dot(gap, gap), reach * reach);
+    if reach >= 0.0 && square < limit * (1.0 - SQUARE_SLACK) {
+        true
+    } else if square > limit * (1.0 + SQUARE_SLACK) {
+        false
+    } else {
+        first.distance(second) <= reach
+    }
+}
+
 /// The point of the side from `start` to `end` nearest `point`.
 pub(crate) fn nearest_on(point: Point, start: Point, end: Point) -> Point {
     let along = minus(end, start);
@@ -552,6 +577,30 @@ mod tests {
             assert!(centre.distance(Point::new(4.0, 4.0)) < 1e-9, "{centre:?}");
             assert!((spread - 16.0 * 32.0 / 12.0).abs() < 1e-9, "{spread}");
         }
+    }
+
+    #[test]
+    fn a_point_is_within_reach_where_its_distance_is() {
+        let (third, tenth) = (1.0 / 3.0, 0.1);
+        let from = Point::new(third, -tenth);
+        // The points of a circle whose squares round apart while their distances may not.
+        let around: Vec<Point> = (0..720_u32)
+            .map(|half| {
+                let angle = f64::from(half).to_radians() / 2.0;
+                Point::new(
+                    from.x + 7.0 * tenth * libm::cos(angle),
+                    from.y + 7.0 * tenth * libm::sin(angle),
+                )
+            })
+            .collect();
+        for point in around {
+            let apart = from.distance(point);
+            for reach in [0.0, 0.7, apart, apart.next_down(), apart.next_up(), 1.0] {
+                assert_eq!(within(from, point, reach), apart <= reach, "{reach}");
+            }
+        }
+        assert!(within(from, from, 0.0));
+        assert!(!within(from, from, -1.0));
     }
 
     #[test]
