@@ -2,9 +2,13 @@
 //! lifts and holds them back by what of them lies under its surface, and takes the impulses they
 //! put on it.
 
-use crate::geom::{Point, clip_convex, moments};
+use crate::geom::{Point, Rect, clip_convex_into, moments};
 
 use super::{Body, length, minus, scaled, turned};
+
+/// Gap in scene units between the boxes of two polygons whose clip encloses no area even as it
+/// is rounded.
+const APART: f64 = 1e-6;
 
 /// A liquid in a container of the world as it lies over one frame.
 #[derive(Debug, Clone)]
@@ -37,6 +41,16 @@ impl Press {
             .iter()
             .map(|corner| placing.apply(*corner))
             .collect();
+        let bounds = Rect::from_points(region.iter().copied()).map(|bounds| {
+            Rect::new(
+                bounds.x - APART,
+                bounds.y - APART,
+                bounds.width + 2.0 * APART,
+                bounds.height + 2.0 * APART,
+            )
+        });
+        let reaches = |other: &Rect| bounds.is_some_and(|bounds| bounds.intersects(other));
+        let (mut hull, mut under, mut spare) = (Vec::new(), Vec::new(), Vec::new());
         let lift = turned(self.lift, placing.angle);
         let drag = self.drag;
         for index in 0..bodies.len() {
@@ -46,8 +60,23 @@ impl Press {
             {
                 continue;
             }
-            for hull in bodies[index].placed_hulls() {
-                let under = clip_convex(&region, &hull);
+            let (position, reach) = (bodies[index].placing.position, bodies[index].reach);
+            if !reaches(&Rect::new(
+                position.x - reach,
+                position.y - reach,
+                2.0 * reach,
+                2.0 * reach,
+            )) {
+                continue;
+            }
+            let placed = bodies[index].placing.mapping();
+            for which in 0..bodies[index].hulls.len() {
+                hull.clear();
+                hull.extend(bodies[index].hulls[which].iter().copied().map(&placed));
+                if !Rect::from_points(hull.iter().copied()).is_some_and(|hull| reaches(&hull)) {
+                    continue;
+                }
+                clip_convex_into(&region, &hull, &mut under, &mut spare);
                 let Some((area, centre, spread)) = moments(&under) else {
                     continue;
                 };

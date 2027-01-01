@@ -385,6 +385,19 @@ pub(crate) fn convex_hull(points: &mut Vec<Point>) {
 /// A window without area holds its overlap inside the subject, so the region reaches no further
 /// than the subject.
 pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
+    let mut region = Vec::with_capacity(subject.len() + window.len());
+    clip_convex_into(subject, window, &mut region, &mut Vec::new());
+    region
+}
+
+/// Replaces `region` with what [`clip_convex`] gives for `subject` and `window`, overwriting
+/// `spare`.
+pub(crate) fn clip_convex_into(
+    subject: &[Point],
+    window: &[Point],
+    region: &mut Vec<Point>,
+    spare: &mut Vec<Point>,
+) {
     fn edges(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
         polygon
             .iter()
@@ -412,26 +425,33 @@ pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
             cross == 0.0
         })
     }
-    let window_area = area(window);
+    region.clear();
     if is_flat(window) {
         // Clip the flat window by the subject, keeping a flat subject whole, so the region stays
         // inside it.
-        return if is_flat(subject) {
-            subject.to_vec()
+        if is_flat(subject) {
+            region.extend_from_slice(subject);
         } else {
-            clip_convex(window, subject)
-        };
+            clip_convex_into(window, subject, region, spare);
+        }
+        return;
     }
-    let mut region = subject.to_vec();
+    let winding = area(window).signum();
+    region.extend_from_slice(subject);
     for (start, end) in edges(window) {
         let side = |point: Point| {
-            window_area.signum()
+            winding
                 * ((end.x - start.x) * (point.y - start.y)
                     - (end.y - start.y) * (point.x - start.x))
         };
-        let input = std::mem::take(&mut region);
-        for (current, next) in edges(&input) {
-            let (here, there) = (side(current), side(next));
+        std::mem::swap(region, spare);
+        region.clear();
+        let Some(&first) = spare.first() else {
+            return;
+        };
+        let mut here = side(first);
+        for (current, next) in edges(spare) {
+            let there = side(next);
             if here >= 0.0 {
                 region.push(current);
             }
@@ -442,9 +462,9 @@ pub(crate) fn clip_convex(subject: &[Point], window: &[Point]) -> Vec<Point> {
                     current.y + fraction * (next.y - current.y),
                 ));
             }
+            here = there;
         }
     }
-    region
 }
 
 /// Whether convex polygons `polygon` and `window`, either winding, share no area.
