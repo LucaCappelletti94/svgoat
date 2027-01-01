@@ -2392,6 +2392,24 @@ fn pours() -> Step<'static> {
     )
 }
 
+fn jolts(target: &str) -> Step<'_> {
+    (
+        "tween",
+        target,
+        [0.0, 0.3],
+        Params::new().with("translate", [6.0, 0.0]),
+    )
+}
+
+fn turns<'s>(target: &'s str, state: &str, [start, end]: [f64; 2]) -> Step<'s> {
+    (
+        "set-state",
+        target,
+        [start, end],
+        Params::new().with("to", state),
+    )
+}
+
 /// Square units of the whole scene painted red and blue at `time`.
 fn reds_and_blues(built: &Built<StandardScene>, time: f64) -> [f64; 2] {
     let renderer = Renderer::new();
@@ -2419,4 +2437,119 @@ fn liquid_starting_in_a_state_that_draws_none_takes_the_first_paint_drawn() {
     let [red, blue] = reds_and_blues(&built, 0.0);
     assert!(red > 500.0, "{red}");
     assert!(blue < 1.0, "{blue}");
+}
+
+#[test]
+fn moving_liquid_turns_to_the_paint_of_the_state_it_changes_to() {
+    let built = stated(
+        3,
+        ("red", "blue", 0.5),
+        &[
+            jolts("flask"),
+            jolts("tub"),
+            turns("flask", "blue", [1.0, 1.0]),
+        ],
+    );
+    let [red, _] = reds_and_blues(&built, 0.8);
+    assert!(red > 500.0, "{red}");
+    for time in [1.2, 3.0] {
+        let [red, blue] = reds_and_blues(&built, time);
+        assert!(red < 1.0, "{red} at {time}");
+        assert!(blue > 1500.0, "{blue} at {time}");
+    }
+    assert_eq!(built.output.exit_state().instances["flask"].mixed, []);
+}
+
+#[test]
+fn liquid_half_through_its_change_shows_both_paints_by_half() {
+    let built = stated(
+        3,
+        ("red", "blue", 0.5),
+        &[jolts("flask"), turns("flask", "blue", [1.0, 2.0])],
+    );
+    let inside = Rect::new(50.0, 90.0, 26.0, 26.0);
+    let half = painted_in(
+        &Renderer::new(),
+        &built.output,
+        1.5,
+        inside,
+        mixed_colour(RED, BLUE, 0.5),
+    );
+    assert!(half > 0.95 * inside.width * inside.height, "{half}");
+}
+
+#[test]
+fn liquid_changed_back_before_it_turned_ends_in_its_first_paint() {
+    let built = stated(
+        3,
+        ("red", "blue", 0.5),
+        &[
+            jolts("flask"),
+            turns("flask", "blue", [0.5, 1.5]),
+            turns("flask", "red", [1.0, 2.0]),
+        ],
+    );
+    let inside = Rect::new(50.0, 90.0, 26.0, 26.0);
+    let red = painted_in(&Renderer::new(), &built.output, 3.0, inside, RED);
+    assert!(red > 0.95 * inside.width * inside.height, "{red}");
+    assert_eq!(built.output.exit_state().instances["flask"].mixed, []);
+}
+
+#[test]
+fn liquid_poured_after_a_change_lands_in_the_new_paint() {
+    let built = stated(
+        9,
+        ("red", "red", 0.3),
+        &[pours(), turns("flask", "blue", [0.1, 0.1])],
+    );
+    let full = ends(&built, "tub");
+    let share = (full - 0.3) / full;
+    let mixed = &built.output.exit_state().instances["tub"].mixed;
+    assert_eq!(mixed.len(), 1, "{mixed:?}");
+    assert_eq!(mixed[0].paint, "role:blue");
+    assert!((mixed[0].share - share).abs() < 0.01, "{mixed:?} {share}");
+}
+
+#[test]
+fn a_continued_scene_starts_in_the_paint_its_liquid_was_turning_to() {
+    let first = stated(
+        2,
+        ("red", "blue", 0.5),
+        &[jolts("flask"), turns("flask", "blue", [1.0, 2.0])],
+    );
+    let mut registry = registry();
+    registry.register_asset("flasks", stated_vessel(FLASK));
+    registry.register_asset("tubs", stated_vessel(TUB));
+    let theme = PAINTS.build();
+    let next = SceneBuilder::new(
+        "next",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(1),
+        &registry,
+        &theme,
+    )
+    .continues(&first.output)
+    .build()
+    .expect("The continued scene builds.");
+    assert_eq!(
+        first
+            .output
+            .exit_state()
+            .diff(next.output.entry_state(), 1e-9),
+        []
+    );
+    let [red, _] = reds_and_blues(&next, 0.5);
+    assert!(red < 1.0, "{red}");
+}
+
+#[test]
+fn liquid_keeps_its_paint_through_a_state_that_draws_none() {
+    let built = stated(
+        3,
+        ("blue", "blue", 0.5),
+        &[jolts("flask"), turns("flask", "bare", [1.0, 1.0])],
+    );
+    let [red, blue] = reds_and_blues(&built, 3.0);
+    assert!(red < 1.0, "{red}");
+    assert!(blue > 1500.0, "{blue}");
 }

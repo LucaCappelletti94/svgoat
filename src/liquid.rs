@@ -1171,11 +1171,14 @@ pub(crate) struct Sloshing {
     pub(crate) tints: Vec<Mix>,
     /// Paints of the liquids moved at once.
     pub(crate) paints: std::rc::Rc<[String]>,
-    /// Index among `paints` of the paint of its container.
+    /// Index among `paints` of the paint its container starts in.
     pub(crate) paint: usize,
     /// Share of each of `paints` in the liquid at the instant of each of `surfaces`, none when
-    /// it is all in the paint of its container throughout.
+    /// it is all in the paint its container starts in throughout.
     pub(crate) mixes: Vec<Mix>,
+    /// The liquids of other paints than the one its container ends in that the liquid holds after
+    /// the last instant, none when it holds no liquid.
+    pub(crate) mixed: Vec<Mixed>,
 }
 
 /// Share of each paint of the liquids moved at once in one liquid.
@@ -1224,28 +1227,8 @@ impl Sloshing {
             paints: std::rc::Rc::new([]),
             paint: 0,
             mixes: Vec::new(),
+            mixed: Vec::new(),
         }
-    }
-
-    /// The liquids of other paints than its container's the liquid holds at the instant `at`
-    /// of `surfaces`, none when it holds only its container's paint or no liquid.
-    pub(crate) fn mixed(&self, at: usize) -> Vec<Mixed> {
-        let (Some(mix), Some(&amount)) = (self.mixes.get(at), self.amounts.get(at)) else {
-            return Vec::new();
-        };
-        if amount <= 0.0 {
-            return Vec::new();
-        }
-        self.paints
-            .iter()
-            .zip(mix.iter())
-            .enumerate()
-            .filter(|&(paint, (_, &share))| paint != self.paint && share > 0.0)
-            .map(|(_, (paint, &share))| Mixed {
-                paint: paint.clone(),
-                share,
-            })
-            .collect()
     }
 
     /// The tints over the liquid at the instant `at` of `surfaces`, none while it holds no
@@ -1412,8 +1395,19 @@ pub(crate) struct Sloshed<'a> {
     pub(crate) tool: Option<&'a Tool>,
     pub(crate) present: core::ops::Range<f64>,
     pub(crate) succeeds: Option<usize>,
-    /// Paint of its liquid, and of what its keyed amount adds.
+    /// Paint its liquid starts in, and of what its keyed amount adds until the first of
+    /// `repaints`.
     pub(crate) paint: &'a str,
+    /// The changes of that paint, in order.
+    pub(crate) repaints: &'a [Repaint],
+}
+
+/// A change of the paint a container gives its liquid.
+pub(crate) struct Repaint {
+    pub(crate) time: f64,
+    /// Seconds the liquid takes to turn to `paint`, evenly.
+    pub(crate) fade: f64,
+    pub(crate) paint: String,
 }
 
 /// Geometry of the liquid under a surface across one direction.
@@ -2454,6 +2448,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                repaints: &[],
                 tool: None,
             },
             &instants(until),
@@ -2639,6 +2634,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                repaints: &[],
                 tool: None,
             },
             &instants(2.0),
@@ -2736,6 +2732,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                repaints: &[],
                 tool: None,
             },
             times,
@@ -3203,6 +3200,7 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
+                    repaints: &[],
                     tool: None,
                 },
                 times,
@@ -3269,6 +3267,7 @@ mod tests {
             present: f64::NEG_INFINITY..f64::INFINITY,
             succeeds: None,
             paint: "role:liquid",
+            repaints: &[],
             tool: None,
         }
     }
@@ -3319,6 +3318,7 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
+                    repaints: &[],
                     tool: Some(&tool),
                 },
             ],
@@ -3366,6 +3366,7 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
+                    repaints: &[],
                     tool: Some(&tool),
                 },
             ],
@@ -3407,6 +3408,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                repaints: &[],
                 tool: Some(&tool),
             }],
             &instants(2.0),
@@ -3434,6 +3436,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                repaints: &[],
                 tool: None,
             },
             &(0..=30_u32)
@@ -3490,6 +3493,80 @@ mod tests {
             "{before} {after}"
         );
         assert!(sloshings[0].end.is_none());
+    }
+
+    #[test]
+    fn a_liquid_turning_twice_keeps_the_paint_mixed_into_it() {
+        let vessel = tank();
+        let liquid = Liquid {
+            mixed: vec![Mixed {
+                paint: "role:ink".to_owned(),
+                share: 0.25,
+            }],
+            ..Liquid::default()
+        };
+        let repaints = [(0.1, "role:blue"), (0.3, "role:red")].map(|(time, paint)| Repaint {
+            time,
+            fade: 0.1,
+            paint: paint.to_owned(),
+        });
+        let sloshings = flow(
+            &[Sloshed {
+                liquid: &liquid,
+                repaints: &repaints,
+                ..resting(&vessel, None)
+            }],
+            &[0.0, 0.25, 0.5],
+            crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9),
+        );
+        let sloshing = &sloshings[0];
+        for (mix, turned) in sloshing
+            .mixes
+            .iter()
+            .zip(["role:liquid", "role:blue", "role:red"])
+        {
+            for (paint, share) in sloshing.paints.iter().zip(mix.iter()) {
+                let held = match paint.as_str() {
+                    "role:ink" => 0.25,
+                    paint if paint == turned => 0.75,
+                    _ => 0.0,
+                };
+                assert!((share - held).abs() < 1e-9, "{paint} {share} {turned}");
+            }
+        }
+        assert_eq!(sloshing.mixes.len(), 3);
+        assert_eq!(sloshing.mixed.len(), 1, "{:?}", sloshing.mixed);
+        assert_eq!(sloshing.mixed[0].paint, "role:ink");
+    }
+
+    #[test]
+    fn a_vessel_succeeding_another_as_it_turns_holds_only_the_new_paint() {
+        let vessel = tank();
+        let repaints = [Repaint {
+            time: 0.0,
+            fade: 1.0,
+            paint: "role:blue".to_owned(),
+        }];
+        let vessels = [
+            Sloshed {
+                present: f64::NEG_INFINITY..0.25,
+                repaints: &repaints,
+                ..resting(&vessel, None)
+            },
+            Sloshed {
+                present: 0.25..f64::INFINITY,
+                succeeds: Some(0),
+                paint: "role:blue",
+                ..resting(&vessel, None)
+            },
+        ];
+        let sloshings = flow(
+            &vessels,
+            &[0.0, 0.25, 0.5],
+            crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9),
+        );
+        assert_eq!(sloshings[1].mixed, []);
+        assert!((sloshings[1].mixes.last().map_or(1.0, |mix| mix[1]) - 1.0).abs() < 1e-9);
     }
 
     #[test]
@@ -3758,6 +3835,7 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
+                    repaints: &[],
                     tool: Some(&tool),
                 },
             ],
