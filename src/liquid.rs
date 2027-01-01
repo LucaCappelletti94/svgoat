@@ -1176,6 +1176,8 @@ pub(crate) struct Sloshing {
     /// Share of each of `paints` in the liquid at the instant of each of `surfaces`, none when
     /// it is all in the paint its container starts in throughout.
     pub(crate) mixes: Vec<Mix>,
+    /// Opacity of the liquid at the instant of each of `surfaces`.
+    pub(crate) opacities: Vec<f64>,
     /// The liquids of other paints than the one its container ends in that the liquid holds after
     /// the last instant, none when it holds no liquid.
     pub(crate) mixed: Vec<Mixed>,
@@ -1227,6 +1229,7 @@ impl Sloshing {
             paints: std::rc::Rc::new([]),
             paint: 0,
             mixes: Vec::new(),
+            opacities: Vec::new(),
             mixed: Vec::new(),
         }
     }
@@ -1398,16 +1401,19 @@ pub(crate) struct Sloshed<'a> {
     /// Paint its liquid starts in, and of what its keyed amount adds until the first of
     /// `repaints`.
     pub(crate) paint: &'a str,
-    /// The changes of that paint, in order.
+    /// Opacity its container draws its liquid with until the first of `repaints`, from 0 to 1.
+    pub(crate) opacity: f64,
+    /// The changes of that paint and opacity, in order.
     pub(crate) repaints: &'a [Repaint],
 }
 
-/// A change of the paint a container gives its liquid.
+/// A change of the paint and opacity a container gives its liquid.
 pub(crate) struct Repaint {
     pub(crate) time: f64,
-    /// Seconds the liquid takes to turn to `paint`, evenly.
+    /// Seconds the liquid takes to turn to `paint` and `opacity`, evenly.
     pub(crate) fade: f64,
     pub(crate) paint: String,
+    pub(crate) opacity: f64,
 }
 
 /// Geometry of the liquid under a surface across one direction.
@@ -2448,6 +2454,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                opacity: 1.0,
                 repaints: &[],
                 tool: None,
             },
@@ -2634,6 +2641,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                opacity: 1.0,
                 repaints: &[],
                 tool: None,
             },
@@ -2732,6 +2740,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                opacity: 1.0,
                 repaints: &[],
                 tool: None,
             },
@@ -3200,6 +3209,7 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
+                    opacity: 1.0,
                     repaints: &[],
                     tool: None,
                 },
@@ -3267,6 +3277,7 @@ mod tests {
             present: f64::NEG_INFINITY..f64::INFINITY,
             succeeds: None,
             paint: "role:liquid",
+            opacity: 1.0,
             repaints: &[],
             tool: None,
         }
@@ -3318,6 +3329,7 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
+                    opacity: 1.0,
                     repaints: &[],
                     tool: Some(&tool),
                 },
@@ -3366,6 +3378,7 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
+                    opacity: 1.0,
                     repaints: &[],
                     tool: Some(&tool),
                 },
@@ -3408,6 +3421,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                opacity: 1.0,
                 repaints: &[],
                 tool: Some(&tool),
             }],
@@ -3436,6 +3450,7 @@ mod tests {
                 present: f64::NEG_INFINITY..f64::INFINITY,
                 succeeds: None,
                 paint: "role:liquid",
+                opacity: 1.0,
                 repaints: &[],
                 tool: None,
             },
@@ -3509,6 +3524,7 @@ mod tests {
             time,
             fade: 0.1,
             paint: paint.to_owned(),
+            opacity: 1.0,
         });
         let sloshings = flow(
             &[Sloshed {
@@ -3546,6 +3562,7 @@ mod tests {
             time: 0.0,
             fade: 1.0,
             paint: "role:blue".to_owned(),
+            opacity: 1.0,
         }];
         let vessels = [
             Sloshed {
@@ -3835,6 +3852,7 @@ mod tests {
                     present: f64::NEG_INFINITY..f64::INFINITY,
                     succeeds: None,
                     paint: "role:liquid",
+                    opacity: 1.0,
                     repaints: &[],
                     tool: Some(&tool),
                 },

@@ -2553,3 +2553,127 @@ fn liquid_keeps_its_paint_through_a_state_that_draws_none() {
     assert!(red < 1.0, "{red}");
     assert!(blue > 1500.0, "{blue}");
 }
+
+/// A scene of 3 seconds in which a flask 0.6 full of a red liquid holding `liquid` takes the step
+/// `moves` and changes at 1 second to its blue state over `fade` seconds, its liquid drawn with `red` in the
+/// one state and with `blue` in the other.
+fn see_through(
+    moves: Step<'_>,
+    [red, blue]: [&str; 2],
+    liquid: Liquid,
+    fade: f64,
+) -> Built<StandardScene> {
+    let mut registry = registry();
+    let (before, rest) = FLASK
+        .split_once(r#"<rect x="0" y="2" width="40" height="78" fill="slot:liquid"/>"#)
+        .expect("The flask draws its liquid.");
+    let state = |name: &str, drawn: &str| {
+        format!(r#"<g id="state-{name}"><rect y="2" width="40" height="78" {drawn}/></g>"#)
+    };
+    let drawing = format!("{before}{}{}{rest}", state("red", red), state("blue", blue));
+    registry.register_asset(
+        "clear",
+        SvgAsset::parse(&drawing).expect("The flask parses."),
+    );
+    let theme = PAINTS.build();
+    let mut scene = SceneBuilder::new(
+        "clear",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(3),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::scene("flask", "clear", [60.0, 120.0])
+            .liquid(liquid)
+            .part("liquid", full(0.6)),
+    );
+    for (animation, target, [start, end], params) in
+        [moves, turns("flask", "blue", [1.0, 1.0 + fade])]
+    {
+        scene = scene.step(animation, &[target], start, end, params);
+    }
+    scene.build().expect("The scene builds.")
+}
+
+/// Asserts that the middle of the flask of `built` shows `paint` at `opacity` at `time`.
+fn shows(built: &Built<StandardScene>, time: f64, paint: [f64; 3], opacity: f64) {
+    let inside = Rect::new(52.0, 90.0, 24.0, 24.0);
+    let painted = painted_in(&Renderer::new(), &built.output, time, inside, paint);
+    let wanted = opacity * inside.width * inside.height;
+    assert!(
+        (painted - wanted).abs() < 0.03 * inside.width * inside.height,
+        "{painted} for {wanted} at {time}"
+    );
+}
+
+#[test]
+fn a_see_through_liquid_stays_so_as_its_state_changes() {
+    for (red, blue) in [
+        (
+            r#"fill="role:red" fill-opacity="0.5""#,
+            r#"fill="role:blue" fill-opacity="0.5""#,
+        ),
+        (
+            r#"fill="role:red" opacity="0.5""#,
+            r#"fill="role:blue" opacity="0.5""#,
+        ),
+        (
+            r#"style="fill:role:red;fill-opacity:0.5""#,
+            r#"style="fill:role:blue;opacity:0.5""#,
+        ),
+    ] {
+        let built = see_through(jolts("flask"), [red, blue], Liquid::default(), 1.0);
+        shows(&built, 0.8, RED, 0.5);
+        shows(&built, 1.5, mixed_colour(RED, BLUE, 0.5), 0.5);
+        shows(&built, 3.0, BLUE, 0.5);
+    }
+}
+
+#[test]
+fn a_liquid_takes_the_opacity_of_the_state_it_changes_to() {
+    let (clear, solid) = (r#"fill="role:red" opacity="0.4""#, r#"fill="role:blue""#);
+    let built = see_through(jolts("flask"), [clear, solid], Liquid::default(), 1.0);
+    shows(&built, 0.8, RED, 0.4);
+    shows(&built, 1.5, mixed_colour(RED, BLUE, 0.5), 0.7);
+    shows(&built, 3.0, BLUE, 1.0);
+}
+
+#[test]
+fn a_see_through_liquid_of_two_paints_shows_both_at_its_opacity() {
+    let clear = r#"fill="role:red" fill-opacity="0.5""#;
+    let blue = Liquid {
+        mixed: vec![Mixed {
+            paint: "role:blue".to_owned(),
+            share: 0.25,
+        }],
+        ..Liquid::default()
+    };
+    let built = see_through(jolts("flask"), [clear, clear], blue, 0.0);
+    for time in [0.0, 3.0] {
+        shows(&built, time, mixed_colour(RED, BLUE, 0.25), 0.5);
+    }
+}
+
+#[test]
+fn a_see_through_liquid_falls_in_its_opacity_as_its_state_changes() {
+    let falling = |opacity: &str| {
+        let red = format!(r#"fill="role:red" fill-opacity="{opacity}""#);
+        let blue = format!(r#"fill="role:blue" fill-opacity="{opacity}""#);
+        let turn = Params::new().with("rotate", 120.0);
+        let built = see_through(
+            ("tween", "flask", [0.2, 0.8], turn),
+            [&red, &blue],
+            Liquid::default(),
+            0.0,
+        );
+        let under = Rect::new(0.0, 160.0, 240.0, 80.0);
+        painted_in(&Renderer::new(), &built.output, 1.2, under, BLUE)
+    };
+    let (solid, clear) = (falling("1"), falling("0.5"));
+    assert!(solid > 20.0, "{solid}");
+    assert!(
+        (clear - solid / 2.0).abs() < 0.05 * solid,
+        "{clear} {solid}"
+    );
+}

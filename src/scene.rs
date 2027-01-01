@@ -1966,6 +1966,9 @@ fn pellet_id(instance: &str, solid: usize) -> String {
 /// Outlines through the scene of what the liquid of a container draws.
 struct Poured {
     surface: Vec<Outline>,
+    /// Opacity of the liquid under its layers through the scene, absent while that is the one
+    /// its container draws it with.
+    under: Option<Vec<Key>>,
     /// A layer over the liquid in each paint mixed into it, none while it is all in its
     /// container's paint. Each layer's opacity is the share of its paint in the liquid under it.
     mixed: Vec<Tint>,
@@ -2129,6 +2132,47 @@ fn painted_like(drawing: &Element, id: String, hidden: &[String]) -> Element {
     surface
 }
 
+/// Opacities the fill and the stroke of the last of `shapes` show with, each element holding the
+/// next and `around` the first.
+fn see_through(around: &Element, shapes: &[&Element]) -> [f64; 2] {
+    let number = |element: &Element, property: &str| {
+        declared(element, property)
+            .and_then(|value| value.parse::<f64>().ok())
+            .map(|value| value.clamp(0.0, 1.0))
+    };
+    let whole: f64 = shapes
+        .iter()
+        .filter_map(|element| number(element, "opacity"))
+        .product();
+    ["fill-opacity", "stroke-opacity"].map(|property| {
+        let own = shapes
+            .iter()
+            .rev()
+            .copied()
+            .chain([around])
+            .find_map(|element| number(element, property));
+        whole * own.unwrap_or(1.0)
+    })
+}
+
+/// Sets `property` of `element` to `value` in place of any `style` declaration of it.
+fn paint_over(element: &mut Element, property: &str, value: &str) {
+    if let Some(style) = element.remove("style") {
+        let kept: Vec<&str> = style
+            .split(';')
+            .filter(|declaration| {
+                declaration
+                    .split_once(':')
+                    .is_some_and(|(name, _)| name.trim() != property)
+            })
+            .collect();
+        if !kept.is_empty() {
+            element.set("style", kept.join(";"));
+        }
+    }
+    element.set(property, value);
+}
+
 /// Id of the layer of the liquid of `instance` in the paint of its `layer`th extract.
 fn extract_id(instance: &str, layer: usize) -> String {
     format!("{instance}--extract-{layer}-{LIQUID_PART}")
@@ -2156,7 +2200,18 @@ fn pour(drawing: &mut Element, key: &str, hidden: &[String], poured: &Poured) {
         hidden
     };
     let mut surface = painted_like(wrapper, surface_id(key), hidden);
-    let drawn = shape_path(wrapper, hidden)
+    let shapes = shape_path(wrapper, hidden);
+    let [fill, stroke] = see_through(wrapper, &shapes);
+    if fill < 1.0 || stroke < 1.0 || poured.under.is_some() {
+        let under = poured
+            .under
+            .as_deref()
+            .map_or(fill, |under| steady(under).unwrap_or(1.0));
+        paint_over(&mut surface, "opacity", "1");
+        paint_over(&mut surface, "stroke-opacity", &fmt_num(stroke));
+        paint_over(&mut surface, "fill-opacity", &fmt_num(under));
+    }
+    let drawn = shapes
         .into_iter()
         .fold(Affine::default(), |transform, element| {
             transform.then(&local_transform(element))
@@ -2175,7 +2230,7 @@ fn pour(drawing: &mut Element, key: &str, hidden: &[String], poured: &Poured) {
     let mut layer = |id: String, paint: &str, outlines: &[Outline], opacity: f64| {
         let mut layer = surface.clone();
         layer.set("id", id);
-        layer.set("fill", paint);
+        paint_over(&mut layer, "fill", paint);
         layer.set("fill-opacity", fmt_num(opacity));
         layers.push(outlined(layer, outlines));
     };
@@ -2243,7 +2298,10 @@ fn add_surface_tracks(poured: Vec<(String, Poured)>, tracks: &mut BTreeMap<Strin
         for (id, _, tint) in poured.layers(&key) {
             tracks.insert(id, shaded_track(poured.surface.clone(), tint.shade.clone()));
         }
-        tracks.insert(surface_id(&key), outline_track(poured.surface));
+        tracks.insert(
+            surface_id(&key),
+            shaded_track(poured.surface, poured.under.unwrap_or_default()),
+        );
         for (solid, settled) in poured.settled.into_iter().enumerate() {
             tracks.insert(
                 turbid_id(&key, solid),
@@ -2285,11 +2343,15 @@ fn pour_stream(
         stream_id(key),
         &outlines[0],
     ));
+    let under = poured.and_then(|poured| poured.under.clone());
     for (id, streamed, tint) in poured.into_iter().flat_map(|poured| poured.layers(key)) {
         streams.push(stream(drawing, &id, streamed.clone(), &outlines[0]));
         tracks.insert(streamed, shaded_track(outlines.clone(), tint.shade.clone()));
     }
-    tracks.insert(stream_id(key), outline_track(outlines));
+    tracks.insert(
+        stream_id(key),
+        shaded_track(outlines, under.unwrap_or_default()),
+    );
 }
 /// A `<path>` `id` through the outline `first`, painted as the layer `painting` of a liquid in
 /// `drawing` and never stroked.
@@ -2371,8 +2433,8 @@ struct Vessels<'s> {
     /// How the liquid of each starts, with that liquid, every paint it names resolved in its
     /// container's slots.
     started: Vec<(Moment, Liquid)>,
-    /// Paint the liquid of each starts in, with its changes in order.
-    paints: Vec<(String, Vec<Repaint>)>,
+    /// Paint and opacity the liquid of each starts in, with their changes in order.
+    paints: Vec<((String, f64), Vec<Repaint>)>,
 }
 
 const MOUTH: &str = "mouth";
@@ -2450,32 +2512,52 @@ fn settled(
 }
 
 /// A layer in each paint other than its container's that the liquid `sloshing` gives holds at
-/// one of `times`, each as opaque as the share its paint takes of the liquid in it and in the
-/// paints under it, so the layers over the liquid show each paint in its share.
-fn mixed_layers(times: &[f64], sloshing: &Sloshing) -> Vec<Tint> {
+/// one of `times`, over the opacity of the liquid under them. Together they show each paint in its
+/// share at the opacity of the liquid. The liquid under them has no opacity of its own while it is
+/// opaque, or while it has no layer and keeps its opacity.
+fn mixed_layers(times: &[f64], sloshing: &Sloshing) -> (Option<Vec<Key>>, Vec<Tint>) {
     let own = sloshing.paint;
     let others: Vec<usize> = (0..sloshing.paints.len())
         .filter(|&paint| paint != own && sloshing.mixes.iter().any(|mix| mix[paint] > 0.0))
         .collect();
-    others
+    let shown =
+        |paint: usize, beneath: &[usize], over: &[usize]| {
+            shade(times.iter().zip(&sloshing.opacities).enumerate().map(
+                |(at, (&time, &opacity))| {
+                    let share = |paint: usize| {
+                        let whole = if paint == own { 1.0 } else { 0.0 };
+                        sloshing.mixes.get(at).map_or(whole, |mix| mix[paint])
+                    };
+                    let taken = share(paint);
+                    if taken <= 0.0 {
+                        return (time, 0.0);
+                    }
+                    let sum = |paints: &[usize]| paints.iter().copied().map(share).sum::<f64>();
+                    let seen = sum(beneath) + taken + sum(over) * (1.0 - opacity);
+                    (time, taken * opacity / seen)
+                },
+            ))
+        };
+    let layers = others
         .iter()
         .enumerate()
-        .map(|(layer, &paint)| Tint {
-            paint: sloshing.paints[paint].clone(),
-            shade: shade(times.iter().zip(&sloshing.mixes).map(|(&time, mix)| {
-                let share = mix[paint];
-                let under = mix[own] + others[..layer].iter().map(|&other| mix[other]).sum::<f64>();
-                (
-                    time,
-                    if share > 0.0 {
-                        share / (under + share)
-                    } else {
-                        0.0
-                    },
-                )
-            })),
+        .map(|(layer, &paint)| {
+            let beneath: Vec<usize> = core::iter::once(own)
+                .chain(others[..layer].iter().copied())
+                .collect();
+            Tint {
+                paint: sloshing.paints[paint].clone(),
+                shade: shown(paint, &beneath, &others[layer + 1..]),
+            }
         })
-        .collect()
+        .collect();
+    let clear = sloshing.opacities.iter().any(|&opacity| opacity < 1.0);
+    let changes = sloshing
+        .opacities
+        .windows(2)
+        .any(|pair| (pair[0] - pair[1]).abs() > 1e-9);
+    let under = (clear && (changes || !others.is_empty())).then(|| shown(own, &[], &others));
+    (under, layers)
 }
 
 /// A layer in the paint of each extract the liquid `sloshing` gives holds at one of `times`,
@@ -5952,10 +6034,10 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Paint the liquid of instance `index` starts in, with its changes in order. Each is the
-    /// fill of the first shape its `liquid` part draws in the state shown, with a slot it names
+    /// Paint and opacity the liquid of instance `index` starts in, with their changes in order.
+    /// Each is of the fill of the first shape its `liquid` part draws in the state shown, with a slot it names
     /// turned into the role bound to that slot. A state that draws none there changes no paint.
-    fn liquid_paints(&self, index: usize) -> (String, Vec<Repaint>) {
+    fn liquid_paints(&self, index: usize) -> ((String, f64), Vec<Repaint>) {
         let placed = &self.instances[index];
         let mut drawing = placed.asset.render();
         rebind(
@@ -5971,7 +6053,9 @@ impl<'a> Compositor<'a> {
                 .iter()
                 .rev()
                 .find_map(|element| declared(element, "fill"));
-            slotted(fill.unwrap_or("black"), &placed.spec.slots)
+            let paint = slotted(fill.unwrap_or("black"), &placed.spec.slots);
+            let [opacity, _] = part.map_or([1.0; 2], |part| see_through(part, shapes));
+            (paint, opacity)
         };
         let shown_in = |shown: &str| {
             let hidden: Vec<String> = placed
@@ -5990,10 +6074,12 @@ impl<'a> Compositor<'a> {
         let repaints = changes
             .into_iter()
             .filter_map(|change| {
+                let (paint, opacity) = shown_in(&change.state)?;
                 Some(Repaint {
                     time: change.time,
                     fade: change.fade,
-                    paint: shown_in(&change.state)?,
+                    paint,
+                    opacity,
                 })
             })
             .collect();
@@ -6031,7 +6117,8 @@ impl<'a> Compositor<'a> {
                     succeeds: placed.from.and_then(|(source, _)| {
                         containers.iter().position(|other| other.index == source)
                     }),
-                    paint: &vessels.paints[position].0,
+                    paint: &vessels.paints[position].0.0,
+                    opacity: vessels.paints[position].0.1,
                     repaints: &vessels.paints[position].1,
                 }
             })
@@ -6349,9 +6436,11 @@ impl<'a> Compositor<'a> {
                 .enumerate()
                 .map(|carried| settled(carried, &container.vessel, times, &sloshing))
                 .collect();
+            let (under, mixed) = mixed_layers(times, &sloshing);
             Some(Poured {
                 surface: outlines,
-                mixed: mixed_layers(times, &sloshing),
+                under,
+                mixed,
                 settled,
                 tints: tint_layers(times, &sloshing),
             })
