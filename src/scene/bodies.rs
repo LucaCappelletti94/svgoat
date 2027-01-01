@@ -2182,10 +2182,10 @@ impl<'a> Compositor<'a> {
             self.swap(item, time, false);
             self.swap(copy, time, true);
             self.copy_attachments(item, copy, &|part| Some(part.map(str::to_owned)), time);
-            for (index, placed) in self.instances.iter().enumerate().skip(copy) {
-                let Some((source, _)) = placed.from else {
-                    continue;
-                };
+            let copies = self.instances.iter().enumerate().skip(copy);
+            for (index, source) in
+                copies.filter_map(|(index, placed)| Some((index, placed.from?.0)))
+            {
                 for change in &mut self.states {
                     if change.target == source && change.time > time {
                         change.target = index;

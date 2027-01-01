@@ -2825,6 +2825,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_covers_a_part_is_told_with_the_state_it_shows_in() {
+        let root = Element::parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" fill="role:ink"><g id="part-liquid"><rect width="1" height="1"/></g>
+<rect width="2" height="2"/><g id="state-full"><rect width="3" height="3"/>
+<g id="state-empty"><rect width="4" height="4"/></g></g></svg>"#,
+        )
+        .unwrap();
+        let covers = covering_outlines(&root, "liquid", Rect::new(0.0, 0.0, 9.0, 9.0));
+        let states: Vec<_> = covers.iter().map(|(state, _)| state.as_deref()).collect();
+        assert_eq!(states, [None, Some("full")]);
+    }
+
+    #[test]
     fn rounded_rectangles_have_rounded_collision_outlines() {
         for attributes in [
             vec![("rx", "10")],
