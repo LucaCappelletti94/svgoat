@@ -1020,8 +1020,8 @@ impl World {
         })
     }
 
-    /// Pairs of bodies of different groups, the lower first, that both follow their keys and
-    /// pass through each other. A pair lying as `met` last found it is not looked at again.
+    /// Pairs of bodies, the lower first, that both follow their keys and pass through each
+    /// other. A pair lying as `met` last found it is not looked at again.
     pub(crate) fn passing_through(
         &self,
         met: &mut BTreeMap<(usize, usize), Meeting>,
@@ -1036,9 +1036,7 @@ impl World {
         let mut pairs = Vec::new();
         for (place, &(first, one, solid)) in solids.iter().enumerate() {
             for &(second, other, other_solid) in &solids[place + 1..] {
-                if one.group == other.group {
-                    continue;
-                }
+                debug_assert_ne!(one.group, other.group, "one body of a group paints");
                 let lying = [(one.drawn, one.placing), (other.drawn, other.placing)];
                 let known = met.get(&(first, second)).filter(|known| {
                     known.lying == lying
