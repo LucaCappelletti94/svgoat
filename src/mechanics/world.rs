@@ -37,8 +37,13 @@ fn length(point: Point) -> f64 {
 
 /// `point` turned by `angle` radians, clockwise on screen.
 pub(crate) fn turned(point: Point, angle: f64) -> Point {
+    turning(angle)(point)
+}
+
+/// The turn by `angle` radians, clockwise on screen, for many points.
+fn turning(angle: f64) -> impl Fn(Point) -> Point {
     let (sin, cos) = libm::sincos(angle);
-    Point::new(cos * point.x - sin * point.y, sin * point.x + cos * point.y)
+    move |point| Point::new(cos * point.x - sin * point.y, sin * point.x + cos * point.y)
 }
 
 /// Where a body is and how it is turned.
@@ -53,7 +58,13 @@ pub(crate) struct Placing {
 impl Placing {
     /// Where the point `offset` from the centre of mass, as drawn, lies.
     pub(crate) fn apply(self, offset: Point) -> Point {
-        plus(self.position, turned(offset, self.angle))
+        self.mapping()(offset)
+    }
+
+    /// The map from offsets to where they lie, as [`Placing::apply`] gives it, for many of them.
+    fn mapping(self) -> impl Fn(Point) -> Point {
+        let turn = turning(self.angle);
+        move |offset| plus(self.position, turn(offset))
     }
 
     /// The same placement told by the point `offset` from the centre of mass, as drawn.
@@ -66,9 +77,10 @@ impl Placing {
 
     /// Outlines mapped to this placement.
     pub(crate) fn outlines(self, outlines: &[Vec<Point>]) -> Vec<Vec<Point>> {
+        let placed = self.mapping();
         outlines
             .iter()
-            .map(|outline| outline.iter().map(|point| self.apply(*point)).collect())
+            .map(|outline| outline.iter().copied().map(&placed).collect())
             .collect()
     }
 }
@@ -358,9 +370,9 @@ impl Container {
     /// Places the corners of the inside into `corners` as its body is now, giving the ends of the
     /// opening and its normal pointing inside.
     pub(crate) fn place(&self, bodies: &[Body], corners: &mut Vec<Point>) -> (Point, Point, Point) {
-        let placing = bodies[self.body].placing;
+        let placed = bodies[self.body].placing.mapping();
         corners.clear();
-        corners.extend(self.corners.iter().map(|corner| placing.apply(*corner)));
+        corners.extend(self.corners.iter().copied().map(placed));
         inward_side(corners, self.opening, signed_area(corners).signum())
     }
 }
@@ -706,12 +718,78 @@ impl Contact {
 #[derive(Default)]
 struct PlacedHull {
     corners: Vec<Point>,
+    /// Outward normal of each side, empty until [`PlacedHull::face`] finds them.
     normals: Vec<Point>,
+    bounds: Bounds,
+}
+
+impl PlacedHull {
+    /// Finds the normals of its sides once for this placing.
+    fn face(&mut self) {
+        if self.normals.is_empty() {
+            self.normals.extend(normals(&self.corners));
+        }
+    }
+}
+
+/// Box around points, holding its edges exactly where a [`crate::geom::Rect`] rounds its width and
+/// height. Empty by default.
+#[derive(Debug, Clone, Copy)]
+struct Bounds {
+    low: Point,
+    high: Point,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self {
+            low: Point::new(f64::INFINITY, f64::INFINITY),
+            high: Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+        }
+    }
+}
+
+impl Bounds {
+    fn around(points: &[Point]) -> Self {
+        points.iter().fold(Self::default(), |bounds, &point| {
+            bounds.joined(Self {
+                low: point,
+                high: point,
+            })
+        })
+    }
+
+    /// Smallest box around both.
+    fn joined(self, other: Self) -> Self {
+        // Plain comparisons, as `libm::fminimum_num` is too slow for the contact search.
+        let least = |one: f64, two: f64| if two < one { two } else { one };
+        let most = |one: f64, two: f64| if two > one { two } else { one };
+        Self {
+            low: Point::new(
+                least(self.low.x, other.low.x),
+                least(self.low.y, other.low.y),
+            ),
+            high: Point::new(
+                most(self.high.x, other.high.x),
+                most(self.high.y, other.high.y),
+            ),
+        }
+    }
+
+    /// Whether the two overlap or touch.
+    fn meets(self, other: Self) -> bool {
+        self.low.x <= other.high.x
+            && other.low.x <= self.high.x
+            && self.low.y <= other.high.y
+            && other.low.y <= self.high.y
+    }
 }
 
 #[derive(Default)]
 struct ContactHulls {
     hulls: Vec<PlacedHull>,
+    /// Box around all the hulls.
+    bounds: Bounds,
     ready: bool,
 }
 
@@ -723,13 +801,14 @@ impl ContactHulls {
         }
         self.hulls
             .resize_with(body.hulls.len(), PlacedHull::default);
+        self.bounds = Bounds::default();
+        let mapping = body.placing.mapping();
         for (placed, hull) in self.hulls.iter_mut().zip(&body.hulls) {
             placed.corners.clear();
-            placed
-                .corners
-                .extend(hull.iter().map(|point| body.placing.apply(*point)));
+            placed.corners.extend(hull.iter().copied().map(&mapping));
             placed.normals.clear();
-            placed.normals.extend(normals(&placed.corners));
+            placed.bounds = Bounds::around(&placed.corners);
+            self.bounds = self.bounds.joined(placed.bounds);
         }
         self.ready = true;
     }
@@ -1282,8 +1361,21 @@ impl World {
         for &(first, second) in &self.candidates {
             hulls[first].prepare(&self.bodies[first]);
             hulls[second].prepare(&self.bodies[second]);
-            for hull in &hulls[first].hulls {
-                for second_hull in &hulls[second].hulls {
+            let (below, above) = hulls.split_at_mut(second);
+            let (one, other) = (&mut below[first], &mut above[0]);
+            if !one.bounds.meets(other.bounds) {
+                continue;
+            }
+            for hull in &mut one.hulls {
+                if !hull.bounds.meets(other.bounds) {
+                    continue;
+                }
+                for second_hull in &mut other.hulls {
+                    if !hull.bounds.meets(second_hull.bounds) {
+                        continue;
+                    }
+                    hull.face();
+                    second_hull.face();
                     if let Some((normal, points)) = manifold(hull, second_hull) {
                         contacts.extend(points.into_iter().map(|(on_first, on_second)| {
                             Contact::new(
@@ -1713,6 +1805,8 @@ struct Share {
     link: Block,
     /// Right side, then the solution.
     value: [f64; 3],
+    /// The diagonal solved against the right side.
+    alone: [f64; 3],
     /// Impulse of a joint over the passes of this substep.
     impulse: [f64; 3],
     /// Impulse of a joint over the substep before.
@@ -1934,12 +2028,15 @@ impl Tree {
             };
             let (below, above) = self.shares.split_at_mut(parent);
             let (share, up) = (&mut below[place], &mut above[0]);
-            for column in 0..up.size {
-                let side = share.coupling.map(|row| row[column]);
-                let solution = solved(share.diagonal, side, share.size)?;
-                for (row, value) in share.link.iter_mut().zip(solution) {
-                    row[column] = value;
-                }
+            let mut right = [[0.0; 4]; 3];
+            for (row, sides) in right.iter_mut().enumerate() {
+                sides[..3].copy_from_slice(&share.coupling[row]);
+                sides[3] = share.value[row];
+            }
+            let solution = solved(share.diagonal, right, share.size)?;
+            for (row, [first, second, third, alone]) in solution.into_iter().enumerate() {
+                share.link[row] = [first, second, third];
+                share.alone[row] = alone;
             }
             for first in 0..up.size {
                 for second in 0..up.size {
@@ -1954,16 +2051,18 @@ impl Tree {
         }
         for (place, &(_, parent)) in self.nodes.iter().enumerate().rev() {
             let share = &self.shares[place];
-            let mut solution = solved(share.diagonal, share.value, share.size)?;
-            if let Some(parent) = parent {
-                let up = &self.shares[parent];
+            self.shares[place].value = if let Some(parent) = parent {
+                let (mut solution, up) = (share.alone, &self.shares[parent]);
                 for (value, row) in solution.iter_mut().zip(&share.link) {
                     *value -= (0..up.size)
                         .map(|column| row[column] * up.value[column])
                         .sum::<f64>();
                 }
-            }
-            self.shares[place].value = solution;
+                solution
+            } else {
+                let right = share.value.map(|value| [value]);
+                solved(share.diagonal, right, share.size)?.map(|[value]| value)
+            };
         }
         Some(())
     }
@@ -2016,9 +2115,13 @@ fn substitute(factor: &[f64], values: &mut [f64]) {
     }
 }
 
-/// Solution of the first `count` rows and columns of `matrix` against `right`, zero past them,
-/// none when the matrix is singular there.
-fn solved(mut matrix: [[f64; 3]; 3], mut right: [f64; 3], count: usize) -> Option<[f64; 3]> {
+/// Solution of the first `count` rows and columns of `matrix` against each column of `right`, zero
+/// past them, none when the matrix is singular there.
+fn solved<const SIDES: usize>(
+    mut matrix: Block,
+    mut right: [[f64; SIDES]; 3],
+    count: usize,
+) -> Option<[[f64; SIDES]; 3]> {
     for pivot in 0..count {
         let row = (pivot..count).max_by(|first, second| {
             matrix[*first][pivot]
@@ -2030,7 +2133,7 @@ fn solved(mut matrix: [[f64; 3]; 3], mut right: [f64; 3], count: usize) -> Optio
         }
         matrix.swap(pivot, row);
         right.swap(pivot, row);
-        let source = matrix[pivot];
+        let (source, source_right) = (matrix[pivot], right[pivot]);
         for below in pivot + 1..count {
             let factor = matrix[below][pivot] / source[pivot];
             for (target, value) in matrix[below][pivot..count]
@@ -2039,18 +2142,24 @@ fn solved(mut matrix: [[f64; 3]; 3], mut right: [f64; 3], count: usize) -> Optio
             {
                 *target -= factor * value;
             }
-            right[below] -= factor * right[pivot];
+            for (target, value) in right[below].iter_mut().zip(&source_right) {
+                *target -= factor * value;
+            }
         }
     }
-    let mut solution = [0.0; 3];
+    let mut solution = [[0.0; SIDES]; 3];
     for row in (0..count).rev() {
-        let known: f64 = (row + 1..count)
-            .map(|column| matrix[row][column] * solution[column])
-            .sum();
-        solution[row] = (right[row] - known) / matrix[row][row];
+        for side in 0..SIDES {
+            let mut known = 0.0;
+            for column in row + 1..count {
+                known += matrix[row][column] * solution[column][side];
+            }
+            solution[row][side] = (right[row][side] - known) / matrix[row][row];
+        }
     }
     solution
         .iter()
+        .flatten()
         .all(|value| value.is_finite())
         .then_some(solution)
 }
@@ -2109,23 +2218,29 @@ fn normals(polygon: &[Point]) -> impl Iterator<Item = Point> + '_ {
     })
 }
 
-/// Greatest separation of `other` from a side of `polygon`, with that side.
+/// Greatest separation of `other` from a side of `polygon`, with that side, or the first positive
+/// one. Any positive separation parts the two, so its size means nothing to a caller.
 fn separation(polygon: &[Point], normals: &[Point], other: &[Point]) -> (f64, usize) {
-    (0..polygon.len())
-        .map(|side| {
-            let least = other
-                .iter()
-                .map(|point| dot(minus(*point, polygon[side]), normals[side]))
-                .fold(f64::INFINITY, libm::fminimum_num);
-            (least, side)
-        })
-        .fold((f64::NEG_INFINITY, 0), |best, candidate| {
-            if candidate.0 > best.0 {
-                candidate
-            } else {
-                best
+    let mut best = (f64::NEG_INFINITY, 0);
+    for (side, (&corner, &normal)) in polygon.iter().zip(normals).enumerate() {
+        let mut least = f64::INFINITY;
+        for &point in other {
+            let gap = dot(minus(point, corner), normal);
+            if gap < least {
+                least = gap;
+                if least <= best.0 {
+                    break;
+                }
             }
-        })
+        }
+        if least > best.0 {
+            best = (least, side);
+            if least > 0.0 {
+                break;
+            }
+        }
+    }
+    best
 }
 
 /// Whether two convex polygons pass into each other deeper than `depth` across every side of
@@ -2249,16 +2364,119 @@ mod tests {
 
     /// Finds contact points using normals from the supplied polygons.
     fn manifold(first: &[Point], second: &[Point]) -> Option<(Point, Vec<(Point, Point)>)> {
-        super::manifold(
-            &PlacedHull {
-                corners: first.to_vec(),
-                normals: normals(first).collect(),
-            },
-            &PlacedHull {
-                corners: second.to_vec(),
-                normals: normals(second).collect(),
-            },
-        )
+        let placed = |corners: &[Point]| PlacedHull {
+            corners: corners.to_vec(),
+            normals: normals(corners).collect(),
+            bounds: Bounds::around(corners),
+        };
+        super::manifold(&placed(first), &placed(second))
+    }
+
+    /// Regular polygon of `count` corners `radius` from `centre`, turned by `angle`.
+    fn regular(centre: Point, radius: f64, count: u32, angle: f64) -> Vec<Point> {
+        (0..count)
+            .map(|corner| {
+                let turn = angle + 2.0 * PI * f64::from(corner) / f64::from(count);
+                plus(centre, turned(Point::new(radius, 0.0), turn))
+            })
+            .collect()
+    }
+
+    /// Polygons that lie apart from, touch, overlap, hold and lie inside one another.
+    fn scattered() -> Vec<Vec<Point>> {
+        let mut polygons = vec![
+            square(Point::default(), 1.0),
+            square(Point::new(2.0, 0.0), 1.0),
+            square(Point::new(2.0, 2.0), 1.0),
+            square(Point::new(2.0_f64.next_up(), -2.0), 1.0),
+            square(Point::new(0.5, 0.5), 6.0),
+        ];
+        for index in 0..24 {
+            let place = f64::from(index);
+            polygons.push(regular(
+                Point::new(5.0 * libm::sin(place * 1.7), 5.0 * libm::cos(place * 2.3)),
+                0.4 + 0.1 * f64::from(index % 9),
+                3 + index % 5,
+                place * 0.7,
+            ));
+        }
+        polygons
+    }
+
+    #[test]
+    fn a_separation_is_the_greatest_over_all_sides_or_positive_once_one_parts_the_two() {
+        let (mut parted, mut pressed) = (0, 0);
+        for polygon in scattered() {
+            let sides: Vec<Point> = normals(&polygon).collect();
+            for other in scattered() {
+                let gaps: Vec<f64> = (0..polygon.len())
+                    .map(|side| {
+                        other
+                            .iter()
+                            .map(|point| dot(minus(*point, polygon[side]), sides[side]))
+                            .fold(f64::INFINITY, libm::fminimum_num)
+                    })
+                    .collect();
+                let greatest = gaps
+                    .iter()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, libm::fmaximum_num);
+                let (gap, side) = separation(&polygon, &sides, &other);
+                if greatest > 0.0 {
+                    parted += 1;
+                    assert!(gap > 0.0, "{gap} for {greatest}");
+                } else {
+                    pressed += 1;
+                    assert_eq!(
+                        Some((gap, side)),
+                        gaps.iter()
+                            .position(|gap| *gap >= greatest)
+                            .map(|side| (greatest, side))
+                    );
+                }
+            }
+        }
+        assert!(parted > 100 && pressed > 100, "{parted} {pressed}");
+    }
+
+    #[test]
+    fn contacts_are_those_of_every_pair_of_hulls_in_order() {
+        let polygons = scattered();
+        let mut world = World::default();
+        for (index, hulls) in polygons.chunks(5).enumerate() {
+            let mut body = resting(Point::default(), false, hulls.to_vec());
+            body.group = index;
+            world.bodies.push(body);
+        }
+        let mut candidates = Vec::new();
+        world.contact_candidates(0.0, &mut candidates);
+        world.candidates = candidates;
+        let mut expected = Vec::new();
+        for &(first, second) in &world.candidates {
+            for hull in &world.bodies[first].hulls {
+                for other in &world.bodies[second].hulls {
+                    let Some((normal, points)) = manifold(hull, other) else {
+                        continue;
+                    };
+                    expected.extend(points.into_iter().map(|(on_first, on_second)| {
+                        Contact::new(
+                            &world.bodies,
+                            (first, on_first),
+                            (second, on_second),
+                            normal,
+                        )
+                    }));
+                }
+            }
+        }
+        assert!(expected.len() > 50, "{}", expected.len());
+        let mut hulls = Vec::new();
+        for _ in 0..2 {
+            assert_eq!(
+                format!("{:?}", world.contacts(&mut hulls)),
+                format!("{expected:?}")
+            );
+        }
     }
 
     #[test]
