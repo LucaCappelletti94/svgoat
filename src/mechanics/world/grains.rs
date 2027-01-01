@@ -357,6 +357,13 @@ fn wall_candidates(
 }
 
 impl Granular {
+    /// Wakes every grain, as what they lie on may have changed.
+    pub(super) fn wake_all(&mut self) {
+        for grain in &mut self.grains {
+            grain.wake();
+        }
+    }
+
     /// Builds the grid and returns its cell size and greatest grain reach.
     fn grid(&mut self, length: f64) -> (f64, f64) {
         let widest = self

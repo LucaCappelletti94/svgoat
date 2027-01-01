@@ -949,7 +949,7 @@ impl Surface {
     }
 
     /// Share of the surface lying outside every polygon of `covers`.
-    pub(crate) fn shown(&self, covers: &[Vec<Point>]) -> f64 {
+    pub(crate) fn shown(&self, covers: &[&[Point]]) -> f64 {
         let shown = (0..=WAVE_COLUMNS)
             .filter(|&column| {
                 let point = self.at(f64::from(column) / f64::from(WAVE_COLUMNS), 0.0);
@@ -3235,7 +3235,7 @@ mod tests {
             Point::new(20.5, HEIGHT + 10.0),
             Point::new(-10.0, HEIGHT + 10.0),
         ];
-        assert!((surface.shown(&[cover]) - 12.0 / 25.0).abs() < 1e-9);
+        assert!((surface.shown(&[&cover]) - 12.0 / 25.0).abs() < 1e-9);
         assert!((surface.shown(&[]) - 1.0).abs() < 1e-9);
     }
 

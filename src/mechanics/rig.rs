@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::Mechanics;
@@ -272,6 +273,10 @@ pub(crate) struct Rig {
     pub(crate) anchor: Option<usize>,
     /// Joints by the names [`super::Bodies`] gives them.
     pub(crate) joints: BTreeMap<String, usize>,
+    /// Bodies it added to its world.
+    pub(crate) bodies: Range<usize>,
+    /// Joints it added to its world.
+    pub(crate) pins: Range<usize>,
     /// Joints whose drawn load passes their yield limit, by name.
     pub(crate) overloaded: Vec<String>,
 }
@@ -584,7 +589,7 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
     } = *drawing;
     validate(mechanics, info)?;
     let scale = placement.stretch();
-    let base = world.bodies.len();
+    let (base, first_joint) = (world.bodies.len(), world.joints.len());
     let mut regions: BTreeMap<Option<String>, Region> = BTreeMap::new();
     let mut next = base;
     let mut region = |spine: Option<Vec<Point>>| {
@@ -617,6 +622,8 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         carriers: BTreeMap::new(),
         anchor: None,
         joints: BTreeMap::new(),
+        bodies: base..next,
+        pins: first_joint..first_joint,
         overloaded: Vec::new(),
     };
     // Body each part is drawn in, at its pivot.
@@ -1107,9 +1114,12 @@ pub(crate) fn rig(world: &mut World, drawing: &Drawing<'_>) -> Result<Rig, Mecha
         joint.compliance = 1.0 / angular;
         joint.damping = 2.0 * hold.damping * (angular * inertia).sqrt();
         joint.set = -torque / angular;
+        joint.rest = joint.set;
         world.joints.push(joint);
         rig.anchor = Some(anchor);
     }
+    rig.bodies.end = world.bodies.len();
+    rig.pins.end = world.joints.len();
     Ok(rig)
 }
 

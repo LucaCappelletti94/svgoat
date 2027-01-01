@@ -11,7 +11,7 @@ use super::{
     Compositor, Frame, InstanceSpec, Mount, OUTLINE_TOLERANCE, Placed, Slot, StepSpec, free_pose,
     swap_channel, thinned, thinned_by,
 };
-use crate::animation::{Placement, parse_easing};
+use crate::animation::{Placement, StateChange, parse_easing};
 use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline};
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, PullError, Severity};
 use crate::geom::{Affine, Point};
@@ -281,8 +281,8 @@ pub(super) struct Run<'a> {
     passes: Vec<((usize, usize), (f64, f64))>,
     /// Instance showing each group of bodies at the end.
     showing: BTreeMap<usize, usize>,
-    /// Joints that cannot hold what is drawn on them, with their instances.
-    overloaded: Vec<(usize, String)>,
+    /// Joints that cannot hold what is drawn on them, with their instances and since when.
+    overloaded: Vec<(usize, String, f64)>,
     /// The liquid of each container moved, by instance.
     liquids: BTreeMap<usize, Modelled>,
     /// Area the liquid of each container moved and the bodies lying in it take at the end, in
@@ -304,6 +304,8 @@ impl Run<'_> {
 struct History {
     times: [f64; 3],
     placings: [Vec<Placing>; 3],
+    /// Centre of mass as drawn of each body the scene starts with.
+    drawn: Vec<Point>,
 }
 
 impl History {
@@ -331,7 +333,18 @@ impl History {
                 back(1.0),
                 world.bodies.iter().map(|body| body.placing).collect(),
             ],
+            drawn: world.bodies.iter().map(|body| body.drawn).collect(),
         }
+    }
+
+    /// Tells where `body` was by the point `offset` from its centre of mass as drawn, its centre
+    /// of mass from now on.
+    fn recentre(&mut self, body: usize, offset: Point) {
+        for placings in &mut self.placings {
+            placings[body] = placings[body].about(offset);
+        }
+        let drawn = &mut self.drawn[body];
+        *drawn = Point::new(drawn.x + offset.x, drawn.y + offset.y);
     }
 
     /// Notes the bodies of `world` as they lie at `time`, the boundary after the last noted.
@@ -365,17 +378,28 @@ impl History {
     }
 }
 
+/// What a change of state did to the bodies of a modelled instance.
+struct Redrawn {
+    /// Each body changed, with how far its centre of mass moved as drawn.
+    moved: Vec<(usize, Point)>,
+    /// Joints that cannot hold what is then drawn on them.
+    overloaded: Vec<String>,
+}
+
 /// A body of a modelled instance as its drawing is placed.
 struct Carrier {
     body: usize,
-    drawn: Point,
     drawing: Affine,
 }
 
 impl Carrier {
     /// Map of the drawing of the body as `history` places it at `time`.
     fn map(&self, history: &History, time: f64) -> Affine {
-        carried(self.drawn, history.placing(self.body, time), self.drawing)
+        carried(
+            history.drawn[self.body],
+            history.placing(self.body, time),
+            self.drawing,
+        )
     }
 }
 
@@ -731,14 +755,13 @@ impl<'a> Compositor<'a> {
         self.instances[index].spec.mechanics.is_some() && !self.mass(index)
     }
 
-    /// The slots of each of `sources` whose pose its bodies in `world`, rigged as `rigs` says and
-    /// freed of their keys as `drops` says, give while they move, which are its root unless keys
-    /// move it all through and each part on a body of its own but its `liquid` part.
+    /// The slots of each of `sources` whose pose its bodies, rigged as `rigs` says and freed of
+    /// their keys as `drops` says, give while they move, which are its root unless keys move it
+    /// all through and each part on a body of its own but its `liquid` part.
     fn live_slots(
         &self,
         sources: &[usize],
         rigs: &BTreeMap<usize, Rig>,
-        world: &World,
         drops: &[(usize, f64)],
     ) -> BTreeMap<Slot, Live> {
         let mut live = BTreeMap::new();
@@ -747,7 +770,6 @@ impl<'a> Compositor<'a> {
             let info = placed.asset.info();
             let carrier = |body: usize| Carrier {
                 body,
-                drawn: world.bodies[body].drawn,
                 drawing: rig.drawing,
             };
             let root = rig.regions[&None].bodies[0];
@@ -1103,6 +1125,177 @@ impl<'a> Compositor<'a> {
             .map_or_else(BTreeMap::new, |run| run.occupied)
     }
 
+    /// Adds to `world` the bodies of modelled instance `source` as it is drawn in `state`, the
+    /// liquid it holds poured as `tracks` pose it at the start, with the container it is, if any.
+    fn rigged(
+        &self,
+        world: &mut World,
+        source: usize,
+        state: &str,
+        tracks: &BTreeMap<Slot, Track>,
+    ) -> Result<(Rig, Option<Mount>), BuildError> {
+        let placed = &self.instances[source];
+        let info = placed.asset.info();
+        let mut mechanics: Mechanics = placed
+            .spec
+            .mechanics
+            .clone()
+            .expect("a source states mechanics");
+        let absent = &placed.spec.released;
+        let mut shapes = drawn_shapes(&placed.asset.render());
+        shapes.retain(|shape| {
+            shape.shows_in(state)
+                && !shape
+                    .part
+                    .as_deref()
+                    .is_some_and(|part| absent.iter().any(|gone| nested(info, part, gone)))
+        });
+        if let Some((vessel, part)) = &self.vessel(source) {
+            let in_liquid = |shape: &DrawnShape| {
+                shape
+                    .part
+                    .as_deref()
+                    .is_some_and(|name| nested(info, name, LIQUID_PART))
+            };
+            let order = shapes
+                .iter()
+                .find(|shape| in_liquid(shape))
+                .map_or(0, |shape| shape.order);
+            shapes.retain(|shape| !in_liquid(shape));
+            let slot = Slot::Part(source, LIQUID_PART.to_owned());
+            let poured = vessel.within(&liquid_corners(part, &Self::slot_pose(tracks, &slot, 0.0)));
+            shapes.push(DrawnShape {
+                order,
+                part: Some(LIQUID_PART.to_owned()),
+                state: None,
+                transform: Affine::default(),
+                filled: true,
+                stroke: 0.0,
+                runs: vec![(poured, true)],
+            });
+            mechanics
+                .parts
+                .entry(LIQUID_PART.to_owned())
+                .or_default()
+                .density = Some(placed.spec.liquid.clone().unwrap_or_default().density);
+        }
+        let separate: BTreeSet<String> = self
+            .model
+            .cuts
+            .iter()
+            .filter(|cut| cut.source == source)
+            .map(|cut| cut.part.clone())
+            .collect();
+        let piece: Option<Vec<Point>> = placed
+            .spec
+            .piece
+            .as_ref()
+            .map(|piece| piece.iter().map(|&[x, y]| Point::new(x, y)).collect());
+        let rig = rig::rig(
+            world,
+            &Drawing {
+                info,
+                shapes: &shapes,
+                mechanics: &mechanics,
+                placement: placed.placement.affine(),
+                separate: &separate,
+                absent,
+                instance: source,
+                piece: piece.as_deref(),
+            },
+        )
+        .map_err(|error| self.mechanics_error(source, error))?;
+        let mount = self.wall(world, source, &rig);
+        Ok((rig, mount))
+    }
+
+    /// Adds to `world` the container instance `source`, rigged as `rig`, is, its bodies the walls
+    /// about its inside. Gives the mount of what it holds, `None` when it is no container.
+    fn wall(&self, world: &mut World, source: usize, rig: &Rig) -> Option<Mount> {
+        let info = self.instances[source].asset.info();
+        let (inside, mouth) = (info.inside.as_ref()?, info.anchors.get("mouth")?);
+        let mount = Mount::on(info, source, "inside", true)?;
+        let outline = shape_outline(inside, info.view_box);
+        let body = mount
+            .part
+            .as_ref()
+            .map_or_else(|| rig.root(), |part| rig.carriers[part]);
+        let drawn = world.bodies[body].drawn;
+        let offset = |point: Point| {
+            let placed = rig.drawing.apply(point);
+            Point::new(placed.x - drawn.x, placed.y - drawn.y)
+        };
+        let (held, opening) = below_mouth(&outline, *mouth)?;
+        let corners: Vec<Point> = held.iter().copied().map(offset).collect();
+        for carrier in &mut world.bodies[rig.bodies.clone()] {
+            let around: Vec<Point> = corners
+                .iter()
+                .map(|corner| {
+                    Point::new(
+                        corner.x + drawn.x - carrier.drawn.x,
+                        corner.y + drawn.y - carrier.drawn.y,
+                    )
+                })
+                .collect();
+            carrier.hulls = carrier
+                .hulls
+                .iter()
+                .flat_map(|hull| walls(hull, &around, opening))
+                .collect();
+        }
+        let root = &mut world.bodies[rig.root()];
+        if let Some(solid) = &mut root.solid {
+            Rc::make_mut(solid).hollow(root.drawn, held);
+        }
+        world.containers.push(Container {
+            body,
+            corners,
+            opening,
+        });
+        Some(mount)
+    }
+
+    /// Gives the bodies of modelled instance `source`, rigged as `rig`, that show the state
+    /// `change` changes the masses, outlines and springs its drawing has in the new state.
+    fn redraw(
+        &self,
+        world: &mut World,
+        rig: &Rig,
+        source: usize,
+        change: &StateChange,
+        tracks: &BTreeMap<Slot, Track>,
+    ) -> Result<Redrawn, BuildError> {
+        let mut drawn = World::default();
+        let (restated, _) = self.rigged(&mut drawn, source, &change.state, tracks)?;
+        // A part cut free as late as the change took the new state along.
+        let changes = |body: &Body| {
+            !body.retired
+                && (body.instance == change.target
+                    || self.model.cuts.iter().any(|cut| {
+                        cut.piece == body.instance
+                            && cut.source == change.target
+                            && cut.time >= change.time - 1e-9
+                    }))
+        };
+        let mut overloaded = restated.overloaded;
+        overloaded.retain(|name| {
+            let joint = &world.joints[rig.joints[name]];
+            joint.active && changes(&world.bodies[joint.child])
+        });
+        for (index, joint) in rig.pins.clone().zip(&drawn.joints) {
+            if changes(&world.bodies[world.joints[index].child]) {
+                world.joints[index].respring(joint);
+            }
+        }
+        let mut moved = Vec::new();
+        for (index, body) in rig.bodies.clone().zip(drawn.bodies) {
+            if changes(&world.bodies[index]) {
+                moved.push((index, world.redraw(index, body)));
+            }
+        }
+        Ok(Redrawn { moved, overloaded })
+    }
+
     /// The bodies of every modelled instance and the grains of every mass among the first
     /// `entry` with the liquids of the containers, as the steps applied so far move them,
     /// stepped together from the start to `until`. Absent when the scene has none of them.
@@ -1146,77 +1339,8 @@ impl<'a> Compositor<'a> {
         for &source in &sources {
             let placed = &self.instances[source];
             let info = placed.asset.info();
-            let mut mechanics: Mechanics = placed
-                .spec
-                .mechanics
-                .clone()
-                .expect("a source states mechanics");
-            let absent = &placed.spec.released;
-            let mut shapes = drawn_shapes(&placed.asset.render());
-            shapes.retain(|shape| {
-                !shape
-                    .part
-                    .as_deref()
-                    .is_some_and(|part| absent.iter().any(|gone| nested(info, part, gone)))
-            });
-            let liquid = placed.spec.liquid.clone().unwrap_or_default();
-            let vessel = self.vessel(source);
-            if let Some((vessel, part)) = &vessel {
-                let in_liquid = |shape: &DrawnShape| {
-                    shape
-                        .part
-                        .as_deref()
-                        .is_some_and(|name| nested(info, name, LIQUID_PART))
-                };
-                let order = shapes
-                    .iter()
-                    .find(|shape| in_liquid(shape))
-                    .map_or(0, |shape| shape.order);
-                shapes.retain(|shape| !in_liquid(shape));
-                let slot = Slot::Part(source, LIQUID_PART.to_owned());
-                let poured =
-                    vessel.within(&liquid_corners(part, &Self::slot_pose(&tracks, &slot, 0.0)));
-                shapes.push(DrawnShape {
-                    order,
-                    part: Some(LIQUID_PART.to_owned()),
-                    transform: Affine::default(),
-                    filled: true,
-                    stroke: 0.0,
-                    runs: vec![(poured, true)],
-                });
-                mechanics
-                    .parts
-                    .entry(LIQUID_PART.to_owned())
-                    .or_default()
-                    .density = Some(liquid.density);
-            }
-            let separate: BTreeSet<String> = self
-                .model
-                .cuts
-                .iter()
-                .filter(|cut| cut.source == source)
-                .map(|cut| cut.part.clone())
-                .collect();
-            let first = world.bodies.len();
-            let piece: Option<Vec<Point>> = placed
-                .spec
-                .piece
-                .as_ref()
-                .map(|piece| piece.iter().map(|&[x, y]| Point::new(x, y)).collect());
-            let rig = rig::rig(
-                &mut world,
-                &Drawing {
-                    info,
-                    shapes: &shapes,
-                    mechanics: &mechanics,
-                    placement: placed.placement.affine(),
-                    separate: &separate,
-                    absent,
-                    instance: source,
-                    piece: piece.as_deref(),
-                },
-            )
-            .map_err(|error| self.mechanics_error(source, error))?;
+            let (rig, mount) =
+                self.rigged(&mut world, source, self.shown_state(source, 0.0), &tracks)?;
             let pivot = placed.placement.to_scene(info.pivot);
             let posed: Vec<(Affine, f64)> = (0..=frames)
                 .map(|frame| {
@@ -1224,7 +1348,7 @@ impl<'a> Compositor<'a> {
                     (pose.affine(pivot), pose.rotate.to_radians())
                 })
                 .collect();
-            for body in &mut world.bodies[first..] {
+            for body in &mut world.bodies[rig.bodies.clone()] {
                 let (affine, angle) = posed[0];
                 body.placing = Placing {
                     position: affine.apply(body.drawn),
@@ -1247,65 +1371,41 @@ impl<'a> Compositor<'a> {
                 pose_bodies(&mut world, &rig, bodies)
                     .map_err(|error| self.mechanics_error(source, error))?;
             }
-            if let (Some(inside), Some(mouth), Some(mount)) = (
-                &info.inside,
-                info.anchors.get("mouth"),
-                Mount::on(info, source, "inside", true),
-            ) {
-                let outline = shape_outline(inside, info.view_box);
-                let body = mount
-                    .part
-                    .as_ref()
-                    .map_or_else(|| rig.root(), |part| rig.carriers[part]);
-                let drawn = world.bodies[body].drawn;
-                let offset = |point: Point| {
-                    let placed = rig.drawing.apply(point);
-                    Point::new(placed.x - drawn.x, placed.y - drawn.y)
-                };
-                if let Some((held, opening)) = below_mouth(&outline, *mouth) {
-                    let corners: Vec<Point> = held.iter().copied().map(offset).collect();
-                    for carrier in &mut world.bodies[first..] {
-                        let around: Vec<Point> = corners
-                            .iter()
-                            .map(|corner| {
-                                Point::new(
-                                    corner.x + drawn.x - carrier.drawn.x,
-                                    corner.y + drawn.y - carrier.drawn.y,
-                                )
-                            })
-                            .collect();
-                        carrier.hulls = carrier
-                            .hulls
-                            .iter()
-                            .flat_map(|hull| walls(hull, &around, opening))
-                            .collect();
-                    }
-                    let root = &mut world.bodies[rig.root()];
-                    if let Some(solid) = &mut root.solid {
-                        Rc::make_mut(solid).hollow(root.drawn, held);
-                    }
-                    world.containers.push(Container {
-                        body,
-                        corners,
-                        opening,
-                    });
-                    containers.push((source, mount));
-                    if vessel.is_some() {
-                        pooled.push((
-                            source,
-                            world.containers.len() - 1,
-                            rig.carriers[LIQUID_PART],
-                        ));
-                    }
+            if let Some(mount) = mount {
+                containers.push((source, mount));
+                if self.vessel(source).is_some() {
+                    pooled.push((
+                        source,
+                        world.containers.len() - 1,
+                        rig.carriers[LIQUID_PART],
+                    ));
                 }
             }
-            overloaded.extend(rig.overloaded.iter().map(|joint| (source, joint.clone())));
+            overloaded.extend(
+                rig.overloaded
+                    .iter()
+                    .map(|joint| (source, joint.clone(), 0.0)),
+            );
             rigs.insert(source, rig);
         }
         world.gusts.clone_from(&self.model.winds);
+        // Stiffness and damping of the spring by which a pull holds the bodies of `rig`.
+        let pull_spring = |pull: &Pull, rig: &Rig, world: &World| {
+            pull.ring.map_or((f64::INFINITY, 0.0), |ring| {
+                let mass: f64 = rig
+                    .regions
+                    .values()
+                    .flat_map(|region| &region.bodies)
+                    .map(|&body| world.bodies[body].mass)
+                    .sum();
+                let turn = TAU * ring;
+                let stiffness = mass * (turn * turn);
+                (stiffness, 2.0 * pull.damping * (stiffness * mass).sqrt())
+            })
+        };
         // Body each pull holds, the point as an offset from its centre of mass as drawn, and the
         // joint pulling it.
-        let pulled: Vec<(usize, Point, usize)> = self
+        let mut pulled: Vec<(usize, Point, usize)> = self
             .model
             .pulls
             .iter()
@@ -1321,17 +1421,7 @@ impl<'a> Compositor<'a> {
                 let body = rig.owner(&part, drawn);
                 let (at, centre) = (rig.drawing.apply(drawn), world.bodies[body].drawn);
                 let offset = Point::new(at.x - centre.x, at.y - centre.y);
-                let spring = pull.ring.map_or((f64::INFINITY, 0.0), |ring| {
-                    let mass: f64 = rig
-                        .regions
-                        .values()
-                        .flat_map(|region| &region.bodies)
-                        .map(|&body| world.bodies[body].mass)
-                        .sum();
-                    let turn = TAU * ring;
-                    let stiffness = mass * (turn * turn);
-                    (stiffness, 2.0 * pull.damping * (stiffness * mass).sqrt())
-                });
+                let spring = pull_spring(pull, rig, &world);
                 (body, offset, world.add_pull(body, offset, spring, frames))
             })
             .collect();
@@ -1369,14 +1459,28 @@ impl<'a> Compositor<'a> {
         let mut cuts: Vec<&Cut> = self.model.cuts.iter().collect();
         cuts.sort_by(|first, second| first.time.total_cmp(&second.time));
         drops.sort_by(|first, second| first.1.total_cmp(&second.1));
-        let (mut cut, mut dropped) = (0, 0);
+        // Each change of state after the start of an instance the world moves, with the source of
+        // its bodies.
+        let mut changes: Vec<(usize, &StateChange)> = self
+            .states
+            .iter()
+            .filter_map(|change| {
+                if sources.contains(&change.target) {
+                    return (change.time > 1e-9).then_some((change.target, change));
+                }
+                let cut = cuts.iter().find(|cut| cut.piece == change.target)?;
+                Some((cut.source, change))
+            })
+            .collect();
+        changes.sort_by(|(_, first), (_, second)| first.time.total_cmp(&second.time));
+        let (mut cut, mut restated, mut dropped) = (0, 0, 0);
         let mut showing: BTreeMap<usize, usize> =
             sources.iter().map(|&index| (index, index)).collect();
         let placings = |world: &World| -> Vec<Placing> {
             world.bodies.iter().map(|body| body.placing).collect()
         };
         let mut snapshots: Vec<(f64, Vec<Placing>)> = vec![(0.0, placings(&world))];
-        let live = self.live_slots(&sources, &rigs, &world, &drops);
+        let live = self.live_slots(&sources, &rigs, &drops);
         let history = RefCell::new(History::new(&world));
         let track_pose = |slot: &Slot, time: f64| Self::slot_pose(&tracks, slot, time);
         let pose = |slot: &Slot, time: f64| {
@@ -1454,6 +1558,41 @@ impl<'a> Compositor<'a> {
                 showing.insert(next.piece, next.piece);
                 world.exclude_overlapping(&[next.piece]);
                 cut += 1;
+            }
+            while let Some(&(source, change)) = changes
+                .get(restated)
+                .filter(|(_, next)| next.time <= time + 1e-9)
+            {
+                let rig = &rigs[&source];
+                let redrawn = self.redraw(&mut world, rig, source, change, &tracks)?;
+                overloaded.extend(
+                    redrawn
+                        .overloaded
+                        .into_iter()
+                        .map(|joint| (change.target, joint, change.time)),
+                );
+                for (body, offset) in redrawn.moved {
+                    for placings in snapshots
+                        .iter_mut()
+                        .map(|(_, placings)| placings)
+                        .chain(crossings.iter_mut().map(|crossing| &mut crossing.placings))
+                    {
+                        placings[body] = placings[body].about(offset);
+                    }
+                    history.borrow_mut().recentre(body, offset);
+                    for (_, held, _) in pulled.iter_mut().filter(|(on, _, _)| *on == body) {
+                        *held = Point::new(held.x - offset.x, held.y - offset.y);
+                    }
+                }
+                for (pull, &(_, _, joint)) in self.model.pulls.iter().zip(&pulled) {
+                    if pull.instance == source {
+                        let (stiffness, damping) = pull_spring(pull, rig, &world);
+                        let joint = &mut world.joints[joint];
+                        joint.linear_compliance = 1.0 / stiffness;
+                        joint.linear_damping = damping;
+                    }
+                }
+                restated += 1;
             }
             while let Some(&(target, _)) = drops.get(dropped).filter(|next| next.1 <= time + 1e-9) {
                 let rig = &rigs[&target];
@@ -1866,8 +2005,8 @@ impl<'a> Compositor<'a> {
                 self.model.drops.push((source, 0.0));
             }
         }
-        for (source, joint) in overloaded {
-            let location = self.location(Some(&self.instances[source].spec.id), Some((0.0, 0.0)));
+        for (source, joint, time) in overloaded {
+            let location = self.location(Some(&self.instances[source].spec.id), Some((time, time)));
             self.diagnose(
                 DiagnosticCode::Overloaded,
                 Severity::Warning,
@@ -2043,6 +2182,16 @@ impl<'a> Compositor<'a> {
             self.swap(item, time, false);
             self.swap(copy, time, true);
             self.copy_attachments(item, copy, &|part| Some(part.map(str::to_owned)), time);
+            for (index, placed) in self.instances.iter().enumerate().skip(copy) {
+                let Some((source, _)) = placed.from else {
+                    continue;
+                };
+                for change in &mut self.states {
+                    if change.target == source && change.time > time {
+                        change.target = index;
+                    }
+                }
+            }
             showing.insert(group, copy);
             shown.insert(
                 copy,
@@ -2195,6 +2344,12 @@ impl<'a> Compositor<'a> {
                 Vec::new()
             };
             for shape in shapes {
+                if !self
+                    .states_through(index)
+                    .any(|(_, state)| shape.shows_in(state))
+                {
+                    continue;
+                }
                 let Some(region) = view.regions.get(&shape.part).map(|key| &rig.regions[key])
                 else {
                     continue;
@@ -2527,13 +2682,9 @@ impl<'a> Compositor<'a> {
             ..spec.clone()
         };
         if owner < base {
-            piece.state = self
-                .states
-                .iter()
-                .filter(|change| change.target == owner && change.time <= time)
-                .max_by(|first, second| first.time.total_cmp(&second.time))
-                .map(|change| change.state.clone())
-                .or(piece.state);
+            piece.state = Some(self.shown_state(owner, time))
+                .filter(|state| !state.is_empty())
+                .map(str::to_owned);
         }
         let (drawing, asset, prefix) = match part {
             None => (drawing.clone(), asset, spec.id.clone()),
@@ -2595,12 +2746,14 @@ impl<'a> Compositor<'a> {
         let affine = placement.affine();
         let unplaced = affine.inverse().unwrap_or_default();
         let released = piece_spec.released.clone();
+        let state = piece_spec.state.as_deref().unwrap_or_default();
         let mut shapes = drawn_shapes(&asset.render());
         shapes.retain(|shape| {
-            !shape
-                .part
-                .as_deref()
-                .is_some_and(|part| released.iter().any(|gone| nested(info, part, gone)))
+            shape.shows_in(state)
+                && !shape
+                    .part
+                    .as_deref()
+                    .is_some_and(|part| released.iter().any(|gone| nested(info, part, gone)))
         });
         let breaking = Breaking::of(&world.bodies[body]);
         world.retire(body);

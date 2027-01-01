@@ -143,14 +143,23 @@ enum Body<'s> {
     Drawn,
     /// The outline of the liquid a container's `liquid` part pours.
     Poured(&'s [Outline]),
-    /// The outlines of its body's shapes as they bend, each mapped to asset units.
-    Bent(Vec<(Affine, &'s [Outline])>),
+    /// The outlines of its body's shapes as they bend.
+    Bent(Vec<Bending<'s>>),
+}
+
+/// The outlines of one shape as it bends.
+struct Bending<'s> {
+    /// State group it is drawn in, absent when it shows in every state.
+    state: Option<String>,
+    /// Map from its own units to asset units.
+    transform: Affine,
+    outlines: &'s [Outline],
 }
 
 impl Body<'_> {
-    /// The convex outline at `time`, `drawn` when the drawing's holds, `None` when the outline
-    /// then encloses nothing.
-    fn at<'h>(&self, drawn: &'h Hull, time: f64) -> Option<Cow<'h, Hull>> {
+    /// The convex outline at `time` while the drawing shows `state`, `drawn` when the drawing's
+    /// holds, `None` when the outline then encloses nothing.
+    fn at<'h>(&self, drawn: &'h Hull, state: &str, time: f64) -> Option<Cow<'h, Hull>> {
         match self {
             Self::Drawn => Some(Cow::Borrowed(drawn)),
             Self::Poured(outlines) => {
@@ -159,11 +168,12 @@ impl Body<'_> {
             Self::Bent(shapes) => Hull::new(
                 shapes
                     .iter()
-                    .flat_map(|(transform, outlines)| {
-                        outline_at(outlines, time)
+                    .filter(|bending| bending.state.as_deref().is_none_or(|own| own == state))
+                    .flat_map(|bending| {
+                        outline_at(bending.outlines, time)
                             .unwrap_or_default()
                             .into_iter()
-                            .map(|corner| transform.apply(corner))
+                            .map(|corner| bending.transform.apply(corner))
                     })
                     .collect(),
             )
@@ -356,6 +366,10 @@ impl<'a> Compositor<'a> {
                     .flat_map(|(_, channel)| channel.keys.iter().map(|key| key.time)),
             )
             .chain(self.lights.iter().flat_map(SceneLight::times))
+            .chain(
+                self.states_through(index)
+                    .flat_map(|(from, _)| [from - 1e-3, from]),
+            )
             .chain(extra)
             .filter(|time| (0.0..=self.duration).contains(time))
             .collect();
@@ -402,7 +416,11 @@ impl<'a> Compositor<'a> {
                 bends
                     .iter()
                     .find(|bend| bend.order == shape.order)
-                    .map(|bend| (shape.transform, bend.outlines.as_slice()))
+                    .map(|bend| Bending {
+                        state: shape.state,
+                        transform: shape.transform,
+                        outlines: bend.outlines.as_slice(),
+                    })
             })
             .collect();
         if shapes.is_empty() {
@@ -412,27 +430,32 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// How `mark` is drawn at each of `times` for each light, and for the shade, its body mapped
-    /// to the scene by `world`, lights carried by instance `except` left out.
+    /// How `mark` of instance `index` is drawn at each of `times` for each light, and for the
+    /// shade, its body mapped to the scene by `world`, lights the instance carries left out.
     fn drawn(
         &self,
         mark: &Mark,
         times: &[f64],
         lamps: &[Lamp<'a>],
-        except: usize,
+        index: usize,
         world: &dyn Fn(f64) -> Affine,
         body: &Body<'_>,
     ) -> Vec<(Option<String>, Drawn)> {
         let mut drawn: Vec<(Option<String>, Drawn)> = Vec::new();
         for (sample, &time) in times.iter().enumerate() {
-            let lights = self.lit(lamps, except, time);
-            let hull = body.at(&mark.hull, time);
+            let lights = self.lit(lamps, index, time);
+            let state = self.shown_state(index, time);
+            let lying = mark.lying(state);
+            let hull = lying.and_then(|lying| body.at(&lying.hull, state, time));
             let hull = hull.as_deref();
             let world = world(time);
             let centre = hull.map(|hull| world.apply(hull.centre()));
             let facing = |towards: Point, hull: &Hull| {
                 let along = hull.facing(seen_from(&world, towards));
-                mark.placed(hull, along).collect::<Vec<_>>()
+                lying
+                    .into_iter()
+                    .flat_map(|lying| lying.placed(hull, along))
+                    .collect::<Vec<_>>()
             };
             match mark.kind {
                 MarkKind::Shine => {

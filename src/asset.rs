@@ -91,6 +91,8 @@ pub struct Part {
 pub struct PaintedHull {
     /// Innermost part carrying the outline, absent at the top level.
     pub part: Option<String>,
+    /// State group it is drawn in, absent when it shows in every state.
+    pub state: Option<String>,
     /// Convex hull vertices in asset units.
     pub points: Vec<Point>,
     /// Ellipse in asset units the stroke paints about each vertex, a point when unstroked.
@@ -102,6 +104,12 @@ pub struct PaintedHull {
 }
 
 impl PaintedHull {
+    /// Whether it shows while its drawing shows `state`.
+    #[must_use]
+    pub fn shows_in(&self, state: &str) -> bool {
+        self.state.as_deref().is_none_or(|own| own == state)
+    }
+
     /// Box in asset units around the outline and its stroke, what confines the paint ignored.
     fn extent(&self) -> Option<Rect> {
         let (across, down) = self.stroke.half_extents();
@@ -125,7 +133,7 @@ pub struct AssetInfo {
     pub pivot: Point,
     /// Animatable parts.
     pub parts: Vec<Part>,
-    /// Painted outlines grouped by innermost part and stroke ellipse in asset units.
+    /// Painted outlines grouped by innermost part, state and stroke ellipse in asset units.
     #[serde(skip)]
     pub painted_hulls: Vec<PaintedHull>,
     /// Mutually exclusive `state-*` groups.
@@ -424,7 +432,7 @@ impl SvgAsset {
         let mut spines = BTreeMap::new();
         extract_spines(&mut root, Affine::default(), &mut spines)?;
         let mut taken = Vec::new();
-        take_marks(&mut root, Affine::default(), None, &mut taken)?;
+        take_marks(&mut root, Affine::default(), None, None, &mut taken)?;
 
         let mut parts = Vec::new();
         let mut states = Vec::new();
@@ -452,7 +460,7 @@ impl SvgAsset {
             part.closure = closures.remove(&Some(part.name.clone()));
         }
         let painted_hulls = painted_hulls(&root, view_box);
-        let marks = marks_on(taken, &painted_hulls)?;
+        let marks = marks_on(taken, &painted_hulls, &states)?;
         hide_stumps(&mut root, &parts)?;
 
         let slots = slots_of(&root);
@@ -738,40 +746,92 @@ fn lamps_of(
         .collect()
 }
 
-/// Each of `taken` lying on the outline of what its body paints among `painted_hulls`.
+/// The states what an element holds shows in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shows<'e> {
+    Always,
+    /// Only in this state.
+    In(&'e str),
+    /// In none, as a state group drawn in the group of another state.
+    Never,
+}
+
+impl<'e> Shows<'e> {
+    /// When what `element`, drawn where this holds, holds shows.
+    fn within(self, element: &'e Element) -> Self {
+        match (self, element.id().and_then(|id| id.strip_prefix("state-"))) {
+            (around, None) => around,
+            (Self::Always, Some(state)) => Self::In(state),
+            (Self::In(_) | Self::Never, Some(_)) => Self::Never,
+        }
+    }
+
+    /// The only state it shows in, absent when it shows in every state or in none.
+    fn state(self) -> Option<&'e str> {
+        match self {
+            Self::In(state) => Some(state),
+            Self::Always | Self::Never => None,
+        }
+    }
+}
+
+/// Each of `taken` lying on the outline of what its body paints among `painted_hulls` in each of
+/// the states `states` of the drawing.
 ///
 /// # Errors
 /// [`AssetError::MarkWithoutBody`] when a body paints nothing.
-fn marks_on(taken: Vec<Taken>, painted_hulls: &[PaintedHull]) -> Result<Vec<Mark>, AssetError> {
+fn marks_on(
+    taken: Vec<Taken>,
+    painted_hulls: &[PaintedHull],
+    states: &[String],
+) -> Result<Vec<Mark>, AssetError> {
     taken
         .into_iter()
         .map(|taken| {
             let id = taken.id.clone();
-            mark_on(taken, painted_hulls).ok_or(AssetError::MarkWithoutBody(id))
+            mark_on(taken, painted_hulls, states).ok_or(AssetError::MarkWithoutBody(id))
         })
         .collect()
 }
 
-/// `taken` lying on the outline of what its body paints among `painted_hulls`, `None` when that
-/// encloses no area.
-fn mark_on(taken: Taken, painted_hulls: &[PaintedHull]) -> Option<Mark> {
-    let outline = painted_hulls
-        .iter()
-        .filter(|hull| hull.part == taken.part)
-        .flat_map(|hull| hull.points.iter().copied())
-        .collect();
-    taken.on(outline)
+/// `taken` lying on the outline of what its body paints among `painted_hulls` in each state it
+/// shows in among `states`, `None` when that encloses no area in any.
+fn mark_on(taken: Taken, painted_hulls: &[PaintedHull], states: &[String]) -> Option<Mark> {
+    let body = || painted_hulls.iter().filter(|hull| hull.part == taken.part);
+    let outlines = if body().all(|hull| hull.state.is_none()) {
+        let outline = body().flat_map(|hull| hull.points.iter().copied());
+        vec![(None, outline.collect())]
+    } else {
+        states
+            .iter()
+            .filter(|state| taken.state.as_ref().is_none_or(|own| own == *state))
+            .map(|state| {
+                let outline = body()
+                    .filter(|hull| hull.shows_in(state))
+                    .flat_map(|hull| hull.points.iter().copied());
+                (Some(state.clone()), outline.collect())
+            })
+            .collect()
+    };
+    taken.on(outlines)
 }
 
 /// Takes every shine and shade mark below `element`, whose units `transform` maps to the
-/// asset's and which lies in `part`, out of the drawing into `found`, leaving its group empty.
-/// Definitions, clips, masks, paint servers and filters hold no mark.
+/// asset's and which lies in `part` and in the state group `state`, out of the drawing into `found`,
+/// leaving its group empty. Definitions, clips, masks, paint servers, filters and what never shows
+/// hold no mark.
 fn take_marks(
     element: &mut Element,
     transform: Affine,
     part: Option<&str>,
+    state: Option<&str>,
     found: &mut Vec<Taken>,
 ) -> Result<(), AssetError> {
+    let shows = state.map_or(Shows::Always, Shows::In).within(element);
+    if shows == Shows::Never {
+        return Ok(());
+    }
+    let state = shows.state().map(str::to_owned);
     let transform = transform.then(&local_transform(element));
     let part = element
         .id()
@@ -786,7 +846,7 @@ fn take_marks(
             .id()
             .and_then(|id| Some((id.to_owned(), mark_kind(id)?)))
         else {
-            take_marks(child, transform, part.as_deref(), found)?;
+            take_marks(child, transform, part.as_deref(), state.as_deref(), found)?;
             continue;
         };
         if found.iter().any(|taken| taken.id == id) {
@@ -832,6 +892,7 @@ fn take_marks(
             id,
             kind,
             part: part.clone(),
+            state: state.clone(),
             to_asset,
             shapes,
         });
@@ -1080,22 +1141,32 @@ pub(crate) fn confining_outline(
     Some(points)
 }
 
-/// Outlines in asset units of the opaque filled shapes `drawing` paints after its part `name`.
-pub(crate) fn covering_outlines(drawing: &Element, name: &str, view_box: Rect) -> Vec<Vec<Point>> {
-    struct Inherited {
+/// Outlines in asset units of the opaque filled shapes `drawing` paints after its part `name`,
+/// each with the only state it shows in, if any.
+pub(crate) fn covering_outlines(
+    drawing: &Element,
+    name: &str,
+    view_box: Rect,
+) -> Vec<(Option<String>, Vec<Point>)> {
+    struct Inherited<'e> {
         transform: Affine,
         paint: Paint,
         opaque: bool,
+        shows: Shows<'e>,
     }
-    fn visit(
-        element: &Element,
+    fn visit<'e>(
+        element: &'e Element,
         id: &str,
-        around: &Inherited,
+        around: &Inherited<'e>,
         view_box: Rect,
         after: &mut bool,
-        found: &mut Vec<Vec<Point>>,
+        found: &mut Vec<(Option<String>, Vec<Point>)>,
     ) {
         if skips_geometry(element) || property(element, "display") == Some("none") {
+            return;
+        }
+        let shows = around.shows.within(element);
+        if shows == Shows::Never {
             return;
         }
         if element.id() == Some(id) {
@@ -1120,12 +1191,13 @@ pub(crate) fn covering_outlines(drawing: &Element, name: &str, view_box: Rect) -
         {
             let mut points = Vec::new();
             shape_points(element, around.transform, view_box, &mut points);
-            found.push(points);
+            found.push((shows.state().map(str::to_owned), points));
         }
         let inner = Inherited {
             transform: around.transform.then(&local_transform(element)),
             paint,
             opaque,
+            shows,
         };
         for child in element.elements() {
             visit(child, id, &inner, view_box, after, found);
@@ -1139,6 +1211,7 @@ pub(crate) fn covering_outlines(drawing: &Element, name: &str, view_box: Rect) -
             transform: Affine::default(),
             paint: Paint::INITIAL,
             opaque: true,
+            shows: Shows::Always,
         },
         view_box,
         &mut false,
@@ -1674,6 +1747,8 @@ pub(crate) struct DrawnShape {
     pub(crate) order: usize,
     /// Innermost part drawing it, absent outside parts.
     pub(crate) part: Option<String>,
+    /// State group it is drawn in, absent when it shows in every state.
+    pub(crate) state: Option<String>,
     /// Map from its own units, inside its own `transform`, to asset units.
     pub(crate) transform: Affine,
     /// Whether its inside is painted.
@@ -1684,13 +1759,21 @@ pub(crate) struct DrawnShape {
     pub(crate) runs: Vec<(Vec<Point>, bool)>,
 }
 
+impl DrawnShape {
+    /// Whether it shows while its drawing shows `state`.
+    pub(crate) fn shows_in(&self, state: &str) -> bool {
+        self.state.as_deref().is_none_or(|own| own == state)
+    }
+}
+
 /// Painted shapes of `root`, a drawing as [`Asset::render`] gives it, in document order,
-/// skipping definitions and what is not displayed.
+/// skipping definitions, what is not displayed and what shows in no state.
 pub(crate) fn drawn_shapes(root: &Element) -> Vec<DrawnShape> {
     struct Around<'a> {
         transform: Affine,
         paint: Paint,
         part: Option<&'a str>,
+        shows: Shows<'a>,
     }
     fn walk<'e>(
         element: &'e Element,
@@ -1708,14 +1791,17 @@ pub(crate) fn drawn_shapes(root: &Element) -> Vec<DrawnShape> {
                 .id()
                 .and_then(|id| id.strip_prefix("part-"))
                 .or(around.part),
+            shows: around.shows.within(element),
         };
         if SHAPES.contains(&element.name.as_str()) {
             let filled = inner.paint.fill && element.name != "line";
-            if inner.paint.visible && (filled || inner.paint.stroke) {
+            if inner.shows != Shows::Never && inner.paint.visible && (filled || inner.paint.stroke)
+            {
                 let tolerance = FLATTENING / libm::fmaximum_num(inner.transform.stretch(), 1e-9);
                 shapes.push(DrawnShape {
                     order: *count,
                     part: inner.part.map(str::to_owned),
+                    state: inner.shows.state().map(str::to_owned),
                     transform: inner.transform,
                     filled,
                     stroke: if inner.paint.stroke {
@@ -1737,6 +1823,7 @@ pub(crate) fn drawn_shapes(root: &Element) -> Vec<DrawnShape> {
         transform: Affine::default(),
         paint: Paint::INITIAL,
         part: None,
+        shows: Shows::Always,
     };
     walk(root, &around, &mut 0, &mut shapes);
     shapes
@@ -2140,6 +2227,7 @@ fn painted_hulls(root: &Element, view_box: Rect) -> Vec<PaintedHull> {
         Around {
             transform: Affine::default(),
             part: None,
+            shows: Shows::Always,
             paint: Paint::INITIAL,
             clips: &[],
         },
@@ -2178,6 +2266,7 @@ struct Around<'a> {
     /// Map from the element's parent units to asset units.
     transform: Affine,
     part: Option<&'a str>,
+    shows: Shows<'a>,
     paint: Paint,
     clips: &'a [Arc<[PaintedHull]>],
 }
@@ -2193,11 +2282,16 @@ impl Painter<'_> {
         if skips_geometry(element) || property(element, "display") == Some("none") {
             return;
         }
+        let shows = around.shows.within(element);
+        if shows == Shows::Never {
+            return;
+        }
         let transform = around.transform.then(&local_transform(element));
         let part = element
             .id()
             .and_then(|name| name.strip_prefix("part-"))
             .or(around.part);
+        let drawn_in = (part, shows.state());
         let paint = around.paint.inherited(element);
         let own: Vec<Arc<[PaintedHull]>> = ["clip-path", "mask"]
             .into_iter()
@@ -2233,7 +2327,7 @@ impl Painter<'_> {
             };
             add_hull(
                 groups,
-                part,
+                drawn_in,
                 stroke,
                 None,
                 &clips,
@@ -2244,7 +2338,7 @@ impl Painter<'_> {
                     for (origin, points) in path.extents(paint) {
                         add_hull(
                             groups,
-                            part,
+                            drawn_in,
                             Ellipse::POINT,
                             Some(transform.apply(origin)),
                             &clips,
@@ -2257,6 +2351,7 @@ impl Painter<'_> {
         let around = Around {
             transform,
             part,
+            shows,
             paint,
             clips: &clips,
         };
@@ -2304,6 +2399,7 @@ impl Painter<'_> {
             let around = Around {
                 transform,
                 part,
+                shows: Shows::Always,
                 paint,
                 clips: &[],
             };
@@ -2316,7 +2412,7 @@ impl Painter<'_> {
             for child in source.elements() {
                 shape_points(child, transform, self.view_box, &mut points);
             }
-            add_hull(&mut groups, part, Ellipse::POINT, None, &[], points);
+            add_hull(&mut groups, (part, None), Ellipse::POINT, None, &[], points);
         }
         hull_each(&mut groups);
         Some(groups.into())
@@ -2353,9 +2449,11 @@ pub(crate) fn shape_hull(shape: &Element, view_box: Rect) -> Vec<Point> {
     points
 }
 
+/// Adds `points` to the hull of `groups` drawn in the same part and state with the same stroke and
+/// clips, or to a new one.
 fn add_hull(
     groups: &mut Vec<PaintedHull>,
-    part: Option<&str>,
+    (part, state): (Option<&str>, Option<&str>),
     stroke: Ellipse,
     stroke_origin: Option<Point>,
     clips: &[Arc<[PaintedHull]>],
@@ -2369,6 +2467,7 @@ fn add_hull(
         .iter()
         .position(|group| {
             group.part.as_deref() == part
+                && group.state.as_deref() == state
                 && group.stroke == stroke
                 && group.stroke_origin == stroke_origin
                 && group.clips.len() == clips.len()
@@ -2381,6 +2480,7 @@ fn add_hull(
         .unwrap_or_else(|| {
             groups.push(PaintedHull {
                 part: part.map(str::to_owned),
+                state: state.map(str::to_owned),
                 points: Vec::new(),
                 stroke,
                 stroke_origin,

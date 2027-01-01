@@ -175,11 +175,25 @@ pub(crate) struct Mark {
     /// Innermost part holding it, whose painted outline is the body it lies on, the drawing
     /// outside parts when absent.
     pub(crate) part: Option<String>,
+    /// State group holding it, absent when it shows in every state.
+    pub(crate) state: Option<String>,
     /// Map from the units inside the group to asset units.
     pub(crate) to_asset: Affine,
     pub(crate) shapes: Vec<MarkShape>,
-    /// Convex outline in asset units of the body it lies on.
+    /// How it lies on its body in each state that body paints something in.
+    lying: Vec<Lying>,
+}
+
+/// How a mark lies on the outline its body paints in one state.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Lying {
+    /// The state, absent when the body paints the same in every state.
+    state: Option<String>,
+    /// Convex outline in asset units of the body.
     pub(crate) hull: Hull,
+    /// For each corner of each shape of the mark, how far along the outline it lies from the
+    /// stretch the mark faces, and how deep inside the outline.
+    slid: Vec<Vec<(f64, f64)>>,
 }
 
 /// One shape of a mark.
@@ -190,22 +204,18 @@ pub(crate) struct MarkShape {
     pub(crate) contours: Vec<Contour>,
     /// Corners in the units inside the mark's group.
     pub(crate) corners: Vec<Point>,
-    /// For each corner, how far along the body's outline it lies from the stretch the mark
-    /// faces, and how deep inside the outline.
-    pub(crate) slid: Vec<(f64, f64)>,
 }
 
-impl Mark {
-    /// Corners in asset units of each shape, the mark facing the point `along` the outline
+impl Lying {
+    /// Corners in asset units of each shape of the mark facing the point `along` the outline
     /// `hull` gives.
     pub(crate) fn placed<'mark>(
         &'mark self,
         hull: &'mark Hull,
         along: f64,
     ) -> impl Iterator<Item = Vec<Point>> + 'mark {
-        self.shapes.iter().map(move |shape| {
-            shape
-                .slid
+        self.slid.iter().map(move |corners| {
+            corners
                 .iter()
                 .map(|&(offset, inset)| {
                     let (point, normal) = hull.at(along + offset);
@@ -213,6 +223,16 @@ impl Mark {
                 })
                 .collect()
         })
+    }
+}
+
+impl Mark {
+    /// How it lies on its body while the drawing shows `state`, `None` when the body then paints
+    /// nothing.
+    pub(crate) fn lying(&self, state: &str) -> Option<&Lying> {
+        self.lying
+            .iter()
+            .find(|lying| lying.state.as_deref().is_none_or(|own| own == state))
     }
 
     /// The mark as taken out of a drawing `ratio` times as large, its strokes included.
@@ -233,6 +253,7 @@ impl Mark {
             id: self.id.clone(),
             kind: self.kind,
             part: self.part.clone(),
+            state: self.state.clone(),
             to_asset: Affine::scale(ratio, ratio).then(&self.to_asset),
             shapes: shapes.collect(),
         }
@@ -310,15 +331,17 @@ pub(crate) struct Taken {
     pub(crate) id: String,
     pub(crate) kind: MarkKind,
     pub(crate) part: Option<String>,
+    /// State group holding it, absent when it shows in every state.
+    pub(crate) state: Option<String>,
     pub(crate) to_asset: Affine,
     /// Each shape in the units inside the group.
     pub(crate) shapes: Vec<Painted>,
 }
 
 impl Taken {
-    /// The mark lying on the body whose painted outline holds `outline`.
-    pub(crate) fn on(self, outline: Vec<Point>) -> Option<Mark> {
-        let hull = Hull::new(outline)?;
+    /// The mark lying on the body whose painted outline holds each of `outlines` in the state it
+    /// comes with, or in every state, `None` when no outline encloses an area.
+    pub(crate) fn on(self, outlines: Vec<(Option<String>, Vec<Point>)>) -> Option<Mark> {
         let mapped: Vec<Vec<Point>> = self
             .shapes
             .iter()
@@ -339,13 +362,37 @@ impl Taken {
             .fold(Point::default(), |sum, point| {
                 Point::new(sum.x + point.x / count, sum.y + point.y / count)
             });
-        let reference = hull.locate(centre).0;
-        let half = hull.length() / 2.0;
+        let lying: Vec<Lying> = outlines
+            .into_iter()
+            .filter_map(|(state, outline)| {
+                let hull = Hull::new(outline)?;
+                let reference = hull.locate(centre).0;
+                let half = hull.length() / 2.0;
+                let slid = mapped
+                    .iter()
+                    .map(|corners| {
+                        corners
+                            .iter()
+                            .map(|&point| {
+                                let (along, inset) = hull.locate(point);
+                                (
+                                    (along - reference + half).rem_euclid(2.0 * half) - half,
+                                    inset,
+                                )
+                            })
+                            .collect()
+                    })
+                    .collect();
+                Some(Lying { state, hull, slid })
+            })
+            .collect();
+        if lying.is_empty() {
+            return None;
+        }
         let shapes = self
             .shapes
             .into_iter()
-            .zip(mapped)
-            .map(|((paint, runs), mapped)| MarkShape {
+            .map(|(paint, runs)| MarkShape {
                 paint,
                 contours: runs
                     .iter()
@@ -355,25 +402,16 @@ impl Taken {
                     })
                     .collect(),
                 corners: runs.into_iter().flat_map(|(corners, _)| corners).collect(),
-                slid: mapped
-                    .into_iter()
-                    .map(|point| {
-                        let (along, inset) = hull.locate(point);
-                        (
-                            (along - reference + half).rem_euclid(2.0 * half) - half,
-                            inset,
-                        )
-                    })
-                    .collect(),
             })
             .collect();
         Some(Mark {
             id: self.id,
             kind: self.kind,
             part: self.part,
+            state: self.state,
             to_asset: self.to_asset,
             shapes,
-            hull,
+            lying,
         })
     }
 }
