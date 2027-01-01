@@ -425,36 +425,81 @@ fn clip(polygon: &[Point], normal: Point, level: f64) -> Vec<Point> {
     kept
 }
 
-/// Area beyond `level`, summing the closing side first.
-fn clipped_area(polygon: &[Point], normal: Point, level: f64) -> f64 {
-    let points = || {
-        polygon.iter().enumerate().flat_map(|(index, &point)| {
-            let previous = polygon[(index + polygon.len() - 1) % polygon.len()];
-            let (previous_side, side) = (dot(previous, normal) - level, dot(point, normal) - level);
-            let crossing = ((previous_side >= 0.0) != (side >= 0.0)).then(|| {
-                let fraction = previous_side / (previous_side - side);
-                Point::new(
-                    previous.x + (point.x - previous.x) * fraction,
-                    previous.y + (point.y - previous.y) * fraction,
-                )
+/// Twice the signed area of the triangle the origin spans with the side from `previous` to
+/// `point`.
+fn cross(previous: Point, point: Point) -> f64 {
+    previous.x * point.y - point.x * previous.y
+}
+
+/// A polygon with the depth of its corners along a normal, for its areas beyond many levels.
+struct Sounded {
+    corners: Vec<Sounding>,
+}
+
+/// A corner of a sounded polygon, with the side that ends at it.
+struct Sounding {
+    corner: Point,
+    depth: f64,
+    cross: f64,
+}
+
+impl Sounded {
+    fn new(polygon: &[Point], normal: Point) -> Self {
+        Self {
+            corners: sides(polygon)
+                .map(|(previous, corner)| Sounding {
+                    corner,
+                    depth: dot(corner, normal),
+                    cross: cross(previous, corner),
+                })
+                .collect(),
+        }
+    }
+
+    /// Area where the depth is at least `level`, bit for bit that of the polygon `clip` keeps.
+    fn beyond(&self, level: f64) -> f64 {
+        let crossing = |from: &Sounding, to: &Sounding| {
+            let (from_side, to_side) = (from.depth - level, to.depth - level);
+            between(from.corner, to.corner, from_side / (from_side - to_side))
+        };
+        let Some(deep) = self
+            .corners
+            .iter()
+            .rposition(|sounding| sounding.depth >= level)
+        else {
+            return 0.0;
+        };
+        let mut kept = self
+            .corners
+            .get(deep + 1)
+            .map_or(self.corners[deep].corner, |next| {
+                crossing(&self.corners[deep], next)
             });
-            [crossing, (side >= 0.0).then_some(point)]
-                .into_iter()
-                .flatten()
-        })
-    };
-    let Some(mut previous) = points().next_back() else {
-        return 0.0;
-    };
-    points()
-        .map(|point| {
-            let cross = previous.x * point.y - point.x * previous.y;
-            previous = point;
-            cross
-        })
-        .sum::<f64>()
-        .abs()
-        / 2.0
+        let mut previous = &self.corners[self.corners.len() - 1];
+        let mut twice = 0.0;
+        for sounding in &self.corners {
+            match (previous.depth >= level, sounding.depth >= level) {
+                (true, true) => {
+                    twice += sounding.cross;
+                    kept = sounding.corner;
+                }
+                (true, false) => {
+                    let out = crossing(previous, sounding);
+                    twice += cross(kept, out);
+                    kept = out;
+                }
+                (false, true) => {
+                    let into = crossing(previous, sounding);
+                    twice += cross(kept, into);
+                    twice += cross(into, sounding.corner);
+                    kept = sounding.corner;
+                }
+                (false, false) => {}
+            }
+            previous = sounding;
+        }
+        twice.abs() / 2.0
+    }
 }
 
 /// The inside of a container, a polygon in the units of the liquid drawn in it.
@@ -478,7 +523,7 @@ impl Vessel {
 
     /// Area of the inside lying where `point · normal` is at least `level`.
     fn area_beyond(&self, normal: Point, level: f64) -> f64 {
-        clipped_area(&self.outline, normal, level)
+        Sounded::new(&self.outline, normal).beyond(level)
     }
 
     /// Area of the inside lying where `point · normal` is at least `level` for both pairs.
@@ -529,16 +574,22 @@ impl Vessel {
     /// `displaced`, which lie inside it and apart.
     fn level(&self, normal: Point, amount: f64, displaced: &[Vec<Point>]) -> f64 {
         let (mut low, mut high) = extent(self.outline.iter().copied(), normal);
+        let outline = Sounded::new(&self.outline, normal);
+        let displaced: Vec<Sounded> = displaced
+            .iter()
+            .map(|piece| Sounded::new(piece, normal))
+            .collect();
         for _ in 0..60 {
             let middle = f64::midpoint(low, high);
-            let taken: f64 = displaced
-                .iter()
-                .map(|piece| clipped_area(piece, normal, middle))
-                .sum();
-            if self.area_beyond(normal, middle) - taken > amount {
+            let last = middle <= low || middle >= high;
+            let taken: f64 = displaced.iter().map(|piece| piece.beyond(middle)).sum();
+            if outline.beyond(middle) - taken > amount {
                 low = middle;
             } else {
                 high = middle;
+            }
+            if last {
+                break;
             }
         }
         f64::midpoint(low, high)
@@ -2372,7 +2423,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn streamed_clipped_area_keeps_shoelace_bits() {
+    fn area_beyond_a_level_keeps_shoelace_bits() {
         let mut polygon = [
             Point::new(-7.3, -2.1),
             Point::new(31.7, -2.1),
@@ -2382,11 +2433,12 @@ mod tests {
         for _ in 0..2 {
             for count in 0..=polygon.len() {
                 for normal in [Point::new(0.0, 1.0), Point::new(-0.31, 0.73)] {
-                    for step in -100..100 {
-                        let level = f64::from(step) / 3.7;
-                        let points = &polygon[..count];
+                    let points = &polygon[..count];
+                    let sounded = Sounded::new(points, normal);
+                    let corners = points.iter().map(|&corner| dot(corner, normal));
+                    for level in (-100..100).map(|step| f64::from(step) / 3.7).chain(corners) {
                         assert_eq!(
-                            clipped_area(points, normal, level).to_bits(),
+                            sounded.beyond(level).to_bits(),
                             area(&clip(points, normal, level)).to_bits(),
                         );
                     }
