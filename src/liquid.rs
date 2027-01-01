@@ -3496,6 +3496,50 @@ mod tests {
     }
 
     #[test]
+    fn a_liquid_turning_twice_keeps_the_paint_mixed_into_it() {
+        let vessel = tank();
+        let liquid = Liquid {
+            mixed: vec![Mixed {
+                paint: "role:ink".to_owned(),
+                share: 0.25,
+            }],
+            ..Liquid::default()
+        };
+        let repaints = [(0.1, "role:blue"), (0.3, "role:red")].map(|(time, paint)| Repaint {
+            time,
+            fade: 0.1,
+            paint: paint.to_owned(),
+        });
+        let sloshings = flow(
+            &[Sloshed {
+                liquid: &liquid,
+                repaints: &repaints,
+                ..resting(&vessel, None)
+            }],
+            &[0.0, 0.25, 0.5],
+            crate::geom::Rect::new(-1e9, -1e9, 2e9, 2e9),
+        );
+        let sloshing = &sloshings[0];
+        for (mix, turned) in sloshing
+            .mixes
+            .iter()
+            .zip(["role:liquid", "role:blue", "role:red"])
+        {
+            for (paint, share) in sloshing.paints.iter().zip(mix.iter()) {
+                let held = match paint.as_str() {
+                    "role:ink" => 0.25,
+                    paint if paint == turned => 0.75,
+                    _ => 0.0,
+                };
+                assert!((share - held).abs() < 1e-9, "{paint} {share} {turned}");
+            }
+        }
+        assert_eq!(sloshing.mixes.len(), 3);
+        assert_eq!(sloshing.mixed.len(), 1, "{:?}", sloshing.mixed);
+        assert_eq!(sloshing.mixed[0].paint, "role:ink");
+    }
+
+    #[test]
     fn a_vessel_succeeding_another_as_it_turns_holds_only_the_new_paint() {
         let vessel = tank();
         let repaints = [Repaint {

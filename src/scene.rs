@@ -5965,13 +5965,13 @@ impl<'a> Compositor<'a> {
             &Default::default(),
         );
         let part = drawing.find(&format!("part-{LIQUID_PART}"));
-        let fill = |hidden: &[String]| {
-            let shapes = shape_path(part?, hidden);
+        let drawn = |hidden: &[String]| part.map_or_else(Vec::new, |part| shape_path(part, hidden));
+        let fill = |shapes: &[&Element]| {
             let fill = shapes
                 .iter()
                 .rev()
                 .find_map(|element| declared(element, "fill"));
-            (!shapes.is_empty()).then(|| slotted(fill.unwrap_or("black"), &placed.spec.slots))
+            slotted(fill.unwrap_or("black"), &placed.spec.slots)
         };
         let shown_in = |shown: &str| {
             let hidden: Vec<String> = placed
@@ -5982,12 +5982,11 @@ impl<'a> Compositor<'a> {
                 .filter(|state| *state != shown)
                 .map(|state| format!("state-{state}"))
                 .collect();
-            fill(&hidden)
+            let shapes = drawn(&hidden);
+            (!shapes.is_empty()).then(|| fill(&shapes))
         };
         let (initial, changes) = self.shown_states(index);
-        let first = shown_in(initial)
-            .or_else(|| fill(&[]))
-            .unwrap_or_else(|| "black".to_owned());
+        let first = shown_in(initial).unwrap_or_else(|| fill(&drawn(&[])));
         let repaints = changes
             .into_iter()
             .filter_map(|change| {
