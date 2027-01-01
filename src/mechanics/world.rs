@@ -2945,6 +2945,30 @@ mod tests {
         body
     }
 
+    #[test]
+    fn two_contacts_at_one_point_stop_a_body_as_one_does() {
+        let mut falling = resting(Point::default(), false, Vec::new());
+        falling.velocity = Point::new(0.0, -3.0);
+        let bodies = [resting(Point::default(), true, Vec::new()), falling];
+        let contact = Contact {
+            first: 0,
+            second: 1,
+            normal: Point::new(0.0, 1.0),
+            on_first: Point::default(),
+            on_second: Point::default(),
+            arms: (Point::default(), Point::default()),
+            approach: 0.0,
+            pressed: false,
+            paired: true,
+            push: 0.0,
+            grip: 0.0,
+        };
+        let still = |_: &Contact, _: f64| (0.0, 0.0);
+        let one = pressed_apart(&[contact], &bodies, still);
+        assert_eq!(one, [3.0, 0.0]);
+        assert_eq!(pressed_apart(&[contact; 2], &bodies, still), one);
+    }
+
     /// An inside of a bottle open along its top from (4, 0) to (6, 0), a neck widening into a body.
     fn bottle() -> Vec<Point> {
         [
