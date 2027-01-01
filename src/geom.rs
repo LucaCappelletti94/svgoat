@@ -449,20 +449,32 @@ pub(crate) fn clip_convex_into(
         let Some(&first) = spare.first() else {
             return;
         };
-        let mut here = side(first);
-        for (current, next) in edges(spare) {
+        let crossing = |current: Point, next: Point, here: f64, there: f64| {
+            let fraction = here / (here - there);
+            Point::new(
+                current.x + fraction * (next.x - current.x),
+                current.y + fraction * (next.y - current.y),
+            )
+        };
+        let opening = side(first);
+        // Where the corners lying inside since the last crossing start, and the corner before.
+        let (mut from, mut current, mut here) = (0, first, opening);
+        for (place, &next) in spare.iter().enumerate().skip(1) {
             let there = side(next);
-            if here >= 0.0 {
-                region.push(current);
-            }
             if (here >= 0.0) != (there >= 0.0) {
-                let fraction = here / (here - there);
-                region.push(Point::new(
-                    current.x + fraction * (next.x - current.x),
-                    current.y + fraction * (next.y - current.y),
-                ));
+                if here >= 0.0 {
+                    region.extend_from_slice(&spare[from..place]);
+                }
+                region.push(crossing(current, next, here, there));
+                from = place;
             }
-            here = there;
+            (current, here) = (next, there);
+        }
+        if here >= 0.0 {
+            region.extend_from_slice(&spare[from..]);
+        }
+        if (here >= 0.0) != (opening >= 0.0) {
+            region.push(crossing(current, first, here, opening));
         }
     }
 }
