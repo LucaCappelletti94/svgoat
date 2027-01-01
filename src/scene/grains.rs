@@ -117,6 +117,7 @@ enum Held {
 }
 
 /// A mass whose grains the world steps.
+#[derive(Clone)]
 pub(super) struct Seeded {
     pub(super) mass: usize,
     /// Its grains among the grains of the world, in their order in the mass.
