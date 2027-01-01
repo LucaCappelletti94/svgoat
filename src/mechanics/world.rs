@@ -16,13 +16,31 @@ pub(crate) use grains::{Absorption, Grain, Granular};
 pub(crate) use press::Press;
 
 /// Substeps in one frame of the world.
-const SUBSTEPS: u32 = 64;
+const SUBSTEPS: u32 = 14;
 
 /// Distance in scene units by which two bodies are looked at as maybe touching.
 const MARGIN: f64 = 2.0;
 
-/// Speed in scene units per second at which bodies overlapping as a substep starts are pushed apart.
+/// Speed in scene units per second at which overlapping bodies are pushed apart at most.
 const PUSH_OUT: f64 = 100.0;
+
+/// Speed in scene units per second at which overlapping bodies are pushed apart at least, until
+/// they only touch.
+const LEAST_PUSH_OUT: f64 = 1.0;
+
+/// Gap in scene units two bodies may close over a frame beside what their speeds as it starts
+/// close.
+const CLOSING: f64 = 0.2;
+
+/// Times a soft contact would swing back in a substep were it not damped.
+const SWINGS_PER_SUBSTEP: f64 = 0.25;
+
+/// Damping of a soft contact as a multiple of what keeps it from swinging.
+const CONTACT_DAMPING: f64 = 10.0;
+
+/// Distance in scene units a touching point may move over a body between two frames and still be
+/// the same contact.
+const SAME_CONTACT: f64 = 1.0;
 
 /// Depth in scene units below which bodies drawn into each other count as touching.
 const TOUCHING: f64 = 1e-9;
@@ -131,7 +149,7 @@ pub(crate) struct Body {
     pub(crate) friction: f64,
     /// Share of the speed along a contact it parts at.
     pub(crate) restitution: f64,
-    /// Speed gravity and wind gave it over this substep.
+    /// Speed gravity and wind give it per second over this substep.
     gained: f64,
     /// Drawn area in square scene units, what wind pushes on.
     pub(crate) area: f64,
@@ -221,22 +239,34 @@ impl Body {
         self.placing.angle += cross(offset, impulse) * self.inverse_inertia();
     }
 
-    /// Moves it by the impulse `impulse` at `offset` from its centre of mass where it is now and
-    /// where it was as the substep began alike, so the move leaves its speed as it was.
-    fn shift(&mut self, offset: Point, impulse: Point) {
-        let before = self.placing;
-        self.push(offset, impulse);
-        self.previous.position = plus(
-            self.previous.position,
-            minus(self.placing.position, before.position),
-        );
-        self.previous.angle += self.placing.angle - before.angle;
-    }
-
     /// Changes its velocity by the impulse `impulse` at `offset` from its centre of mass.
     pub(crate) fn kick(&mut self, offset: Point, impulse: Point) {
         self.velocity = plus(self.velocity, scaled(impulse, self.inverse_mass()));
         self.spin += cross(offset, impulse) * self.inverse_inertia();
+    }
+
+    /// Where its keys place it at `progress` through frame `frame`, when it follows keys.
+    fn keyed_at(&self, frame: usize, progress: f64) -> Option<Placing> {
+        let keyed = self.keyed.as_ref()?;
+        let (from, to) = (keyed[frame], keyed[(frame + 1).min(keyed.len() - 1)]);
+        Some(Placing {
+            position: plus(
+                from.position,
+                scaled(minus(to.position, from.position), progress),
+            ),
+            angle: from.angle + (to.angle - from.angle) * progress,
+        })
+    }
+
+    /// Moves at the speed that takes it from where the substep of `step` seconds began to `next`.
+    fn follow(&mut self, next: Placing, step: f64) {
+        self.velocity = scaled(minus(next.position, self.previous.position), 1.0 / step);
+        self.spin = (next.angle - self.previous.angle) / step;
+    }
+
+    /// How far any point of it may move over `length` seconds.
+    fn swept(&self, length: f64) -> f64 {
+        (self::length(self.velocity) + self.spin.abs() * self.reach) * length
     }
 
     /// Velocity of the point `offset` from its centre of mass.
@@ -445,6 +475,27 @@ fn beyond(corners: &[Point], opening: usize, point: Point) -> Option<(Point, f64
     }
     let (wall, depth) = nearest_wall(corners, opening, point)?;
     (depth > 1e-9).then_some((wall, depth))
+}
+
+/// Nearest point of each wall of the polygon `corners`, every side but `opening`, that `point`
+/// inside it may reach by moving `margin`, each with the unit normal pushing it off that wall, or
+/// of the nearest wall alone when it lies outside.
+fn walls_near(corners: &[Point], opening: usize, point: Point, margin: f64) -> Vec<(Point, Point)> {
+    if let Some((wall, depth)) = beyond(corners, opening, point) {
+        return vec![(wall, scaled(minus(wall, point), 1.0 / depth))];
+    }
+    let turn = signed_area(corners).signum();
+    (0..corners.len())
+        .filter(|&side| side != opening)
+        .filter_map(|side| {
+            let (start, end, inward) = inward_side(corners, side, turn);
+            let (along, past) = (minus(end, start), minus(point, start));
+            let depth = dot(past, inward);
+            let over = (0.0..=dot(along, along)).contains(&dot(past, along));
+            (over && (0.0..=margin).contains(&depth))
+                .then(|| (minus(point, scaled(inward, depth)), inward))
+        })
+        .collect()
 }
 
 /// What of the convex polygon `polygon` lies on the side of the line through `origin` that
@@ -685,13 +736,110 @@ struct Contact {
     on_first: Point,
     /// Where the second body touches, as an offset from its centre of mass as drawn.
     on_second: Point,
-    /// How far the touching points had passed each other along the normal when found.
-    depth: f64,
-    /// Speed at which the touching points moved apart along the normal when found, negative as
-    /// they close.
+    /// Offsets of the two touching points from each centre of mass as the frame starts. Every
+    /// impulse of the frame acts there, so one taken back leaves no spin.
+    arms: (Point, Point),
+    /// Least speed at which the touching points moved apart along the normal before they pressed
+    /// this frame, negative as they close.
     approach: f64,
-    /// Push applied along the normal in this substep against how far they moved into each other.
+    /// Whether the two pressed this frame.
+    pressed: bool,
+    /// Whether it is solved at once with the contact after it, the other end of the same side.
+    paired: bool,
+    /// Impulse along the normal in the last substep.
     push: f64,
+    /// Impulse across the normal in the last substep.
+    grip: f64,
+}
+
+/// The contacts solved at once, one or the two ends of a side.
+fn sides_mut(contacts: &mut [Contact]) -> impl Iterator<Item = &mut [Contact]> {
+    let mut inner = false;
+    contacts.chunk_by_mut(move |one, _| {
+        inner = one.paired && !inner;
+        inner
+    })
+}
+
+/// Impulse along the normal of each contact of `side`, from none up, that leaves it parting no
+/// slower than it has to. `wanted` gives for a contact and its generalised inverse mass the speed
+/// at which it may close, and the speed by which it yields per impulse.
+fn pressed_apart(
+    side: &[Contact],
+    bodies: &[Body],
+    wanted: impl Fn(&Contact, f64) -> (f64, f64),
+) -> [f64; 2] {
+    let normal = side[0].normal;
+    let (one, other) = (&bodies[side[0].first], &bodies[side[0].second]);
+    let arms: [(f64, f64); 2] = std::array::from_fn(|place| {
+        side.get(place).map_or((0.0, 0.0), |contact| {
+            let (on_first, on_second) = contact.arms;
+            (cross(on_first, normal), cross(on_second, normal))
+        })
+    });
+    let shared = |first: usize, second: usize| {
+        one.inverse_mass()
+            + other.inverse_mass()
+            + arms[first].0 * arms[second].0 * one.inverse_inertia()
+            + arms[first].1 * arms[second].1 * other.inverse_inertia()
+    };
+    let between = shared(0, 1);
+    let [near, far] = std::array::from_fn(|place| {
+        side.get(place).map_or((0.0, 0.0), |contact| {
+            let weight = shared(place, place);
+            let (closing, yielding) = wanted(contact, weight);
+            let speed = dot(contact.closing(bodies), normal);
+            let partner = side.get(1 - place).map_or(0.0, |partner| partner.push);
+            let unpressed = speed + closing - weight * contact.push - between * partner;
+            (weight + yielding, unpressed)
+        })
+    });
+    let alone = |(weight, speed): (f64, f64)| {
+        if weight > 0.0 {
+            libm::fmaximum_num(-speed / weight, 0.0)
+        } else {
+            0.0
+        }
+    };
+    if side.len() == 1 {
+        return [alone(near), 0.0];
+    }
+    let determinant = near.0 * far.0 - between * between;
+    if determinant > 1e-12 * near.0 * far.0 {
+        let both = [
+            (between * far.1 - far.0 * near.1) / determinant,
+            (between * near.1 - near.0 * far.1) / determinant,
+        ];
+        if both[0] >= 0.0 && both[1] >= 0.0 {
+            return both;
+        }
+    }
+    let first = alone(near);
+    if far.1 + between * first >= 0.0 {
+        return [first, 0.0];
+    }
+    [0.0, alone(far)]
+}
+
+/// How a soft contact answers the overlap it finds over a substep.
+#[derive(Debug, Clone, Copy)]
+struct Softness {
+    /// Share of the overlap per second it pushes out.
+    rate: f64,
+    /// Share of its generalised inverse mass by which it yields to the impulse it holds.
+    yielding: f64,
+}
+
+impl Softness {
+    /// The stiffest contact stable over substeps of `step` seconds.
+    fn new(step: f64) -> Self {
+        let turn = 2.0 * PI * SWINGS_PER_SUBSTEP;
+        let damped = 2.0 * CONTACT_DAMPING + turn;
+        Self {
+            rate: turn / step / damped,
+            yielding: 1.0 / (turn * damped),
+        }
+    }
 }
 
 impl Contact {
@@ -706,41 +854,58 @@ impl Contact {
         let drawn = |body: &Body, point: Point| {
             turned(minus(point, body.placing.position), -body.placing.angle)
         };
-        let (one, other) = (&bodies[first], &bodies[second]);
-        let relative = minus(
-            other.velocity_at(minus(on_second, other.placing.position)),
-            one.velocity_at(minus(on_first, one.placing.position)),
-        );
         Self {
             first,
             second,
             normal,
-            on_first: drawn(one, on_first),
-            on_second: drawn(other, on_second),
-            depth: dot(minus(on_first, on_second), normal),
-            approach: dot(relative, normal),
+            on_first: drawn(&bodies[first], on_first),
+            on_second: drawn(&bodies[second], on_second),
+            arms: (
+                minus(on_first, bodies[first].placing.position),
+                minus(on_second, bodies[second].placing.position),
+            ),
+            approach: f64::INFINITY,
+            pressed: false,
+            paired: false,
             push: 0.0,
+            grip: 0.0,
         }
     }
 
-    /// Offsets of the touching points from each centre of mass as the bodies are turned now.
-    fn offsets(&self, bodies: &[Body]) -> (Point, Point) {
-        (
-            turned(self.on_first, bodies[self.first].placing.angle),
-            turned(self.on_second, bodies[self.second].placing.angle),
+    /// Whether `other`, found a frame before, is this contact.
+    fn continues(&self, other: &Self) -> bool {
+        let near = |one: Point, two: Point| length(minus(one, two)) < SAME_CONTACT;
+        (self.first, self.second) == (other.first, other.second)
+            && (near(self.on_first, other.on_first) || near(self.on_second, other.on_second))
+            && dot(self.normal, other.normal) > 0.9
+    }
+
+    /// Gap along the normal between the touching points as the bodies lie now, negative as they
+    /// overlap.
+    fn gap(&self, bodies: &[Body]) -> f64 {
+        dot(
+            minus(
+                bodies[self.second].placing.apply(self.on_second),
+                bodies[self.first].placing.apply(self.on_first),
+            ),
+            self.normal,
         )
     }
 
-    /// How far the touching point of the second body has moved from that of the first since the
-    /// substep began.
-    fn slid(&self, bodies: &[Body]) -> Point {
-        let moved = |body: &Body, drawn: Point| {
-            minus(body.placing.apply(drawn), body.previous.apply(drawn))
-        };
+    /// Velocity of the touching point of the second body against that of the first.
+    fn closing(&self, bodies: &[Body]) -> Point {
         minus(
-            moved(&bodies[self.second], self.on_second),
-            moved(&bodies[self.first], self.on_first),
+            bodies[self.second].velocity_at(self.arms.1),
+            bodies[self.first].velocity_at(self.arms.0),
         )
+    }
+
+    /// Kicks the two apart by `push` along the normal and `grip` across it.
+    fn kick(&self, bodies: &mut [Body], push: f64, grip: f64) {
+        let across = Point::new(-self.normal.y, self.normal.x);
+        let impulse = plus(scaled(self.normal, push), scaled(across, grip));
+        bodies[self.second].kick(self.arms.1, impulse);
+        bodies[self.first].kick(self.arms.0, scaled(impulse, -1.0));
     }
 }
 
@@ -805,12 +970,12 @@ impl Bounds {
         }
     }
 
-    /// Whether the two overlap or touch.
-    fn meets(self, other: Self) -> bool {
-        self.low.x <= other.high.x
-            && other.low.x <= self.high.x
-            && self.low.y <= other.high.y
-            && other.low.y <= self.high.y
+    /// Whether the two lie within `margin` of each other along both axes.
+    fn meets(self, other: Self, margin: f64) -> bool {
+        self.low.x <= other.high.x + margin
+            && other.low.x <= self.high.x + margin
+            && self.low.y <= other.high.y + margin
+            && other.low.y <= self.high.y + margin
     }
 }
 
@@ -853,6 +1018,8 @@ pub(crate) struct World {
     /// Pairs of bodies drawn overlapping, not touching until they come apart.
     excluded: BTreeSet<(usize, usize)>,
     candidates: Vec<(usize, usize)>,
+    /// Points where bodies may press together over this frame.
+    contacts: Vec<Contact>,
     /// Damping of each tree of bodies the active joints hold together, over this frame.
     dampers: Vec<Damper>,
     /// Joints by which a keyed body pulls a point of a tree, solved with the tree, left out of the
@@ -1152,8 +1319,7 @@ impl World {
         if grained {
             self.prepare_grains(time, length);
         }
-        let grain_step = step * f64::from(grains::RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP);
-        let mut hulls = Vec::new();
+        self.contacts = self.contacts(length);
         for substep in 0..SUBSTEPS {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
             self.substep(
@@ -1162,18 +1328,13 @@ impl World {
                 frame,
                 progress,
                 presses,
-                &mut hulls,
             );
-            if grained && (substep + 1) % grains::RIGID_SUBSTEPS_PER_GRAIN_SUBSTEP == 0 {
-                self.grain_substep(
-                    time + step * f64::from(substep + 1) - grain_step,
-                    grain_step,
-                );
-            }
         }
+        self.rebound(length);
         self.leave_containers();
         self.enter_containers(&before);
         if grained {
+            self.settle_grains(time, length);
             self.cross_grains();
         }
     }
@@ -1238,23 +1399,14 @@ impl World {
         frame: usize,
         progress: f64,
         presses: &mut [Press],
-        hulls: &mut Vec<ContactHulls>,
     ) {
         for press in presses.iter_mut() {
             press.press(&mut self.bodies, step);
         }
         for body in &mut self.bodies {
             body.previous = body.placing;
-            if let Some(keyed) = &body.keyed {
-                let (from, to) = (keyed[frame], keyed[(frame + 1).min(keyed.len() - 1)]);
-                body.placing = Placing {
-                    position: plus(
-                        from.position,
-                        scaled(minus(to.position, from.position), progress),
-                    ),
-                    angle: from.angle + (to.angle - from.angle) * progress,
-                };
-                body.gained = 0.0;
+            if let Some(next) = body.keyed_at(frame, progress) {
+                body.follow(next, step);
                 continue;
             }
             let force = wind(
@@ -1264,28 +1416,33 @@ impl World {
                 body.area,
                 Point::new(0.0, body.gravity * body.mass),
             );
-            body.gained = length(force) * step / body.mass;
+            body.gained = length(force) / body.mass;
             body.velocity = plus(body.velocity, scaled(force, step / body.mass));
+        }
+        self.mark_grains();
+        self.gain_grains(time, step);
+        self.meet_grains(time, step);
+        self.meet_contacts();
+        let softness = Some(Softness::new(step));
+        self.solve_grains(step);
+        self.solve_contacts(step, softness);
+        for body in &mut self.bodies {
+            if let Some(next) = body.keyed_at(frame, progress) {
+                body.placing = next;
+                continue;
+            }
             body.placing.position = plus(body.placing.position, scaled(body.velocity, step));
             body.placing.angle += body.spin * step;
         }
         for tree in &mut self.trees {
             tree.solve(&mut self.bodies, &self.joints, step);
         }
-        let mut contacts = self.contacts(hulls);
-        for contact in &contacts {
-            self.record_blow(contact);
-        }
-        for contact in &mut contacts {
-            self.solve_contact(contact, step);
-        }
         for body in &mut self.bodies {
-            body.velocity = scaled(
-                minus(body.placing.position, body.previous.position),
-                1.0 / step,
-            );
-            body.spin = (body.placing.angle - body.previous.angle) / step;
+            body.follow(body.placing, step);
         }
+        self.move_grains(time, step);
+        self.part_grains(step);
+        self.solve_contacts(step, None);
         for damper in &self.dampers {
             damper.damp(&mut self.bodies, &self.joints, step);
         }
@@ -1294,9 +1451,6 @@ impl World {
             self.damp_pull(pull, step);
         }
         self.pulls = pulls;
-        for contact in &contacts {
-            self.rub(contact, step);
-        }
         for joint in &mut self.joints {
             joint.flow = 0.0;
             if !joint.active || !joint.yield_angle.is_finite() {
@@ -1348,14 +1502,8 @@ impl World {
         if !self.bodies[first].breakable && !self.bodies[second].breakable {
             return;
         }
-        let (first_offset, second_offset) = contact.offsets(&self.bodies);
-        let closing = -dot(
-            minus(
-                self.bodies[second].velocity_at(second_offset),
-                self.bodies[first].velocity_at(first_offset),
-            ),
-            contact.normal,
-        );
+        let (first_offset, second_offset) = contact.arms;
+        let closing = -contact.approach;
         let weight = self.bodies[first].weight(first_offset, contact.normal)
             + self.bodies[second].weight(second_offset, contact.normal);
         if closing <= 0.0 || weight <= 0.0 {
@@ -1399,32 +1547,34 @@ impl World {
         }
     }
 
-    /// Points where bodies press together now.
-    fn contacts(&self, hulls: &mut Vec<ContactHulls>) -> Vec<Contact> {
+    /// Points where bodies press together or may over the next `length` seconds, each starting
+    /// from the impulses it bore when found a frame before.
+    fn contacts(&self, length: f64) -> Vec<Contact> {
+        let mut hulls = Vec::new();
         hulls.resize_with(self.bodies.len(), ContactHulls::default);
-        for body in hulls.iter_mut() {
-            body.ready = false;
-        }
         let mut contacts = Vec::new();
         for &(first, second) in &self.candidates {
+            let margin =
+                CLOSING + self.bodies[first].swept(length) + self.bodies[second].swept(length);
             hulls[first].prepare(&self.bodies[first]);
             hulls[second].prepare(&self.bodies[second]);
             let (below, above) = hulls.split_at_mut(second);
             let (one, other) = (&mut below[first], &mut above[0]);
-            if !one.bounds.meets(other.bounds) {
+            if !one.bounds.meets(other.bounds, margin) {
                 continue;
             }
             for hull in &mut one.hulls {
-                if !hull.bounds.meets(other.bounds) {
+                if !hull.bounds.meets(other.bounds, margin) {
                     continue;
                 }
                 for second_hull in &mut other.hulls {
-                    if !hull.bounds.meets(second_hull.bounds) {
+                    if !hull.bounds.meets(second_hull.bounds, margin) {
                         continue;
                     }
                     hull.face();
                     second_hull.face();
-                    if let Some((normal, points)) = manifold(hull, second_hull) {
+                    if let Some((normal, points)) = manifold(hull, second_hull, margin) {
+                        let start = contacts.len();
                         contacts.extend(points.into_iter().map(|(on_first, on_second)| {
                             Contact::new(
                                 &self.bodies,
@@ -1433,6 +1583,7 @@ impl World {
                                 normal,
                             )
                         }));
+                        contacts[start].paired = contacts.len() == start + 2;
                     }
                 }
             }
@@ -1442,109 +1593,157 @@ impl World {
             else {
                 continue;
             };
+            let margin = CLOSING + body.swept(length) + self.bodies[container.body].swept(length);
             let (corners, (mouth, _, inward)) = container.placed(&self.bodies);
             hulls[index].prepare(body);
-            for point in hulls[index]
-                .hulls
-                .iter()
-                .flat_map(|hull| hull.corners.iter().copied())
-                .filter(|&point| dot(minus(point, mouth), inward) > 0.0)
-            {
-                if let Some((wall, depth)) = beyond(&corners, container.opening, point) {
-                    contacts.push(Contact::new(
-                        &self.bodies,
-                        (container.body, wall),
-                        (index, point),
-                        scaled(minus(wall, point), 1.0 / depth),
+            for hull in &hulls[index].hulls {
+                let mut met: Vec<(Point, Point, Point)> = hull
+                    .corners
+                    .iter()
+                    .filter(|&&point| dot(minus(point, mouth), inward) > 0.0)
+                    .flat_map(|&point| {
+                        walls_near(&corners, container.opening, point, margin)
+                            .into_iter()
+                            .map(move |(wall, normal)| (normal, wall, point))
+                    })
+                    .collect();
+                let gap = |&(normal, wall, point): &(Point, Point, Point)| {
+                    dot(minus(point, wall), normal)
+                };
+                met.sort_by(|one, other| {
+                    (one.0.x.total_cmp(&other.0.x)).then(one.0.y.total_cmp(&other.0.y))
+                });
+                for wall in met.chunk_by(|one, other| dot(one.0, other.0) > 1.0 - 1e-12) {
+                    // The deepest point and the one furthest from it bear the hull as one pair.
+                    let deepest = *wall
+                        .iter()
+                        .min_by(|one, other| gap(one).total_cmp(&gap(other)))
+                        .expect("a wall is met at a point");
+                    let from = |point: Point| point.distance(deepest.2);
+                    let furthest = wall
+                        .iter()
+                        .copied()
+                        .max_by(|one, other| from(one.2).total_cmp(&from(other.2)))
+                        .filter(|furthest| from(furthest.2) > 0.0);
+                    let start = contacts.len();
+                    contacts.extend([Some(deepest), furthest].into_iter().flatten().map(
+                        |(normal, wall, point)| {
+                            Contact::new(
+                                &self.bodies,
+                                (container.body, wall),
+                                (index, point),
+                                normal,
+                            )
+                        },
                     ));
+                    contacts[start].paired = furthest.is_some();
                 }
+            }
+        }
+        for contact in &mut contacts {
+            if let Some(before) = self
+                .contacts
+                .iter()
+                .find(|before| contact.continues(before))
+            {
+                contact.push = before.push;
+                contact.grip = before.grip;
             }
         }
         contacts
     }
 
-    /// Pushes the two bodies of `contact` apart by as much as they moved into each other over this
-    /// substep of `step` seconds, and further through how far they overlapped as it began by at
-    /// most [`PUSH_OUT`] times `step`, that further push leaving their speeds as they were.
-    fn solve_contact(&mut self, contact: &mut Contact, step: f64) {
-        let (first, second) = (contact.first, contact.second);
-        let pressing = libm::fminimum_num(
-            contact.depth,
-            libm::fmaximum_num(-dot(contact.slid(&self.bodies), contact.normal), 0.0),
-        );
-        let overlap = libm::fminimum_num(contact.depth - pressing, PUSH_OUT * step);
-        let (first_offset, second_offset) = contact.offsets(&self.bodies);
-        let weight = self.bodies[first].weight(first_offset, contact.normal)
-            + self.bodies[second].weight(second_offset, contact.normal);
-        if weight <= 0.0 {
-            return;
+    /// Starts each contact from the impulses it bore over the last substep, noting how fast those
+    /// that have not pressed yet close.
+    fn meet_contacts(&mut self) {
+        for contact in &mut self.contacts {
+            if !contact.pressed {
+                let speed = dot(contact.closing(&self.bodies), contact.normal);
+                contact.approach = libm::fminimum_num(contact.approach, speed);
+            }
         }
-        contact.push = pressing / weight;
-        let (pushed, shifted) = (
-            scaled(contact.normal, contact.push),
-            scaled(contact.normal, overlap / weight),
-        );
-        self.bodies[second].push(second_offset, pushed);
-        self.bodies[first].push(first_offset, scaled(pushed, -1.0));
-        self.bodies[second].shift(second_offset, shifted);
-        self.bodies[first].shift(first_offset, scaled(shifted, -1.0));
-        let slip = contact.slid(&self.bodies);
-        let tangential = minus(slip, scaled(contact.normal, dot(slip, contact.normal)));
-        let distance = length(tangential);
-        let friction =
-            libm::fmaximum_num(self.bodies[first].friction, self.bodies[second].friction);
-        if distance > 1e-12 && distance < friction * pressing {
-            let (first_offset, second_offset) = contact.offsets(&self.bodies);
-            let direction = scaled(tangential, 1.0 / distance);
-            let weight = self.bodies[first].weight(first_offset, direction)
-                + self.bodies[second].weight(second_offset, direction);
-            let impulse = scaled(direction, -distance / weight);
-            self.bodies[second].push(second_offset, impulse);
-            self.bodies[first].push(first_offset, scaled(impulse, -1.0));
+        for contact in &self.contacts {
+            contact.kick(&mut self.bodies, contact.push, contact.grip);
         }
     }
 
-    /// Stops two bodies pressing together from sliding faster than friction lets them, and from
-    /// parting faster than the larger of their restitutions times the speed they met at, when that
-    /// speed is more than twice what gravity and wind gave them over the substep, so what rests
-    /// stays at rest.
-    fn rub(&mut self, contact: &Contact, step: f64) {
-        let (first, second) = (contact.first, contact.second);
-        let (first_offset, second_offset) = contact.offsets(&self.bodies);
-        let relative = minus(
-            self.bodies[second].velocity_at(second_offset),
-            self.bodies[first].velocity_at(first_offset),
-        );
-        let normal_speed = dot(relative, contact.normal);
-        let tangential = minus(relative, scaled(contact.normal, normal_speed));
-        let sliding = length(tangential);
-        let (one, other) = (&self.bodies[first], &self.bodies[second]);
-        let friction = libm::fmaximum_num(one.friction, other.friction);
-        let restitution = libm::fmaximum_num(one.restitution, other.restitution);
-        let parting = if restitution > 0.0 && contact.approach < -2.0 * (one.gained + other.gained)
-        {
-            -restitution * contact.approach
-        } else {
-            0.0
-        };
-        let mut change = scaled(contact.normal, parting - normal_speed);
-        if sliding > 1e-12 {
-            let slowing = libm::fminimum_num(friction * contact.push / step, sliding);
-            change = plus(change, scaled(tangential, -slowing / sliding));
+    /// Stops bodies from closing their gaps within a substep of `step` seconds and from sliding
+    /// faster than friction lets them, pushing overlapping ones apart by `softness` when given.
+    fn solve_contacts(&mut self, step: f64, softness: Option<Softness>) {
+        let mut contacts = std::mem::take(&mut self.contacts);
+        for side in sides_mut(&mut contacts) {
+            let bodies = &mut self.bodies;
+            let pushes = pressed_apart(side, bodies, |contact, weight| {
+                let gap = contact.gap(bodies);
+                match softness {
+                    _ if gap > 0.0 => (gap / step, 0.0),
+                    Some(softness) => (
+                        libm::fmaximum_num(
+                            libm::fminimum_num(softness.rate * gap, -LEAST_PUSH_OUT),
+                            libm::fmaximum_num(gap / step, -PUSH_OUT),
+                        ),
+                        weight * softness.yielding,
+                    ),
+                    None => (0.0, 0.0),
+                }
+            });
+            for (contact, push) in side.iter_mut().zip(pushes) {
+                contact.kick(bodies, push - contact.push, 0.0);
+                contact.push = push;
+                contact.pressed |= push > 0.0;
+            }
+            for contact in side {
+                let (one, other) = (&bodies[contact.first], &bodies[contact.second]);
+                let across = Point::new(-contact.normal.y, contact.normal.x);
+                let weight =
+                    one.weight(contact.arms.0, across) + other.weight(contact.arms.1, across);
+                if weight <= 0.0 {
+                    continue;
+                }
+                let most = libm::fmaximum_num(one.friction, other.friction) * contact.push;
+                let sliding = dot(contact.closing(bodies), across);
+                let grip = (contact.grip - sliding / weight).clamp(-most, most);
+                contact.kick(bodies, 0.0, grip - contact.grip);
+                contact.grip = grip;
+            }
         }
-        let size = length(change);
-        if size <= 1e-12 {
-            return;
+        self.contacts = contacts;
+    }
+
+    /// Has bodies that met over this frame of `length` seconds part at the larger of their
+    /// restitutions times the speed they met at, when that speed is more than twice what gravity
+    /// and wind give them over a frame, so what rests stays at rest, and keeps their blows.
+    fn rebound(&mut self, length: f64) {
+        let mut contacts = std::mem::take(&mut self.contacts);
+        for contact in contacts.iter().filter(|contact| contact.pressed) {
+            self.record_blow(contact);
         }
-        let direction = scaled(change, 1.0 / size);
-        let weight = self.bodies[first].weight(first_offset, direction)
-            + self.bodies[second].weight(second_offset, direction);
-        if weight <= 0.0 {
-            return;
+        for side in sides_mut(&mut contacts) {
+            let (one, other) = (&self.bodies[side[0].first], &self.bodies[side[0].second]);
+            let restitution = libm::fmaximum_num(one.restitution, other.restitution);
+            let resting = -2.0 * (one.gained + other.gained) * length;
+            let met = |contact: &Contact| contact.pressed && contact.approach < resting;
+            if restitution <= 0.0 || !side.iter().any(met) {
+                continue;
+            }
+            let held: Vec<f64> = side.iter().map(|contact| contact.push).collect();
+            for contact in side.iter_mut() {
+                contact.push = 0.0;
+            }
+            let pushes = pressed_apart(side, &self.bodies, |contact, _| {
+                let parting = if met(contact) {
+                    restitution * contact.approach
+                } else {
+                    0.0
+                };
+                (parting, 0.0)
+            });
+            for ((contact, push), held) in side.iter_mut().zip(pushes).zip(held) {
+                contact.kick(&mut self.bodies, push, 0.0);
+                contact.push = held;
+            }
         }
-        let impulse = scaled(direction, size / weight);
-        self.bodies[second].kick(second_offset, impulse);
-        self.bodies[first].kick(first_offset, scaled(impulse, -1.0));
+        self.contacts = contacts;
     }
 
     /// Lets each group out of its container once its centres of mass and its outline all lie back
@@ -1916,6 +2115,62 @@ impl Lie {
     }
 }
 
+/// Share of what the springs change about where a joint ends a substep that pulls it, which
+/// takes no swing away. A lone spring needs a quarter to stay bounded, and one next to pins more.
+const SPRING_CHANGE_SHARE: f64 = 0.5;
+
+/// Share of how far a joint moves over a substep that pulls it, which calms the swings too fast
+/// for the substeps to follow.
+const SPRING_MOVE_SHARE: f64 = 0.1;
+
+/// How the springs of a joint pull over one substep.
+///
+/// A spring pulled only by where it ends the substep loses swing to the length of the step, and
+/// one pulled only by where it starts gains without bound once it is stiff.
+#[derive(Debug, Clone, Copy, Default)]
+struct Spring {
+    /// Gap and turn the springs give by for an impulse.
+    softness: [f64; 2],
+    /// Gap and turn added to those the joint ends the substep with.
+    gap: Point,
+    past: f64,
+}
+
+impl Spring {
+    /// The springs of `joint` over a substep of `step` seconds, its bodies placed where they
+    /// would end it without them.
+    fn of(joint: &Joint, bodies: &[Body], step: f64) -> Self {
+        let taken = SPRING_CHANGE_SHARE + SPRING_MOVE_SHARE;
+        let softness = |compliance: f64| compliance / (step * step * taken);
+        let (starting, ending) = (
+            (1.0 - SPRING_MOVE_SHARE) / taken,
+            -SPRING_CHANGE_SHARE / taken,
+        );
+        let mut spring = Self::default();
+        if joint.linear_compliance > 0.0 {
+            let gap = |place: fn(&Body) -> Placing| {
+                let (parent, child) = (place(&bodies[joint.parent]), place(&bodies[joint.child]));
+                minus(
+                    child.apply(joint.child_anchor),
+                    plus(parent.apply(joint.parent_anchor), joint.offset),
+                )
+            };
+            spring.softness[0] = softness(joint.linear_compliance);
+            spring.gap = plus(
+                scaled(gap(|body| body.previous), starting),
+                scaled(gap(|body| body.placing), ending),
+            );
+        }
+        if joint.compliance > 0.0 && joint.compliance.is_finite() {
+            let before = bodies[joint.child].previous.angle - bodies[joint.parent].previous.angle;
+            spring.softness[1] = softness(joint.compliance);
+            spring.past =
+                starting * (before - joint.set) + ending * (joint.angle(bodies) - joint.set);
+        }
+        spring
+    }
+}
+
 /// Solves of a tree's system in one substep, most.
 const MOST_TREE_PASSES: usize = 64;
 
@@ -1937,6 +2192,7 @@ struct Tree {
     nodes: Vec<(Node, Option<usize>)>,
     shares: Vec<Share>,
     lies: Vec<Lie>,
+    springs: Vec<Spring>,
     mass: f64,
 }
 
@@ -1988,6 +2244,7 @@ impl Tree {
         Self {
             shares: vec![Share::default(); nodes.len()],
             lies: vec![Lie::default(); nodes.len()],
+            springs: vec![Spring::default(); nodes.len()],
             nodes,
             mass,
         }
@@ -2003,12 +2260,17 @@ impl Tree {
                 ..Share::default()
             };
         }
+        for (&(node, _), spring) in self.nodes.iter().zip(&mut self.springs) {
+            if let Node::Joint(joint) | Node::Pull(joint) = node {
+                *spring = Spring::of(&joints[joint], bodies, step);
+            }
+        }
         for pass in 0..MOST_TREE_PASSES {
             let left = self.lie(bodies, joints);
             if pass > 0 && left <= PIN_TOLERANCE {
                 return;
             }
-            self.gather(bodies, joints, step);
+            self.gather(bodies, joints);
             if self.eliminate().is_none() {
                 return;
             }
@@ -2072,9 +2334,8 @@ impl Tree {
         left
     }
 
-    /// Fills the system of the tree as its bodies were last read to lie, over a substep of `step`
-    /// seconds.
-    fn gather(&mut self, bodies: &[Body], joints: &[Joint], step: f64) {
+    /// Fills the system of the tree as its bodies were last read to lie.
+    fn gather(&mut self, bodies: &[Body], joints: &[Joint]) {
         for (place, (&(node, parent), share)) in self.nodes.iter().zip(&mut self.shares).enumerate()
         {
             *share = Share {
@@ -2105,17 +2366,18 @@ impl Tree {
                 ..
             } = self.lies[place];
             let pulled = matches!(node, Node::Pull(_));
+            let spring = self.springs[place];
             let softness = if pulled && joint.linear_compliance == 0.0 {
                 1.0 / self.mass
             } else {
-                joint.linear_compliance / (step * step)
+                spring.softness[0]
             };
             share.diagonal[0][0] = -softness;
             share.diagonal[1][1] = -softness;
-            share.value = [-gap.x, -gap.y, 0.0];
+            share.value = [-gap.x - spring.gap.x, -gap.y - spring.gap.y, 0.0];
             if !pulled {
-                share.diagonal[2][2] = -joint.compliance / (step * step);
-                share.value[2] = -past;
+                share.diagonal[2][2] = -spring.softness[1];
+                share.value[2] = -past - spring.past;
             }
             for (row, value) in share.value.iter_mut().enumerate() {
                 *value += share.diagonal[row][row] * share.impulse[row];
@@ -2344,9 +2606,9 @@ fn normals(polygon: &[Point]) -> impl Iterator<Item = Point> + '_ {
     })
 }
 
-/// Greatest separation of `other` from a side of `polygon`, with that side, or the first positive
-/// one. Any positive separation parts the two, so its size means nothing to a caller.
-fn separation(polygon: &[Point], normals: &[Point], other: &[Point]) -> (f64, usize) {
+/// Greatest separation of `other` from a side of `polygon`, with that side, or the first past
+/// `margin`. Any separation past it parts the two, so its size means nothing to a caller.
+fn separation(polygon: &[Point], normals: &[Point], other: &[Point], margin: f64) -> (f64, usize) {
     let mut best = (f64::NEG_INFINITY, 0);
     for (side, (&corner, &normal)) in polygon.iter().zip(normals).enumerate() {
         let mut least = f64::INFINITY;
@@ -2361,7 +2623,7 @@ fn separation(polygon: &[Point], normals: &[Point], other: &[Point]) -> (f64, us
         }
         if least > best.0 {
             best = (least, side);
-            if least > 0.0 {
+            if least > margin {
                 break;
             }
         }
@@ -2374,15 +2636,16 @@ fn separation(polygon: &[Point], normals: &[Point], other: &[Point]) -> (f64, us
 fn overlapping(first: &[Point], second: &[Point], depth: f64) -> bool {
     first.len() >= 3
         && second.len() >= 3
-        && separation(first, &normals(first).collect::<Vec<_>>(), second).0 < -depth
-        && separation(second, &normals(second).collect::<Vec<_>>(), first).0 < -depth
+        && separation(first, &normals(first).collect::<Vec<_>>(), second, 0.0).0 < -depth
+        && separation(second, &normals(second).collect::<Vec<_>>(), first, 0.0).0 < -depth
 }
 
 /// Unit normal pushing `second` away from `first` and the pairs of points, one on `first` and one
-/// on `second`, where they press together, when two convex polygons overlap.
+/// on `second`, where they press together or lie within `margin`, when two convex polygons do.
 fn manifold(
     first_hull: &PlacedHull,
     second_hull: &PlacedHull,
+    margin: f64,
 ) -> Option<(Point, Vec<(Point, Point)>)> {
     let (first, second) = (
         first_hull.corners.as_slice(),
@@ -2392,12 +2655,12 @@ fn manifold(
         return None;
     }
     let (first_normals, second_normals) = (&first_hull.normals, &second_hull.normals);
-    let (first_gap, first_side) = separation(first, first_normals, second);
-    if first_gap > 0.0 {
+    let (first_gap, first_side) = separation(first, first_normals, second, margin);
+    if first_gap > margin {
         return None;
     }
-    let (second_gap, second_side) = separation(second, second_normals, first);
-    if second_gap > 0.0 {
+    let (second_gap, second_side) = separation(second, second_normals, first, margin);
+    if second_gap > margin {
         return None;
     }
     let (reference, reference_normals, side, incident, incident_normals, flipped) =
@@ -2460,7 +2723,7 @@ fn manifold(
         .into_iter()
         .filter_map(|point| {
             let gap = dot(minus(point, start), normal);
-            (gap < 0.0).then(|| {
+            (gap < margin).then(|| {
                 let on_reference = minus(point, scaled(normal, gap));
                 if flipped {
                     (point, on_reference)
@@ -2495,7 +2758,7 @@ mod tests {
             normals: normals(corners).collect(),
             bounds: Bounds::around(corners),
         };
-        super::manifold(&placed(first), &placed(second))
+        super::manifold(&placed(first), &placed(second), 0.0)
     }
 
     /// Regular polygon of `count` corners `radius` from `centre`, turned by `angle`.
@@ -2547,7 +2810,7 @@ mod tests {
                     .iter()
                     .copied()
                     .fold(f64::NEG_INFINITY, libm::fmaximum_num);
-                let (gap, side) = separation(&polygon, &sides, &other);
+                let (gap, side) = separation(&polygon, &sides, &other, 0.0);
                 if greatest > 0.0 {
                     parted += 1;
                     assert!(gap > 0.0, "{gap} for {greatest}");
@@ -2581,9 +2844,17 @@ mod tests {
         for &(first, second) in &world.candidates {
             for hull in &world.bodies[first].hulls {
                 for other in &world.bodies[second].hulls {
-                    let Some((normal, points)) = manifold(hull, other) else {
+                    let placed = |corners: &[Point]| PlacedHull {
+                        corners: corners.to_vec(),
+                        normals: normals(corners).collect(),
+                        bounds: Bounds::around(corners),
+                    };
+                    let Some((normal, points)) =
+                        super::manifold(&placed(hull), &placed(other), CLOSING)
+                    else {
                         continue;
                     };
+                    let start = expected.len();
                     expected.extend(points.into_iter().map(|(on_first, on_second)| {
                         Contact::new(
                             &world.bodies,
@@ -2592,17 +2863,15 @@ mod tests {
                             normal,
                         )
                     }));
+                    expected[start].paired = expected.len() == start + 2;
                 }
             }
         }
         assert!(expected.len() > 50, "{}", expected.len());
-        let mut hulls = Vec::new();
-        for _ in 0..2 {
-            assert_eq!(
-                format!("{:?}", world.contacts(&mut hulls)),
-                format!("{expected:?}")
-            );
-        }
+        assert_eq!(
+            format!("{:?}", world.contacts(0.0)),
+            format!("{expected:?}")
+        );
     }
 
     #[test]
@@ -2674,6 +2943,30 @@ mod tests {
         let mut body = Body::new(1.0, 1.0, position, placing, hulls);
         body.keyed = keyed.then(|| vec![placing].into());
         body
+    }
+
+    #[test]
+    fn two_contacts_at_one_point_stop_a_body_as_one_does() {
+        let mut falling = resting(Point::default(), false, Vec::new());
+        falling.velocity = Point::new(0.0, -3.0);
+        let bodies = [resting(Point::default(), true, Vec::new()), falling];
+        let contact = Contact {
+            first: 0,
+            second: 1,
+            normal: Point::new(0.0, 1.0),
+            on_first: Point::default(),
+            on_second: Point::default(),
+            arms: (Point::default(), Point::default()),
+            approach: 0.0,
+            pressed: false,
+            paired: true,
+            push: 0.0,
+            grip: 0.0,
+        };
+        let still = |_: &Contact, _: f64| (0.0, 0.0);
+        let one = pressed_apart(&[contact], &bodies, still);
+        assert_eq!(one, [3.0, 0.0]);
+        assert_eq!(pressed_apart(&[contact; 2], &bodies, still), one);
     }
 
     /// An inside of a bottle open along its top from (4, 0) to (6, 0), a neck widening into a body.
@@ -2859,11 +3152,12 @@ mod tests {
             corners: square(Point::default(), 10.0),
             opening: 0,
         });
-        let contacts = world.contacts(&mut Vec::new());
+        let contacts = world.contacts(0.0);
         assert_eq!(contacts.len(), 1, "{contacts:?}");
         let contact = contacts[0];
         let depth = libm::hypot(0.5_f64, 0.3);
-        assert!((contact.depth - depth).abs() < 1e-9, "{contact:?}");
+        let gap = contact.gap(&world.bodies);
+        assert!((gap + depth).abs() < 1e-9, "{contact:?}");
         assert!(
             (contact.normal.x + 0.5 / depth).abs() < 1e-9
                 && (contact.normal.y + 0.3 / depth).abs() < 1e-9,
@@ -2881,14 +3175,17 @@ mod tests {
             .bodies
             .push(resting(Point::new(0.0, 1.0), true, Vec::new()));
         world.bodies[1].velocity = Point::new(0.0, 3.0);
-        let mut contact = Contact::new(
+        let contact = Contact::new(
             &world.bodies,
             (0, Point::new(0.0, 0.5)),
             (1, Point::new(0.0, 0.0)),
             Point::new(0.0, 1.0),
         );
-        world.solve_contact(&mut contact, 0.01);
-        world.rub(&contact, 0.01);
+        world.contacts = vec![contact];
+        world.meet_contacts();
+        world.solve_contacts(0.01, Some(Softness::new(0.01)));
+        world.solve_contacts(0.01, None);
+        world.rebound(0.01);
         let placed: Vec<(Placing, Point)> = world
             .bodies
             .iter()
@@ -2935,9 +3232,9 @@ mod tests {
             corners: square(Point::default(), 10.0),
             opening: 0,
         });
-        let mut hulls = Vec::new();
         for _ in 0..100 {
-            world.substep(0.0, 1e-3, 0, 1.0, &mut [], &mut hulls);
+            world.contacts = world.contacts(1e-3);
+            world.substep(0.0, 1e-3, 0, 1.0, &mut []);
             let body = &world.bodies[1];
             assert!(
                 length(body.velocity) < 1e-6 && body.spin.abs() < 1e-6,
