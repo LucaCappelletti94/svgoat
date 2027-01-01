@@ -46,6 +46,7 @@ fn churning(time: f64) -> f64 {
 }
 
 /// A shape solved, with what it was solved for.
+#[derive(Clone)]
 struct Solved {
     angle: f64,
     amount: f64,
@@ -58,6 +59,7 @@ struct Solved {
 }
 
 /// One vessel's liquid while the simulation runs.
+#[derive(Clone)]
 struct Held {
     motion: Motion,
     /// Area the liquid holds beyond what its keyed amount gives, in the vessel's units. Liquid
@@ -568,6 +570,7 @@ fn shares(areas: Option<Mix>, whole: f64) -> Option<Mix> {
 }
 
 /// A change of the paint a vessel gives its liquid, paints being indices among those of the flow.
+#[derive(Clone)]
 struct Turning {
     start: f64,
     fade: f64,
@@ -761,6 +764,7 @@ pub(crate) enum Landing {
 }
 
 /// Liquid that left a vessel and has not landed.
+#[derive(Clone)]
 struct Parcel {
     /// Index of the vessel it left.
     source: usize,
@@ -820,6 +824,7 @@ struct Outflow {
 }
 
 /// An opening as it lies in the scene at one instant.
+#[derive(Clone)]
 struct Mouth {
     first: Point,
     /// From the first end of the chord to the last.
@@ -1010,6 +1015,7 @@ impl Sloshed<'_> {
 }
 
 /// The liquids of some vessels and the liquid falling between them, stepped on together.
+#[derive(Clone)]
 pub(crate) struct Flow {
     /// Each paint a liquid stepped on holds at the start or turns to, each once.
     paints: Vec<String>,
@@ -1663,6 +1669,7 @@ fn holding(
 }
 
 /// A vessel liquid falls into, as it lies over one step.
+#[derive(Clone)]
 struct Receiving {
     /// Its units from the scene, absent while its frame flattens the plane.
     inverse: Option<Affine>,
@@ -1703,7 +1710,7 @@ impl Receiving {
 }
 
 /// What the parcels falling over a step read of the vessels, kept from step to step.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Falling {
     /// The opening of each vessel as it lies in the scene, absent while it is not open.
     mouths: Vec<Option<Mouth>>,

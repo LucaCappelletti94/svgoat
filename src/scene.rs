@@ -56,7 +56,7 @@ mod places;
 mod stated;
 mod timing;
 
-use bodies::{FRAGMENT, Model, PULL, WIND, bend};
+use bodies::{FRAGMENT, Kept, Model, PULL, WIND, bend};
 use grains::ADD_GRAINS;
 use pacing::HOLD;
 pub use places::{Aligned, Position};
@@ -1330,6 +1330,7 @@ struct SwapTimes {
 }
 
 /// The instance an attached or contained instance rides.
+#[derive(Clone)]
 struct Mount {
     parent: usize,
     /// Part of the parent drawing the anchor, which carries the instance along.
@@ -1505,6 +1506,8 @@ struct Compositor<'a> {
     model: Model,
     /// Spans of the `hold` steps, in which the scene may rest or recur.
     holds: Vec<(f64, f64)>,
+    /// The last run of the model of bodies the steps read, for the next one to go on from.
+    kept: RefCell<Option<Kept<'a>>>,
 }
 
 /// What the compositor keeps of the liquid of each instance it simulates, keyed by instance.
@@ -2940,6 +2943,7 @@ impl<'a> Compositor<'a> {
             camera_end: 0.0,
             model: Model::entering(entered),
             holds: Vec::new(),
+            kept: RefCell::new(None),
             lights: lights::scene_lights(spec)?,
         };
         compositor.settle()?;
@@ -3621,23 +3625,19 @@ impl<'a> Compositor<'a> {
         let placed = self.placed_step(index, step)?;
         let step = &*placed;
         let scene = self.scene.clone();
-        if step.animation == WIND {
-            return self.wind(index, step);
-        }
-        if step.animation == PULL {
-            return self.pull(index, step);
-        }
-        if step.animation == ADD_GRAINS {
-            return self.add_grains(index, step);
-        }
-        if step.animation == FRAGMENT {
-            return self.fragment(index, step);
-        }
-        if step.animation == RELEASE {
-            return self.release(index, step);
-        }
-        if matches!(step.animation.as_str(), PLACE_INTO | CONTAIN) {
-            return self.transfer_into(index, step);
+        let asked = match step.animation.as_str() {
+            WIND => Some(self.wind(index, step)),
+            PULL => Some(self.pull(index, step)),
+            ADD_GRAINS => Some(self.add_grains(index, step)),
+            FRAGMENT => Some(self.fragment(index, step)),
+            RELEASE => Some(self.release(index, step)),
+            PLACE_INTO | CONTAIN => Some(self.transfer_into(index, step)),
+            _ => None,
+        };
+        if let Some(asked) = asked {
+            // What these ask of the model of bodies moves it from the start.
+            self.kept.take();
+            return asked;
         }
         if step.animation == lights::LIGHT {
             return self.light_step(index, step);
@@ -3755,6 +3755,7 @@ impl<'a> Compositor<'a> {
             .into_iter()
             .map(|(path, channel)| Ok((slot_of(&path)?, channel)))
             .collect::<Result<Vec<_>, BuildError>>()?;
+        self.keep_through(&placed, whirled.is_empty() && states.is_empty());
         let base = format!("{}:{}", step.animation, step.targets.join("+"));
         let mut parented: Vec<PlacedOverlay> = Vec::with_capacity(overlays.len());
         for overlay in overlays {
