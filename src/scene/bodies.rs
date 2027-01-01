@@ -794,18 +794,17 @@ struct Shown {
 /// Whether `channel` joining `beside`, the channels of its slot, leaves the pose before it starts
 /// as it was.
 fn starts_unseen<'c>(channel: &Channel, beside: impl Iterator<Item = &'c Channel>) -> bool {
-    let Some(first) = channel.keys.first() else {
-        return true;
-    };
-    let neutral = first.value.to_bits() == channel.prop.neutral().to_bits();
-    if channel.basis == Basis::Relative {
-        return neutral;
-    }
-    beside
-        .filter(|other| other.prop == channel.prop && other.basis == Basis::Absolute)
-        .filter_map(Channel::start)
-        .min_by(f64::total_cmp)
-        .map_or(neutral, |earliest| earliest <= first.time)
+    channel.keys.first().is_none_or(|first| {
+        let neutral = first.value.to_bits() == channel.prop.neutral().to_bits();
+        if channel.basis == Basis::Relative {
+            return neutral;
+        }
+        beside
+            .filter(|other| other.prop == channel.prop && other.basis == Basis::Absolute)
+            .filter_map(Channel::start)
+            .min_by(f64::total_cmp)
+            .map_or(neutral, |earliest| earliest <= first.time)
+    })
 }
 
 /// Whether `prop` moves, turns, scales or skews.
@@ -3249,7 +3248,7 @@ mod tests {
     fn sunk(step: &StepSpec, reads: bool) -> (String, bool) {
         let mut registry = Registry::standard();
         let disc = SvgAsset::parse(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12"/><circle id="anchor-origin" cx="12" cy="12" r="1"/></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12"/><circle id="anchor-origin" cx="12" cy="12" r="1"/><circle id="anchor-top" cx="12" cy="0" r="1"/></svg>"#,
         )
         .expect("The disc parses.");
         registry.register_asset("disc", disc);
@@ -3280,7 +3279,9 @@ mod tests {
             InstanceSpec::scene("disc", "disc", [197.0, 180.0])
                 .mechanics(Mechanics::default().density(20.0)),
         )
-        .instance_spec(InstanceSpec::scene("arrow", "arrow", [40.0, 40.0]));
+        .instance_spec(InstanceSpec::scene("arrow", "arrow", [40.0, 40.0]))
+        .instance_spec(InstanceSpec::scene("stand", "disc", [340.0, 80.0]))
+        .instance_spec(InstanceSpec::scene("rider", "arrow", [0.0, 0.0]).attach("stand", "top"));
         let spec = builder.spec.clone();
         let cast = Cast::new();
         let reader = stated::Reader {
@@ -3289,15 +3290,11 @@ mod tests {
             registry: &registry,
             theme: &theme,
         };
-        let drawings: Vec<Fitted<'_>> = spec
-            .instances
-            .iter()
-            .map(|instance| Fitted {
-                name: instance.id.clone(),
-                ratio: 1.0,
-                registry: &registry,
-            })
-            .collect();
+        let drawings = ["beaker", "disc", "arrow", "disc", "arrow"].map(|name| Fitted {
+            name: name.to_owned(),
+            ratio: 1.0,
+            registry: &registry,
+        });
         let mut compositor =
             Compositor::new(&spec, &drawings, reader, None).expect("The scene is set out.");
         let release = StepSpec {
@@ -3344,18 +3341,15 @@ mod tests {
             (step("move", "beaker", 0.6, by()), true, true),
             (step("move", "beaker", 0.2, by()), false, true),
             (step("pop", "arrow", 0.1, Params::new()), true, false),
+            (step("move", "stand", 0.6, by()), true, false),
+            (step("move", "stand", 0.2, by()), false, false),
         ] {
             let (fresh, _) = sunk(&step, false);
             let (read, kept) = sunk(&step, true);
-            assert_eq!(kept, keeps, "{} from {}", step.animation, step.start);
-            assert!(read == fresh, "{} from {}", step.animation, step.start);
-            assert_eq!(
-                read != still,
-                moves,
-                "{} from {}",
-                step.animation,
-                step.start
-            );
+            let told = format!("{} {} from {}", step.animation, step.targets[0], step.start);
+            assert_eq!(kept, keeps, "{told}");
+            assert!(read == fresh, "{told}");
+            assert_eq!(read != still, moves, "{told}");
         }
     }
 }
