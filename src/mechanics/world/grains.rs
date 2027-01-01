@@ -7,7 +7,7 @@ use super::{
     Body, Container, Placing, World, dot, length, minus, nearest_on, nearest_wall, normals, plus,
     scaled, turned, wind,
 };
-use crate::geom::Point;
+use crate::geom::{Point, nearest, within};
 use crate::mechanics::rig::inside;
 
 /// What a stirred liquid that takes up a mass of grains offers them as a frame ends.
@@ -268,15 +268,15 @@ fn disc_in_hull(
     if separation <= 0.0 {
         return Some((outward[side], radius - separation));
     }
-    let nearest = (0..hull.len())
-        .map(|side| nearest_on(centre, hull[side], hull[(side + 1) % hull.len()]))
-        .min_by(|first, second| {
-            length(minus(centre, *first)).total_cmp(&length(minus(centre, *second)))
-        })?;
-    let gap = minus(centre, nearest);
-    let distance = length(gap);
-    (distance < radius && distance > 1e-12)
-        .then(|| (scaled(gap, 1.0 / distance), radius - distance))
+    let sides =
+        (0..hull.len()).map(|side| nearest_on(centre, hull[side], hull[(side + 1) % hull.len()]));
+    let (touched, distance) = nearest(centre, sides)?;
+    (distance < radius && distance > 1e-12).then(|| {
+        (
+            scaled(minus(centre, touched), 1.0 / distance),
+            radius - distance,
+        )
+    })
 }
 
 /// Unit normal pushing a disc at `centre` of `radius` back into the polygon `corners`, away from
@@ -403,6 +403,7 @@ impl Granular {
             ..
         } = self;
         pairs.clear();
+        let reaches: Vec<f64> = grains.iter().map(|grain| reach(grain, length)).collect();
         for &first in taking_part.iter() {
             let one = &grains[first];
             let (column, row) = cell_of(one.position, cell);
@@ -422,13 +423,17 @@ impl Granular {
                     .iter()
                     .take_while(|(key, _)| *key == neighbour)
                 {
+                    if second <= first {
+                        continue;
+                    }
                     let other = &grains[second];
-                    let apart = super::length(minus(one.position, other.position));
                     let deep = libm::fminimum_num(one.radius, other.radius) * WAKING_DEPTH_SHARE;
-                    if second > first
-                        && (!(one.sleeping() && other.sleeping())
-                            || one.radius + other.radius - apart > deep)
-                        && apart <= reach(one, length) + reach(other, length)
+                    if within(
+                        one.position,
+                        other.position,
+                        reaches[first] + reaches[second],
+                    ) && (!(one.sleeping() && other.sleeping())
+                        || one.radius + other.radius - one.position.distance(other.position) > deep)
                     {
                         pairs.push((first, second));
                     }
@@ -473,11 +478,10 @@ impl World {
         meetings.clear();
         for (index, body) in bodies.iter().enumerate() {
             let speed = swept(body, length);
+            let placed = body.placing.mapping();
             for (hull, points) in body.hulls.iter().enumerate() {
-                let bounds = crate::geom::Rect::from_points(
-                    points.iter().map(|point| body.placing.apply(*point)),
-                )
-                .expect("a hull has corners");
+                let bounds = crate::geom::Rect::from_points(points.iter().copied().map(&placed))
+                    .expect("a hull has corners");
                 let slot = walls.len();
                 let mut met = false;
                 nearby.clear();
@@ -618,7 +622,8 @@ impl World {
             corners.extend(
                 body.hulls[wall.hull]
                     .iter()
-                    .map(|point| body.placing.apply(*point)),
+                    .copied()
+                    .map(body.placing.mapping()),
             );
             outward.clear();
             outward.extend(normals(corners));
@@ -988,6 +993,18 @@ fn roll(grain: &mut Grain, friction: f64, pressing: f64) {
 /// fast or no longer holds up, and holds them to each other by friction against how far they
 /// slid.
 fn touch(one: &mut Grain, other: &mut Grain, step: f64) {
+    let holding = if one.sleeping() || other.sleeping() {
+        1.0 + PAIR_MARGIN
+    } else {
+        1.0
+    };
+    if !within(
+        other.position,
+        one.position,
+        (one.radius + other.radius) * holding,
+    ) {
+        return;
+    }
     let gap = minus(other.position, one.position);
     let distance = length(gap);
     // Grains lying on one place are parted upwards.
@@ -1028,10 +1045,11 @@ fn touch(one: &mut Grain, other: &mut Grain, step: f64) {
     } else {
         dot(normal, Point::new(0.0, one.gravity.signum())) * STACKING
     };
-    let (first_bearing, second_bearing) = (
-        first_weight * libm::exp(libm::fminimum_num(rise, 0.0)),
-        second_weight * libm::exp(libm::fminimum_num(-rise, 0.0)),
-    );
+    let (first_bearing, second_bearing) = if rise < 0.0 {
+        (first_weight * libm::exp(rise), second_weight)
+    } else {
+        (first_weight, second_weight * libm::exp(-rise))
+    };
     let shift = libm::fminimum_num(depth - pressing, GRAIN_PUSH_OUT * step)
         / (first_bearing + second_bearing);
     let correction = pressing / weight;

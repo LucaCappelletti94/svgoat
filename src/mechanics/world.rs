@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use std::rc::Rc;
 
 use super::solid::Solid;
-use crate::geom::{Point, dot, minus, nearest_on, plus, scaled};
+use crate::geom::{Point, dot, minus, nearest, nearest_on, plus, scaled};
 
 mod grains;
 mod press;
@@ -409,13 +409,10 @@ fn inward_sides(corners: &[Point]) -> Vec<(Point, Point, Point)> {
 
 /// Nearest point and distance on every side except `opening`.
 fn nearest_wall(corners: &[Point], opening: usize, point: Point) -> Option<(Point, f64)> {
-    (0..corners.len())
+    let walls = (0..corners.len())
         .filter(|side| *side != opening)
-        .map(|side| {
-            let wall = nearest_on(point, corners[side], corners[(side + 1) % corners.len()]);
-            (wall, length(minus(wall, point)))
-        })
-        .min_by(|first, second| first.1.total_cmp(&second.1))
+        .map(|side| nearest_on(point, corners[side], corners[(side + 1) % corners.len()]));
+    nearest(point, walls)
 }
 
 /// The point nearest `point` on the sides of the polygon `corners` but the side `opening`, and how

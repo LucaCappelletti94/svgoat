@@ -569,6 +569,28 @@ pub(crate) fn within(first: Point, second: Point, reach: f64) -> bool {
     }
 }
 
+/// The first of `points` nearest `from`, with its distance as [`Point::distance`] gives it, which
+/// is only taken of points whose squares are too close to tell apart.
+pub(crate) fn nearest(
+    from: Point,
+    points: impl IntoIterator<Item = Point>,
+) -> Option<(Point, f64)> {
+    let mut best: Option<(Point, f64)> = None;
+    for point in points {
+        let gap = minus(point, from);
+        let square = dot(gap, gap);
+        let closer = best.is_none_or(|(held, least)| {
+            square < least * (1.0 - SQUARE_SLACK)
+                || (square <= least * (1.0 + SQUARE_SLACK)
+                    && point.distance(from) < held.distance(from))
+        });
+        if closer {
+            best = Some((point, square));
+        }
+    }
+    best.map(|(point, _)| (point, point.distance(from)))
+}
+
 /// The point of the side from `start` to `end` nearest `point`.
 pub(crate) fn nearest_on(point: Point, start: Point, end: Point) -> Point {
     let along = minus(end, start);
@@ -599,12 +621,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_point_is_within_reach_where_its_distance_is() {
+    /// A point and a circle of points about it, whose squares round apart while their distances
+    /// may not.
+    fn encircled() -> (Point, Vec<Point>) {
         let (third, tenth) = (1.0 / 3.0, 0.1);
         let from = Point::new(third, -tenth);
-        // The points of a circle whose squares round apart while their distances may not.
-        let around: Vec<Point> = (0..720_u32)
+        let around = (0..720_u32)
             .map(|half| {
                 let angle = f64::from(half).to_radians() / 2.0;
                 Point::new(
@@ -613,6 +635,25 @@ mod tests {
                 )
             })
             .collect();
+        (from, around)
+    }
+
+    #[test]
+    fn the_nearest_point_is_the_first_at_the_least_distance() {
+        let (from, around) = encircled();
+        for some in around.windows(100) {
+            let points = || some.iter().copied().step_by(7);
+            let expected = points()
+                .map(|point| (point, point.distance(from)))
+                .min_by(|(_, first), (_, second)| first.total_cmp(second));
+            assert_eq!(nearest(from, points()), expected);
+        }
+        assert_eq!(nearest(from, []), None);
+    }
+
+    #[test]
+    fn a_point_is_within_reach_where_its_distance_is() {
+        let (from, around) = encircled();
         for point in around {
             let apart = from.distance(point);
             for reach in [0.0, 0.7, apart, apart.next_down(), apart.next_up(), 1.0] {
