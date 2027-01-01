@@ -41,15 +41,15 @@ impl Press {
             .iter()
             .map(|corner| placing.apply(*corner))
             .collect();
-        let Some(bounds) = Rect::from_points(region.iter().copied()) else {
-            return;
-        };
-        let bounds = Rect::new(
-            bounds.x - APART,
-            bounds.y - APART,
-            bounds.width + 2.0 * APART,
-            bounds.height + 2.0 * APART,
-        );
+        let bounds = Rect::from_points(region.iter().copied()).map(|bounds| {
+            Rect::new(
+                bounds.x - APART,
+                bounds.y - APART,
+                bounds.width + 2.0 * APART,
+                bounds.height + 2.0 * APART,
+            )
+        });
+        let reaches = |other: &Rect| bounds.is_some_and(|bounds| bounds.intersects(other));
         let (mut hull, mut under, mut spare) = (Vec::new(), Vec::new(), Vec::new());
         let lift = turned(self.lift, placing.angle);
         let drag = self.drag;
@@ -61,7 +61,7 @@ impl Press {
                 continue;
             }
             let (position, reach) = (bodies[index].placing.position, bodies[index].reach);
-            if !bounds.intersects(&Rect::new(
+            if !reaches(&Rect::new(
                 position.x - reach,
                 position.y - reach,
                 2.0 * reach,
@@ -73,9 +73,7 @@ impl Press {
             for which in 0..bodies[index].hulls.len() {
                 hull.clear();
                 hull.extend(bodies[index].hulls[which].iter().copied().map(&placed));
-                if Rect::from_points(hull.iter().copied())
-                    .is_none_or(|reached| !bounds.intersects(&reached))
-                {
+                if !Rect::from_points(hull.iter().copied()).is_some_and(|hull| reaches(&hull)) {
                     continue;
                 }
                 clip_convex_into(&region, &hull, &mut under, &mut spare);
