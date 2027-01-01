@@ -56,6 +56,14 @@ impl Placing {
         plus(self.position, turned(offset, self.angle))
     }
 
+    /// The same placement told by the point `offset` from the centre of mass, as drawn.
+    pub(crate) fn about(self, offset: Point) -> Self {
+        Self {
+            position: self.apply(offset),
+            angle: self.angle,
+        }
+    }
+
     /// Outlines mapped to this placement.
     pub(crate) fn outlines(self, outlines: &[Vec<Point>]) -> Vec<Vec<Point>> {
         outlines
@@ -275,6 +283,20 @@ pub(crate) struct Joint {
 }
 
 impl Joint {
+    /// Takes the springs of `redrawn`, the same joint of its drawing in another state, keeping
+    /// how far its set moved from how it was drawn.
+    pub(crate) fn respring(&mut self, redrawn: &Self) {
+        self.set += redrawn.rest - self.rest;
+        self.rest = redrawn.rest;
+        self.offset = redrawn.offset;
+        self.linear_compliance = redrawn.linear_compliance;
+        self.linear_damping = redrawn.linear_damping;
+        self.compliance = redrawn.compliance;
+        self.damping = redrawn.damping;
+        self.yield_angle = redrawn.yield_angle;
+        self.hardening = redrawn.hardening;
+    }
+
     /// A resting pin between two body anchors.
     pub(crate) fn pin(
         parent: usize,
@@ -770,6 +792,45 @@ impl World {
         });
         self.pulls.push(self.joints.len() - 1);
         self.joints.len() - 1
+    }
+
+    /// Gives body `index` the mass and outlines of `redrawn`, the same body of its drawing in
+    /// another state, its drawing staying where it is and moving on as it did. Gives how far the
+    /// centre of mass moved as drawn.
+    pub(crate) fn redraw(&mut self, index: usize, redrawn: Body) -> Point {
+        let body = &mut self.bodies[index];
+        let offset = minus(redrawn.drawn, body.drawn);
+        body.velocity = body.velocity_at(turned(offset, body.placing.angle));
+        body.placing = body.placing.about(offset);
+        body.previous = body.previous.about(offset);
+        if let Some(keyed) = &mut body.keyed {
+            *keyed = keyed.iter().map(|placing| placing.about(offset)).collect();
+        }
+        body.mass = redrawn.mass;
+        body.inertia = redrawn.inertia;
+        body.drawn = redrawn.drawn;
+        body.area = redrawn.area;
+        body.fills = redrawn.fills;
+        body.hulls = redrawn.hulls;
+        body.solid = redrawn.solid;
+        body.reach = redrawn.reach;
+        for joint in &mut self.joints {
+            if joint.parent == index {
+                joint.parent_anchor = minus(joint.parent_anchor, offset);
+            }
+            if joint.child == index {
+                joint.child_anchor = minus(joint.child_anchor, offset);
+            }
+        }
+        for container in &mut self.containers {
+            if container.body == index {
+                for corner in &mut container.corners {
+                    *corner = minus(*corner, offset);
+                }
+            }
+        }
+        self.granular.wake_all();
+        offset
     }
 
     /// Takes `consumed` of the energy of `blow` on body `struck` out of the speed at which the two

@@ -67,7 +67,7 @@ impl Resize {
             marks: info
                 .marks
                 .iter()
-                .filter_map(|mark| mark_on(mark.sized(self.ratio), &painted_hulls))
+                .filter_map(|mark| mark_on(mark.sized(self.ratio), &painted_hulls, &info.states))
                 .collect(),
             lamps: info
                 .lamps
@@ -99,6 +99,7 @@ impl Resize {
     fn hull(&self, hull: &PaintedHull) -> PaintedHull {
         PaintedHull {
             part: hull.part.clone(),
+            state: hull.state.clone(),
             points: self.points(&hull.points),
             stroke: hull.stroke.mapped(self.affine),
             stroke_origin: hull.stroke_origin.map(|origin| self.point(origin)),

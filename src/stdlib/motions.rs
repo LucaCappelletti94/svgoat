@@ -186,7 +186,8 @@ impl Animation for CrossFade {
     }
 }
 
-/// Switches the visible `state-*` group, cross-fading over the step.
+/// Switches the visible `state-*` group, cross-fading over the step. A simulated body takes the
+/// mass and outline of the new state as the step starts.
 pub struct SetState;
 
 impl Animation for SetState {

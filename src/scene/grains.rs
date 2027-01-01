@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::bodies::{AT_REST, transforms};
 use super::{
-    Compositor, GEOMETRY, Mount, Slot, StepSpec, clip_id, closed, painted_like, thinned,
+    Compositor, GEOMETRY, Mount, Slot, StepSpec, clip_id, closed, painted_like, state_id, thinned,
     thinned_by, toggle_channel,
 };
 use crate::asset::drawn_shapes;
@@ -165,10 +165,12 @@ pub(super) fn grain_element_id(key: &str, index: usize) -> String {
     format!("{key}--grain-{index}")
 }
 
-/// Centre and area of the convex hull of what `drawing` paints, in its units.
-fn grain_shape(drawing: &Element) -> Option<(Point, f64)> {
+/// Centre and area of the convex hull of what `drawing` paints while it shows `state`, in its
+/// units.
+fn grain_shape(drawing: &Element, state: &str) -> Option<(Point, f64)> {
     let mut points: Vec<Point> = drawn_shapes(drawing)
         .iter()
+        .filter(|shape| shape.shows_in(state))
         .flat_map(|shape| {
             shape
                 .runs
@@ -1360,7 +1362,7 @@ impl Compositor<'_> {
                 )
             });
             let to_scene = frame.then(&placement);
-            let (centre, area) = grain_shape(&placed.asset.render())
+            let (centre, area) = grain_shape(&placed.asset.render(), self.shown_state(mass, 0.0))
                 .ok_or_else(|| error(MechanicsError::Grainless))?;
             let radius = (area / PI).sqrt();
             let scale = to_scene.stretch();
@@ -1586,8 +1588,17 @@ impl Compositor<'_> {
             let flying = powder
                 .flying
                 .map(|outlines| (format!("{id}-flying"), outlines));
+            let shown = self.shown_state(index, 0.0);
+            let hidden: Vec<String> = self.instances[index]
+                .asset
+                .info()
+                .states
+                .iter()
+                .filter(|state| *state != shown)
+                .map(|state| state_id(key, state))
+                .collect();
             for (id, outlines) in core::iter::once((id, powder.lying)).chain(flying) {
-                let mut surface = painted_like(&drawing, id.clone());
+                let mut surface = painted_like(&drawing, id.clone(), &hidden);
                 for (name, value) in &drawing.attrs {
                     if !GEOMETRY.contains(&name.as_str()) && surface.get(name).is_none() {
                         surface.set(name.as_str(), value.as_str());

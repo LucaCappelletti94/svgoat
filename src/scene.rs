@@ -30,7 +30,7 @@ use crate::grains::{Grains, Heap};
 use crate::light::Light;
 use crate::liquid::{
     Carried, Deposit, Extract, LIQUID_PART, Liquid, LiquidError, Mixed, Moment, Opening, Sediment,
-    Sloshed, Sloshing, Swing, Tool, Uptake, Vessel, area, asked, covered, covering, veil,
+    Sloshed, Sloshing, Surface, Swing, Tool, Uptake, Vessel, area, asked, covered, covering, veil,
     vessel_of,
 };
 use crate::mechanics::{Bodies, Mechanics};
@@ -1407,6 +1407,9 @@ impl Frame {
     }
 }
 
+/// Instance shown through an opening, with the outlines of the opening in the units of its parent.
+type Window = (usize, Vec<Vec<Point>>);
+
 /// An instance at one bounds check instant.
 struct BoundsSample {
     /// Furthest any painted point lies past an edge of the view box, zero inside.
@@ -2032,15 +2035,27 @@ fn steady(shade: &[Key]) -> Option<f64> {
         .then_some(first)
 }
 
-/// The elements from a child of `drawing` down to the first shape it holds, none when it holds
-/// none.
-fn shape_path(drawing: &Element) -> Vec<&Element> {
-    fn first_shape<'e>(element: &'e Element, path: &mut Vec<&'e Element>) -> bool {
+/// The elements from a child of `drawing` down to the first shape it holds outside the groups of
+/// ids `hidden`, none when it holds none.
+fn shape_path<'e>(drawing: &'e Element, hidden: &[String]) -> Vec<&'e Element> {
+    fn first_shape<'e>(
+        element: &'e Element,
+        hidden: &[String],
+        path: &mut Vec<&'e Element>,
+    ) -> bool {
+        if element
+            .id()
+            .is_some_and(|id| hidden.iter().any(|hidden| hidden == id))
+        {
+            return false;
+        }
         path.push(element);
         let found = matches!(
             element.name.as_str(),
             "path" | "rect" | "circle" | "ellipse" | "polygon"
-        ) || element.elements().any(|child| first_shape(child, path));
+        ) || element
+            .elements()
+            .any(|child| first_shape(child, hidden, path));
         if !found {
             path.pop();
         }
@@ -2049,7 +2064,7 @@ fn shape_path(drawing: &Element) -> Vec<&Element> {
     let mut path = Vec::new();
     drawing
         .elements()
-        .any(|child| first_shape(child, &mut path));
+        .any(|child| first_shape(child, hidden, &mut path));
     path
 }
 
@@ -2100,10 +2115,11 @@ fn painted(liquid: Liquid, slots: &BTreeMap<String, String>) -> Liquid {
     }
 }
 
-/// `<path>` `id` painted as the first shape `drawing` holds, keeping none of its geometry.
-fn painted_like(drawing: &Element, id: String) -> Element {
+/// `<path>` `id` painted as the first shape `drawing` holds outside the groups of ids `hidden`,
+/// keeping none of its geometry.
+fn painted_like(drawing: &Element, id: String, hidden: &[String]) -> Element {
     let mut surface = Element::new("path").with("id", id);
-    for element in shape_path(drawing) {
+    for element in shape_path(drawing, hidden) {
         for (name, value) in &element.attrs {
             if !GEOMETRY.contains(&name.as_str()) {
                 surface.set(name.as_str(), value.as_str());
@@ -2133,8 +2149,8 @@ fn pour(drawing: &mut Element, key: &str, poured: &Poured) {
     let wrapper = drawing
         .find_mut(&part)
         .expect("a sloshing liquid part is drawn as an animated part");
-    let mut surface = painted_like(wrapper, surface_id(key));
-    let drawn = shape_path(wrapper)
+    let mut surface = painted_like(wrapper, surface_id(key), &[]);
+    let drawn = shape_path(wrapper, &[])
         .into_iter()
         .fold(Affine::default(), |transform, element| {
             transform.then(&local_transform(element))
@@ -4181,6 +4197,25 @@ impl<'a> Compositor<'a> {
         (initial, changes)
     }
 
+    /// Each state instance `index` shows through the scene, empty when it has none, with when it
+    /// starts to, in order.
+    fn states_through(&self, index: usize) -> impl DoubleEndedIterator<Item = (f64, &str)> {
+        let (initial, changes) = self.shown_states(index);
+        core::iter::once((f64::NEG_INFINITY, initial)).chain(
+            changes
+                .into_iter()
+                .map(|change| (change.time, change.state.as_str())),
+        )
+    }
+
+    /// The state instance `index` shows at `time`, the one it changes to while it changes, empty
+    /// when it has none.
+    fn shown_state(&self, index: usize, time: f64) -> &str {
+        self.states_through(index)
+            .rfind(|(from, _)| *from <= time + 1e-9)
+            .map_or("", |(_, state)| state)
+    }
+
     /// One opacity track per state group of instance `index`, switching at its state changes.
     fn add_state_tracks(&self, index: usize, tracks: &mut BTreeMap<String, Track>) {
         let info = self.instances[index].asset.info();
@@ -5470,6 +5505,9 @@ impl<'a> Compositor<'a> {
             fixed: source.fixed,
             depth: source.depth,
             fit: source.fit.clone(),
+            state: Some(self.shown_state(target, time))
+                .filter(|state| !state.is_empty())
+                .map(str::to_owned),
             ..InstanceSpec::drawn(
                 new_id,
                 source.drawn.piece(part, &drawing.name),
@@ -5907,7 +5945,7 @@ impl<'a> Compositor<'a> {
         let paint = drawing
             .find(&format!("part-{LIQUID_PART}"))
             .and_then(|part| {
-                shape_path(part)
+                shape_path(part, &[])
                     .into_iter()
                     .rev()
                     .find_map(|element| declared(element, "fill"))
@@ -6035,16 +6073,11 @@ impl<'a> Compositor<'a> {
             })
             .filter_map(|(attached, placed)| {
                 let closure = placed.asset.info().closure.as_ref()?;
-                let (initial, changes) = self.shown_states(attached);
-                let mut shut: Vec<_> = core::iter::once((f64::NEG_INFINITY, initial))
-                    .chain(
-                        changes
-                            .iter()
-                            .map(|change| (change.time, change.state.as_str())),
-                    )
+                let shut = self
+                    .states_through(attached)
+                    .rev()
                     .map(|(from, state)| (from, closure.shuts_in(state)))
                     .collect();
-                shut.reverse();
                 Some(Closing {
                     index: attached,
                     shut,
@@ -6188,6 +6221,32 @@ impl<'a> Compositor<'a> {
         flowed
     }
 
+    /// Whether what container `index` draws over its liquid hides most of `surfaces`, one at each
+    /// of `times`, throughout.
+    fn hides_surface(&self, index: usize, times: &[f64], surfaces: &[Surface]) -> bool {
+        const SHOWN: f64 = 0.5;
+        let asset = self.instances[index].asset;
+        let covering = covering_outlines(&asset.render(), LIQUID_PART, asset.info().view_box);
+        let covers: Vec<(f64, Vec<&[Point]>)> = self
+            .states_through(index)
+            .map(|(from, shown)| {
+                let covers = covering
+                    .iter()
+                    .filter(|(state, _)| state.as_deref().is_none_or(|state| state == shown))
+                    .map(|(_, outline)| outline.as_slice())
+                    .collect();
+                (from, covers)
+            })
+            .collect();
+        times.iter().zip(surfaces).all(|(&time, surface)| {
+            let covers = covers
+                .iter()
+                .rfind(|(from, _)| *from <= time + 1e-9)
+                .map_or(&[][..], |(_, covers)| covers.as_slice());
+            surface.shown(covers) < SHOWN
+        })
+    }
+
     /// Outlines of the liquid of `container`, of the solid it carries and of its stream at each of
     /// `times` as `sloshing` gives them, the surface drawn when it `sloshes` or flows, keeping its
     /// amounts, swing and sediment for the exit state and reporting what it does.
@@ -6198,7 +6257,6 @@ impl<'a> Compositor<'a> {
         (mut sloshing, start): (Sloshing, Moment),
         times: &[f64],
     ) -> Flowed {
-        const SHOWN: f64 = 0.5;
         let index = container.index;
         let id = self.instances[index].spec.id.clone();
         let surface = if sloshes || sloshing.flowed {
@@ -6221,17 +6279,10 @@ impl<'a> Compositor<'a> {
                     location,
                 );
             }
-            let asset = self.instances[index].asset;
-            let covers = covering_outlines(&asset.render(), LIQUID_PART, asset.info().view_box);
             let moves = outlines
                 .windows(2)
                 .any(|pair| pair[0].corners != pair[1].corners);
-            if moves
-                && sloshing
-                    .surfaces
-                    .iter()
-                    .all(|surface| surface.shown(&covers) < SHOWN)
-            {
+            if moves && self.hides_surface(index, times, &sloshing.surfaces) {
                 let location = self.location(Some(&id), Some((0.0, self.duration)));
                 self.diagnose(
                     DiagnosticCode::HiddenSurface,
@@ -6627,13 +6678,13 @@ impl<'a> Compositor<'a> {
         region
     }
 
-    /// Instance `index` at `time` against `view`, `windows` its containers' openings in their own
-    /// units.
-    fn bounds_sample(
+    /// Instance `index` painting `hulls` at `time` against `view`, `windows` its containers'
+    /// openings in their own units.
+    fn bounds_sample<'h>(
         &self,
         index: usize,
+        (hulls, windows): (impl Iterator<Item = &'h PaintedHull>, &[Window]),
         time: f64,
-        windows: &[(usize, Vec<Vec<Point>>)],
         static_scale: f64,
         pose: &dyn Fn(&Slot, f64) -> Pose,
         view: &Rect,
@@ -6646,7 +6697,6 @@ impl<'a> Compositor<'a> {
                 2.0 * half_height,
             ))
         };
-        let info = self.instances[index].asset.info();
         let frame = self.frame(index, time, pose);
         let windows: Vec<Vec<Vec<Point>>> = windows
             .iter()
@@ -6659,9 +6709,7 @@ impl<'a> Compositor<'a> {
             })
             .collect();
         let mut outside = true;
-        let overhang = info
-            .painted_hulls
-            .iter()
+        let overhang = hulls
             .map(|hull| {
                 if hull.clips.is_empty() && windows.is_empty() {
                     let (points, stroke) =
@@ -6721,9 +6769,47 @@ impl<'a> Compositor<'a> {
             let static_scale = self.stroke_scale(index);
             let windows = self.windows(index);
             let view = self.shots.reach(self.view_box, placed.spec.shown_depth());
+            let info = placed.asset.info();
+            let (initial, changes) = self.shown_states(index);
+            let states: BTreeMap<&str, Channel> = info
+                .states
+                .iter()
+                .map(|state| (state.as_str(), state_channel(state, initial, &changes)))
+                .collect();
+            let shows = |hull: &PaintedHull, time: f64| {
+                hull.state.as_deref().is_none_or(|state| {
+                    states
+                        .get(state)
+                        .is_some_and(|shown| shown.value_at(time) > 0.01)
+                })
+            };
+            let paints: Vec<bool> = times
+                .iter()
+                .map(|&time| info.painted_hulls.iter().any(|hull| shows(hull, time)))
+                .collect();
+            if !paints.contains(&true) {
+                continue;
+            }
             let samples: Vec<BoundsSample> = times
                 .iter()
-                .map(|&time| self.bounds_sample(index, time, &windows, static_scale, &pose, &view))
+                .zip(paints)
+                .map(|(&time, paints)| {
+                    // While no state shows anything, all states stand for where it is.
+                    let hulls = info
+                        .painted_hulls
+                        .iter()
+                        .filter(|hull| !paints || shows(hull, time));
+                    let mut sample = self.bounds_sample(
+                        index,
+                        (hulls, &windows),
+                        time,
+                        static_scale,
+                        &pose,
+                        &view,
+                    );
+                    sample.shown &= paints;
+                    sample
+                })
                 .collect();
             let ever_visible = samples.iter().any(|sample| sample.shown && !sample.outside);
             let outside = BoundsSample::checked(&samples, placed.spec.enters, placed.spec.exits)
