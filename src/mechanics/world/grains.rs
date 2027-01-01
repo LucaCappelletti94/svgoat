@@ -77,6 +77,10 @@ const ROLLING_SHARE: f64 = 0.1;
 /// touching, beside how far they move over a frame.
 const PAIR_MARGIN: f64 = 0.25;
 
+const ROOM_IN_RADII: f64 = 0.25;
+
+const ROOM_IN_FRAMES: f64 = 2.0;
+
 /// One grain.
 #[derive(Debug, Clone)]
 pub(crate) struct Grain {
@@ -224,12 +228,38 @@ struct Wall {
     hull: usize,
 }
 
+/// How a grain orders and bounds the pairs it is in over a frame.
+#[derive(Debug, Clone, Copy, Default)]
+struct Rank {
+    /// Its place among the heights grains lie at, the lowest first.
+    height: usize,
+    /// Row and column of the cell it lies in.
+    cell: (i64, i64),
+    reach: f64,
+}
+
+/// Where a grain lay as its neighbours were gathered.
+#[derive(Debug, Clone, Copy)]
+struct Gathered {
+    grain: usize,
+    position: Point,
+    /// Distance it may move, this frame included, before they are gathered again.
+    room: f64,
+}
+
 /// The grains of a world, with what stepping them keeps from frame to frame.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Granular {
     pub(crate) grains: Vec<Grain>,
-    /// Pairs of grains that may touch over this frame.
+    /// Pairs of grains that may touch over this frame, the lowest first.
     pairs: Vec<(usize, usize)>,
+    /// Pairs of grains that may touch while none has used up its room.
+    near: Vec<(usize, usize)>,
+    gathered: Vec<Gathered>,
+    /// Rank of each grain taking part over this frame, by grain.
+    ranks: Vec<Rank>,
+    /// Grains in the world over this frame, the lowest first.
+    ranked: Vec<usize>,
     walls: Vec<Wall>,
     /// Grain and index in `walls` of each that may touch over this frame.
     meetings: Vec<(usize, usize)>,
@@ -392,58 +422,132 @@ impl Granular {
         (cell, farthest)
     }
 
-    /// Gathers the pairs of the grains taking part that may meet over `length` seconds, the
-    /// lowest first.
-    fn pair(&mut self, length: f64, cell: f64) {
+    /// Whether every pair of the grains taking part that may meet over `length` seconds is still
+    /// in `near`.
+    fn still_near(&self, length: f64) -> bool {
+        self.gathered.len() == self.taking_part.len()
+            && self
+                .gathered
+                .iter()
+                .zip(&self.taking_part)
+                .all(|(gathered, &index)| {
+                    let grain = &self.grains[index];
+                    gathered.grain == index
+                        && gathered.position.distance(grain.position)
+                            + super::length(grain.velocity) * length
+                            <= gathered.room
+                })
+    }
+
+    /// Gathers in `near` the pairs of the grains taking part that may meet before one of them
+    /// uses up its room, for frames of `length` seconds.
+    fn gather(&mut self, length: f64) {
         let Self {
             grains,
-            pairs,
+            near,
+            gathered,
             taking_part,
-            cells,
             ..
         } = self;
-        pairs.clear();
-        let reaches: Vec<f64> = grains.iter().map(|grain| reach(grain, length)).collect();
-        for &first in taking_part.iter() {
-            let one = &grains[first];
-            let (column, row) = cell_of(one.position, cell);
-            for neighbour in [
-                (column - 1, row - 1),
-                (column, row - 1),
-                (column + 1, row - 1),
-                (column - 1, row),
-                (column, row),
-                (column + 1, row),
-                (column - 1, row + 1),
-                (column, row + 1),
-                (column + 1, row + 1),
-            ] {
-                let start = cells.partition_point(|(key, _)| *key < neighbour);
-                for &(_, second) in cells[start..]
-                    .iter()
-                    .take_while(|(key, _)| *key == neighbour)
-                {
-                    if second <= first {
-                        continue;
-                    }
-                    let other = &grains[second];
-                    let deep = libm::fminimum_num(one.radius, other.radius) * WAKING_DEPTH_SHARE;
-                    if within(
-                        one.position,
-                        other.position,
-                        reaches[first] + reaches[second],
-                    ) && (!(one.sleeping() && other.sleeping())
-                        || one.radius + other.radius - one.position.distance(other.position) > deep)
-                    {
-                        pairs.push((first, second));
-                    }
+        gathered.clear();
+        gathered.extend(taking_part.iter().map(|&index| {
+            let grain = &grains[index];
+            Gathered {
+                grain: index,
+                position: grain.position,
+                room: ROOM_IN_RADII * grain.radius
+                    + ROOM_IN_FRAMES * super::length(grain.velocity) * length,
+            }
+        }));
+        let mut across: Vec<(f64, f64, Point, usize)> = gathered
+            .iter()
+            .map(|gathered| {
+                let around = reach(&grains[gathered.grain], 0.0) + gathered.room;
+                let position = gathered.position;
+                (position.x - around, around, position, gathered.grain)
+            })
+            .collect();
+        across.sort_unstable_by(|one, other| one.0.total_cmp(&other.0));
+        near.clear();
+        for (place, &(_, around, position, index)) in across.iter().enumerate() {
+            let right = position.x + around;
+            for &(_, other_around, other_position, other) in across[place + 1..]
+                .iter()
+                .take_while(|(left, ..)| *left <= right)
+            {
+                if within(position, other_position, around + other_around) {
+                    near.push((index.min(other), index.max(other)));
                 }
             }
         }
-        let lowest = |&(first, second): &(usize, usize)| {
-            libm::fmaximum_num(grains[first].position.y, grains[second].position.y)
-        };
-        pairs.sort_by(|first, second| lowest(second).total_cmp(&lowest(first)));
+    }
+
+    /// Ranks the grains taking part by height, the lowest first and those level with each other
+    /// alike, and by the cell of side `cell` they lie in, row by row.
+    fn rank(&mut self, length: f64, cell: f64) {
+        let Self {
+            grains,
+            taking_part,
+            ranks,
+            ranked,
+            ..
+        } = self;
+        ranks.resize(grains.len(), Rank::default());
+        ranked.clear();
+        ranked.extend_from_slice(taking_part);
+        ranked.sort_unstable_by(|&one, &other| {
+            grains[other].position.y.total_cmp(&grains[one].position.y)
+        });
+        for (height, level) in ranked
+            .chunk_by(|&one, &other| {
+                grains[one]
+                    .position
+                    .y
+                    .total_cmp(&grains[other].position.y)
+                    .is_eq()
+            })
+            .enumerate()
+        {
+            for &index in level {
+                let (column, row) = cell_of(grains[index].position, cell);
+                ranks[index] = Rank {
+                    height,
+                    cell: (row, column),
+                    reach: reach(&grains[index], length),
+                };
+            }
+        }
+    }
+
+    /// Gathers the pairs of the grains taking part that may meet over `length` seconds, the
+    /// lowest first, then by their first grain and the cell of side `cell` their second lies in.
+    fn pair(&mut self, length: f64, cell: f64) {
+        if !self.still_near(length) {
+            self.gather(length);
+        }
+        self.rank(length, cell);
+        let Self {
+            grains,
+            pairs,
+            near,
+            ranks,
+            ..
+        } = self;
+        pairs.clear();
+        pairs.extend(near.iter().copied().filter(|&(first, second)| {
+            let (one, other) = (&grains[first], &grains[second]);
+            within(
+                one.position,
+                other.position,
+                ranks[first].reach + ranks[second].reach,
+            ) && (!(one.sleeping() && other.sleeping())
+                || one.radius + other.radius - one.position.distance(other.position)
+                    > libm::fminimum_num(one.radius, other.radius) * WAKING_DEPTH_SHARE)
+        }));
+        pairs.sort_unstable_by_key(|&(first, second)| {
+            let lowest = ranks[first].height.min(ranks[second].height);
+            (lowest, first, ranks[second].cell, second)
+        });
     }
 }
 
@@ -1171,6 +1275,96 @@ mod tests {
             let time = frame as f64 * World::FRAME;
             world.frame(time, World::FRAME, frame, &mut []);
         }
+    }
+
+    /// The pairs of `granular` that may meet over a frame, found among all, the lowest first and
+    /// then by the cell their second grain lies in.
+    fn searched(granular: &Granular, cell: f64, time: f64) -> Vec<(usize, usize)> {
+        let grains = &granular.grains;
+        let mut pairs = Vec::new();
+        for (second, other) in grains.iter().enumerate() {
+            for (first, one) in grains[..second].iter().enumerate() {
+                let apart = one.position.distance(other.position);
+                let deep = libm::fminimum_num(one.radius, other.radius) * WAKING_DEPTH_SHARE;
+                if one.present(time)
+                    && other.present(time)
+                    && apart <= reach(one, World::FRAME) + reach(other, World::FRAME)
+                    && (!(one.sleeping() && other.sleeping())
+                        || one.radius + other.radius - apart > deep)
+                {
+                    pairs.push((first, second));
+                }
+            }
+        }
+        pairs.sort_by(|one, other| {
+            let lowest = |&(first, second): &(usize, usize)| {
+                libm::fmaximum_num(grains[first].position.y, grains[second].position.y)
+            };
+            let place = |&(first, second): &(usize, usize)| {
+                let (column, row) = cell_of(grains[second].position, cell);
+                (first, row, column, second)
+            };
+            lowest(other)
+                .total_cmp(&lowest(one))
+                .then(place(one).cmp(&place(other)))
+        });
+        pairs
+    }
+
+    #[test]
+    fn kept_pairs_of_a_shaken_heap_are_those_a_full_search_finds() {
+        let (shaken, frames) = (120, 600);
+        let keyed = (0..=frames)
+            .map(|frame| {
+                let turn = f64::from(frame.min(shaken)) * 0.1;
+                placed_at(
+                    6.0 * libm::sin(turn),
+                    2.0 * libm::cos(turn),
+                    0.4 * libm::sin(turn),
+                )
+            })
+            .collect();
+        let mut world = holding_world(body_at(Point::default(), 1.0, Vec::new(), Some(keyed)));
+        for row in 0..5 {
+            for column in 0..6 {
+                let position =
+                    Point::new(f64::from(column) * 2.6 - 6.5, f64::from(row) * 2.6 - 4.0);
+                let mut grain = grain_at(position, 1000.0);
+                grain.contained = Some(0);
+                grain.radius = 1.0 + 0.1 * f64::from(column % 3);
+                grain.from = if row == 0 { 0.1 } else { 0.0 };
+                world.granular.grains.push(grain);
+            }
+        }
+        world.granular.grains[20].velocity = Point::new(0.0, -2000.0);
+        let (mut kept, mut met, mut asleep) = (0, 0, 0);
+        for frame in 0..frames {
+            let time = f64::from(frame) * World::FRAME;
+            let gathered: Vec<Point> = positions(&world.granular);
+            world.prepare_grains(time, World::FRAME);
+            kept += i32::from(!gathered.is_empty() && gathered == positions(&world.granular));
+            let (cell, _) = world.granular.grid(World::FRAME);
+            let expected = searched(&world.granular, cell, time + World::FRAME);
+            assert_eq!(world.granular.pairs, expected, "frame {frame}");
+            met += expected.len();
+            let grains = &world.granular.grains;
+            asleep += grains.iter().filter(|grain| grain.sleeping()).count();
+            let index = usize::try_from(frame).expect("a frame counts up from 0");
+            world.frame(time, World::FRAME, index, &mut []);
+        }
+        assert!(
+            met > 0 && asleep > 0 && kept > 0 && kept < frames - 1,
+            "{met} met, {asleep} asleep, {kept} frames kept"
+        );
+    }
+
+    /// Where the grains lay as their neighbours were last gathered.
+    fn positions(granular: &Granular) -> Vec<Point> {
+        granular
+            .gathered
+            .iter()
+            .map(|gathered| gathered.position)
+            .collect()
     }
 
     #[test]
