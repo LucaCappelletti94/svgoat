@@ -12,7 +12,7 @@ use super::{
 };
 use crate::asset::drawn_shapes;
 use crate::diagnostic::{BuildError, DiagnosticCode, MechanicsError, Severity};
-use crate::geom::{Affine, Point, convex_hull, nearest_on};
+use crate::geom::{Affine, Point, convex_hull, nearest_on, within};
 use crate::grains::{GrainState, Heap};
 use crate::mechanics::Mechanics;
 use crate::mechanics::fracture;
@@ -840,15 +840,18 @@ fn grain_channels(
         alone[index.saturating_sub(1)..(index + 2).min(alone.len())].contains(&true)
             && (powder || alone[*index])
     });
-    let kept = thinned_by(keyed.map(|(_, place)| *place), |start, end, between| {
-        between.iter().all(|(time, point)| {
+    let kept = thinned_by(
+        keyed.map(|(_, place)| *place),
+        |(_, one), (_, other)| one == other,
+        |start, end, (time, point)| {
             let progress = (time - start.0) / (end.0 - start.0);
-            point.distance(Point::new(
+            let moved = Point::new(
                 start.1.x + (end.1.x - start.1.x) * progress,
                 start.1.y + (end.1.y - start.1.y) * progress,
-            )) <= tolerance
-        })
-    });
+            );
+            within(*point, moved, tolerance)
+        },
+    );
     let channel = |prop, value: &dyn Fn(Point) -> f64| {
         Channel::new(
             prop,

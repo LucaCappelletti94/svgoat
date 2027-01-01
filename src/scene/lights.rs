@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::{
     Compositor, OUTLINE_TOLERANCE, Poured, Slot, StepSpec, divide_strokes, state_channel, thinned,
-    thinned_by, valid_id,
+    thinned_keys, valid_id,
 };
 use crate::animation::parse_easing;
 use crate::asset::{drawn_shapes, width_within};
@@ -555,17 +555,12 @@ impl<'a> Compositor<'a> {
                 track.outlines = outlines;
                 tracks.insert(path_id, track);
             }
-            let keys = thinned_by(
+            let keys = thinned_keys(
                 times
                     .iter()
                     .zip(&opacity)
                     .map(|(&time, &opacity)| Key::new(time, opacity)),
-                |from, to, between| {
-                    between.iter().all(|key| {
-                        let progress = (key.time - from.time) / (to.time - from.time);
-                        (from.value + (to.value - from.value) * progress - key.value).abs() <= 0.01
-                    })
-                },
+                0.01,
             );
             let mut track = Track::new(Point::default());
             if keys.iter().any(|key| (key.value - 1.0).abs() > 1e-3) {

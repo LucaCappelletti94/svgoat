@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::grains::{Masses, Seeded};
 use super::{
     Compositor, Frame, InstanceSpec, Mount, OUTLINE_TOLERANCE, Placed, Slot, StepSpec, free_pose,
-    swap_channel, thinned, thinned_by,
+    swap_channel, thinned, thinned_keys,
 };
 use crate::animation::{Placement, StateChange, parse_easing};
 use crate::asset::{Asset, AssetInfo, DrawnShape, drawn_shapes, shape_outline};
@@ -834,17 +834,6 @@ fn decomposed(map: Affine, pivot: Point) -> (Point, f64) {
     )
 }
 
-/// `keys` without those the straight move between the keys kept around them reproduces within
-/// [`KEY_TOLERANCE`], the first and the last kept.
-fn thinned_keys(keys: Vec<Key>) -> Vec<Key> {
-    thinned_by(keys, |from, to, between| {
-        between.iter().all(|key| {
-            let progress = (key.time - from.time) / (to.time - from.time);
-            (from.value + (to.value - from.value) * progress - key.value).abs() <= KEY_TOLERANCE
-        })
-    })
-}
-
 /// Absolute channels through the offsets and turns of `poses` at `times`, turns unwound from
 /// `start` degrees so no key jumps a full turn.
 fn pose_channels(times: &[f64], poses: &[(Point, f64)], start: f64) -> Vec<Channel> {
@@ -860,9 +849,8 @@ fn pose_channels(times: &[f64], poses: &[(Point, f64)], start: f64) -> Vec<Chann
         let keys = times
             .iter()
             .enumerate()
-            .map(|(index, &time)| Key::new(time, value(index)))
-            .collect();
-        Channel::new(prop, Basis::Absolute, thinned_keys(keys))
+            .map(|(index, &time)| Key::new(time, value(index)));
+        Channel::new(prop, Basis::Absolute, thinned_keys(keys, KEY_TOLERANCE))
     };
     vec![
         channel(Prop::TranslateX, &|index| poses[index].0.x),
