@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::bodies::{AT_REST, transforms};
 use super::{
-    Compositor, GEOMETRY, Mount, Slot, StepSpec, clip_id, closed, painted_like, state_id, thinned,
+    Compositor, GEOMETRY, Mount, Slot, StepSpec, clip_id, closed, painted_like, thinned,
     thinned_by, toggle_channel,
 };
 use crate::asset::drawn_shapes;
@@ -1588,15 +1588,7 @@ impl Compositor<'_> {
             let flying = powder
                 .flying
                 .map(|outlines| (format!("{id}-flying"), outlines));
-            let shown = self.shown_state(index, 0.0);
-            let hidden: Vec<String> = self.instances[index]
-                .asset
-                .info()
-                .states
-                .iter()
-                .filter(|state| *state != shown)
-                .map(|state| state_id(key, state))
-                .collect();
+            let hidden = self.hidden_groups(index, self.shown_state(index, 0.0));
             for (id, outlines) in core::iter::once((id, powder.lying)).chain(flying) {
                 let mut surface = painted_like(&drawing, id.clone(), &hidden);
                 for (name, value) in &drawing.attrs {

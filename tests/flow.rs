@@ -2325,3 +2325,98 @@ fn a_denser_stream_stirs_the_liquid_it_lands_in_harder() {
     let (light, dense) = (crest_swing(1.0), crest_swing(3.0));
     assert!(dense > 1.2 * light, "{dense} against {light}");
 }
+
+/// `vessel` with its liquid red in its first state, `red`, blue in its second, `blue`, and not drawn
+/// in its last, `bare`.
+fn stated_vessel(vessel: &str) -> SvgAsset {
+    let (before, liquid) = vessel
+        .split_once(r#"<g id="part-liquid">"#)
+        .expect("The vessel has a liquid.");
+    let (rect, after) = liquid.split_once("</g>").expect("The liquid closes.");
+    let state = |name: &str| {
+        format!(
+            r#"<g id="state-{name}">{}</g>"#,
+            rect.replace("slot:liquid", &format!("role:{name}"))
+        )
+    };
+    let states = format!(r#"{}{}<g id="state-bare"/>"#, state("red"), state("blue"));
+    SvgAsset::parse(&format!(
+        r#"{before}<g id="part-liquid">{states}</g>{after}"#
+    ))
+    .expect("The vessel parses.")
+}
+
+/// A step on `target` named `.0` from `.1` to `.2` seconds.
+type Step<'s> = (&'s str, &'s str, [f64; 2], Params);
+
+/// A scene of `seconds` with a flask over a tub, each of [`stated_vessel`], the flask 0.6 full in the state `.0` and the tub `.2` full in the state `.1`.
+fn stated(
+    seconds: u64,
+    (flask, tub, held): (&str, &str, f64),
+    steps: &[Step<'_>],
+) -> Built<StandardScene> {
+    let mut registry = registry();
+    registry.register_asset("flasks", stated_vessel(FLASK));
+    registry.register_asset("tubs", stated_vessel(TUB));
+    let theme = PAINTS.build();
+    let mut scene = SceneBuilder::new(
+        "states",
+        Rect::new(0.0, 0.0, 240.0, 240.0),
+        Duration::from_secs(seconds),
+        &registry,
+        &theme,
+    )
+    .instance_spec(
+        InstanceSpec::scene("flask", "flasks", [60.0, 120.0])
+            .state(flask)
+            .part("liquid", full(0.6)),
+    )
+    .instance_spec(
+        InstanceSpec::scene("tub", "tubs", [170.0, 235.0])
+            .state(tub)
+            .part("liquid", full(held)),
+    );
+    for (animation, target, [start, end], params) in steps {
+        let targets: Vec<&str> = target.split(' ').collect();
+        scene = scene.step(*animation, &targets, *start, *end, params.clone());
+    }
+    scene.build().expect("The scene builds.")
+}
+
+fn pours() -> Step<'static> {
+    (
+        "pour",
+        "flask tub",
+        [0.3, 8.3],
+        Params::new().with("keep", 0.2),
+    )
+}
+
+/// Square units of the whole scene painted red and blue at `time`.
+fn reds_and_blues(built: &Built<StandardScene>, time: f64) -> [f64; 2] {
+    let renderer = Renderer::new();
+    let view = built.output.view_box();
+    [RED, BLUE].map(|paint| painted_in(&renderer, &built.output, time, view, paint))
+}
+
+#[test]
+fn liquid_shows_and_pours_in_the_paint_of_the_state_shown() {
+    let built = stated(9, ("blue", "blue", 0.0), &[pours()]);
+    for time in [0.0, 3.6, 9.0] {
+        let [red, blue] = reds_and_blues(&built, time);
+        assert!(red < 1.0, "{red} at {time}");
+        assert!(blue > 500.0, "{blue} at {time}");
+    }
+    assert_eq!(built.output.exit_state().instances["tub"].mixed, []);
+}
+
+#[test]
+fn liquid_starting_in_a_state_that_draws_none_takes_the_first_paint_drawn() {
+    let built = stated(9, ("bare", "blue", 0.0), &[pours()]);
+    let mixed = &built.output.exit_state().instances["tub"].mixed;
+    assert_eq!(mixed.len(), 1, "{mixed:?}");
+    assert_eq!(mixed[0].paint, "role:red");
+    let [red, blue] = reds_and_blues(&built, 0.0);
+    assert!(red > 500.0, "{red}");
+    assert!(blue < 1.0, "{blue}");
+}

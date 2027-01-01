@@ -2141,16 +2141,22 @@ fn mix_id(instance: &str, layer: usize) -> String {
 
 /// Replaces what the wrapper of the `liquid` part of instance `key` holds in `drawing` with a
 /// `<path>` through the first outline of the liquid, painted as the first shape the part drew,
-/// over it a layer in each paint mixed into it and one in the paint of each of its extracts,
-/// and over those the turbid liquid and the pellet of what it carries, in the paint of that.
-fn pour(drawing: &mut Element, key: &str, poured: &Poured) {
+/// outside the groups of ids `hidden` when it drew one there, over it a layer in each paint mixed
+/// into it and one in the paint of each of its extracts, and over those the turbid liquid and the
+/// pellet of what it carries, in the paint of that.
+fn pour(drawing: &mut Element, key: &str, hidden: &[String], poured: &Poured) {
     let part = part_id(key, LIQUID_PART);
     let around = width_within(drawing, &part);
     let wrapper = drawing
         .find_mut(&part)
         .expect("a sloshing liquid part is drawn as an animated part");
-    let mut surface = painted_like(wrapper, surface_id(key), &[]);
-    let drawn = shape_path(wrapper, &[])
+    let hidden: &[String] = if shape_path(wrapper, hidden).is_empty() {
+        &[]
+    } else {
+        hidden
+    };
+    let mut surface = painted_like(wrapper, surface_id(key), hidden);
+    let drawn = shape_path(wrapper, hidden)
         .into_iter()
         .fold(Affine::default(), |transform, element| {
             transform.then(&local_transform(element))
@@ -4216,6 +4222,21 @@ impl<'a> Compositor<'a> {
             .map_or("", |(_, state)| state)
     }
 
+    /// Ids of the groups instance `index` hides in the state it starts in.
+    fn hidden_at_start(&self, index: usize) -> Vec<String> {
+        self.hidden_groups(index, self.shown_states(index).0)
+    }
+
+    /// Ids of the groups instance `index` hides while it shows `shown`.
+    fn hidden_groups(&self, index: usize, shown: &str) -> Vec<String> {
+        let placed = &self.instances[index];
+        let states = placed.asset.info().states.iter();
+        states
+            .filter(|state| *state != shown)
+            .map(|state| state_id(&placed.key, state))
+            .collect()
+    }
+
     /// One opacity track per state group of instance `index`, switching at its state changes.
     fn add_state_tracks(&self, index: usize, tracks: &mut BTreeMap<String, Track>) {
         let info = self.instances[index].asset.info();
@@ -4405,7 +4426,7 @@ impl<'a> Compositor<'a> {
             }
             let mut drawing = self.drawing(index, &animated_parts);
             if let Some(poured) = &liquid {
-                pour(&mut drawing, &id, poured);
+                pour(&mut drawing, &id, &self.hidden_at_start(index), poured);
             }
             self.add_shines(index, &id, &mut drawing, liquid.as_ref(), &mut tracks);
             self.finish_drawing(&mut drawing, &id, &slots)?;
@@ -5931,8 +5952,9 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Paint of the liquid of instance `index`, the fill of the first shape of its `liquid` part
-    /// with a slot it names turned into the role bound to that slot.
+    /// Paint of the liquid of instance `index`, the fill of the first shape its `liquid` part draws
+    /// in the state it starts in, or in any when that draws none there, with a slot it names turned
+    /// into the role bound to that slot.
     fn liquid_paint(&self, index: usize) -> String {
         let placed = &self.instances[index];
         let mut drawing = placed.asset.render();
@@ -5942,10 +5964,23 @@ impl<'a> Compositor<'a> {
             &placed.spec.part_roles,
             &Default::default(),
         );
+        let initial = self.shown_states(index).0;
+        let hidden: Vec<String> = placed
+            .asset
+            .info()
+            .states
+            .iter()
+            .filter(|state| *state != initial)
+            .map(|state| format!("state-{state}"))
+            .collect();
         let paint = drawing
             .find(&format!("part-{LIQUID_PART}"))
             .and_then(|part| {
-                shape_path(part, &[])
+                let mut shapes = shape_path(part, &hidden);
+                if shapes.is_empty() {
+                    shapes = shape_path(part, &[]);
+                }
+                shapes
                     .into_iter()
                     .rev()
                     .find_map(|element| declared(element, "fill"))
