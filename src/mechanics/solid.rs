@@ -3,8 +3,11 @@
 use std::rc::Rc;
 
 use super::rig::{Spine, inside, near};
-use super::world::{Placing, turned};
-use crate::geom::{Affine, Point, minus, plus};
+use super::world::{Placing, turning};
+use crate::geom::{Affine, Point, Rect, minus, plus, within};
+
+/// Share of the size of a shape by which a point past its box is past it however it is rounded.
+const BOX_SLACK: f64 = 1e-9;
 
 /// What one shape of a drawing paints, in asset units.
 #[derive(Debug)]
@@ -15,11 +18,31 @@ pub(crate) struct Paint {
     filled: bool,
     /// Half the width its stroke paints along its runs.
     half: f64,
+    /// Box it paints nothing outside of.
+    bounds: Rect,
 }
 
 impl Paint {
     pub(crate) fn new(runs: Vec<(Vec<Point>, bool)>, filled: bool, half: f64) -> Self {
-        Self { runs, filled, half }
+        let drawn =
+            Rect::from_points(runs.iter().flat_map(|(run, _)| run).copied()).unwrap_or_default();
+        let slack = [drawn.x, drawn.y, drawn.right(), drawn.bottom(), 1.0]
+            .into_iter()
+            .map(f64::abs)
+            .fold(0.0, libm::fmaximum_num)
+            * BOX_SLACK;
+        let around = libm::fmaximum_num(half, 0.0) + slack;
+        Self {
+            runs,
+            filled,
+            half,
+            bounds: Rect::new(
+                drawn.x - around,
+                drawn.y - around,
+                drawn.width + 2.0 * around,
+                drawn.height + 2.0 * around,
+            ),
+        }
     }
 
     /// Its runs, each closing when it says so.
@@ -29,8 +52,9 @@ impl Paint {
 
     /// Whether it paints `point`.
     pub(crate) fn covers(&self, point: Point) -> bool {
-        (self.filled && inside(self.runs.iter().map(|(run, _)| run.as_slice()), point))
-            || (self.half > 0.0 && near(&self.runs, point, self.half))
+        self.bounds.contains(point)
+            && ((self.filled && inside(self.runs.iter().map(|(run, _)| run.as_slice()), point))
+                || (self.half > 0.0 && near(&self.runs, point, self.half)))
     }
 
     /// Whether it paints every point within `depth` of `point`.
@@ -134,13 +158,8 @@ impl Solid {
         self.hollows.push(hollow);
     }
 
-    /// Whether a body drawn with its centre of mass at `drawn` and lying at `placing` paints
-    /// `point`.
-    fn paints(&self, drawn: Point, placing: Placing, point: Point) -> bool {
-        let at = self.asset(
-            drawn,
-            turned(minus(point, placing.position), -placing.angle),
-        );
+    /// Whether it paints the asset point `at`.
+    fn paints(&self, at: Point) -> bool {
         self.piece
             .as_ref()
             .is_none_or(|piece| inside([&piece[..]], at))
@@ -167,9 +186,11 @@ impl Solid {
             return false;
         }
         let into = |sampled: &Self, from: Placing, solid: &Self, drawn: Point, to: Placing| {
+            let (placed, back) = (from.mapping(), turning(-to.angle));
             sampled.samples.iter().any(|offset| {
-                let point = from.apply(*offset);
-                point.distance(to.position) <= solid.reach && solid.paints(drawn, to, point)
+                let point = placed(*offset);
+                within(point, to.position, solid.reach)
+                    && solid.paints(solid.asset(drawn, back(minus(point, to.position))))
             })
         };
         into(self, placing, other, other_drawn, other_placing)

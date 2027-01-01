@@ -41,7 +41,7 @@ pub(crate) fn turned(point: Point, angle: f64) -> Point {
 }
 
 /// The turn by `angle` radians, clockwise on screen, for many points.
-fn turning(angle: f64) -> impl Fn(Point) -> Point {
+pub(super) fn turning(angle: f64) -> impl Fn(Point) -> Point {
     let (sin, cos) = libm::sincos(angle);
     move |point| Point::new(cos * point.x - sin * point.y, sin * point.x + cos * point.y)
 }
@@ -62,7 +62,7 @@ impl Placing {
     }
 
     /// The map from offsets to where they lie, as [`Placing::apply`] gives it, for many of them.
-    fn mapping(self) -> impl Fn(Point) -> Point {
+    pub(super) fn mapping(self) -> impl Fn(Point) -> Point {
         let turn = turning(self.angle);
         move |offset| plus(self.position, turn(offset))
     }
@@ -245,6 +245,16 @@ impl Body {
         self.retired = true;
         self.solid = None;
     }
+}
+
+/// Whether two bodies that follow their keys passed through each other as they lay.
+#[derive(Debug, Clone)]
+pub(crate) struct Meeting {
+    /// What each paints.
+    solids: [Rc<Solid>; 2],
+    /// Centre of mass as drawn and placing of each.
+    lying: [(Point, Placing); 2],
+    passes: bool,
 }
 
 /// The hardest blow a breakable body took over a frame.
@@ -1011,25 +1021,46 @@ impl World {
     }
 
     /// Pairs of bodies of different groups, the lower first, that both follow their keys and
-    /// pass through each other.
-    pub(crate) fn passing_through(&self) -> Vec<(usize, usize)> {
-        let solids: Vec<(usize, &Body, &Solid)> = self
+    /// pass through each other. A pair lying as `met` last found it is not looked at again.
+    pub(crate) fn passing_through(
+        &self,
+        met: &mut BTreeMap<(usize, usize), Meeting>,
+    ) -> Vec<(usize, usize)> {
+        let solids: Vec<(usize, &Body, &Rc<Solid>)> = self
             .bodies
             .iter()
             .enumerate()
             .filter(|(_, body)| body.keyed.is_some())
-            .filter_map(|(index, body)| Some((index, body, body.solid.as_deref()?)))
+            .filter_map(|(index, body)| Some((index, body, body.solid.as_ref()?)))
             .collect();
         let mut pairs = Vec::new();
         for (place, &(first, one, solid)) in solids.iter().enumerate() {
             for &(second, other, other_solid) in &solids[place + 1..] {
-                if one.group != other.group
-                    && solid.passes_through(
-                        (one.drawn, one.placing),
-                        other_solid,
-                        (other.drawn, other.placing),
-                    )
-                {
+                if one.group == other.group {
+                    continue;
+                }
+                let lying = [(one.drawn, one.placing), (other.drawn, other.placing)];
+                let known = met.get(&(first, second)).filter(|known| {
+                    known.lying == lying
+                        && Rc::ptr_eq(&known.solids[0], solid)
+                        && Rc::ptr_eq(&known.solids[1], other_solid)
+                });
+                let passes = known.map_or_else(
+                    || solid.passes_through(lying[0], other_solid, lying[1]),
+                    |known| known.passes,
+                );
+                if known.is_none() {
+                    let solids = [Rc::clone(solid), Rc::clone(other_solid)];
+                    met.insert(
+                        (first, second),
+                        Meeting {
+                            solids,
+                            lying,
+                            passes,
+                        },
+                    );
+                }
+                if passes {
                     pairs.push((first, second));
                 }
             }

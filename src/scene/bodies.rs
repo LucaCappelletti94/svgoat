@@ -19,7 +19,7 @@ use crate::liquid::{Flow, LIQUID_PART, Landing, Moment, Push, Sloshing, liquid_c
 use crate::mechanics::fracture::{self, Break};
 use crate::mechanics::rig::{self, Drawing, Rig, carried, densified, distance_to, nested, real};
 use crate::mechanics::world::{
-    Absorption, Blow, Body, Container, Gust, Placing, Press, World, turned, walls,
+    Absorption, Blow, Body, Container, Gust, Meeting, Placing, Press, World, turned, walls,
 };
 use crate::mechanics::{Bodies, Fracture, JointState, Mechanics};
 use crate::params::{ParamValue, Params};
@@ -611,10 +611,10 @@ impl Crossing {
 }
 
 /// Pairs of groups, the lower first, whose bodies following their keys pass through each other in
-/// `world`.
-fn passing(world: &World) -> BTreeSet<(usize, usize)> {
+/// `world`, `met` keeping what was found of each pair.
+fn passing(world: &World, met: &mut BTreeMap<(usize, usize), Meeting>) -> BTreeSet<(usize, usize)> {
     world
-        .passing_through()
+        .passing_through(met)
         .into_iter()
         .map(|(first, second)| {
             let (one, other) = (world.bodies[first].group, world.bodies[second].group);
@@ -631,21 +631,25 @@ struct Passes {
     open: BTreeMap<(usize, usize), (f64, f64)>,
     /// Pairs that passed through each other, with the first and the last seconds they did.
     spans: Vec<((usize, usize), (f64, f64))>,
+    /// What was last found of each pair of bodies.
+    met: BTreeMap<(usize, usize), Meeting>,
 }
 
 impl Passes {
     /// Leaves out the pairs passing through each other in `world` as the scene starts.
     fn new(world: &World) -> Self {
+        let mut met = BTreeMap::new();
         Self {
-            drawn: passing(world),
+            drawn: passing(world, &mut met),
             open: BTreeMap::new(),
             spans: Vec::new(),
+            met,
         }
     }
 
     /// Notes the pairs passing through each other in `world` at `time`.
     fn note(&mut self, world: &World, time: f64) {
-        let now = passing(world);
+        let now = passing(world, &mut self.met);
         self.drawn.retain(|pair| now.contains(pair));
         let (going, ended): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.open)
             .into_iter()
