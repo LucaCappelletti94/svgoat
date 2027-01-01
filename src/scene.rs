@@ -29,9 +29,9 @@ use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hul
 use crate::grains::{Grains, Heap};
 use crate::light::Light;
 use crate::liquid::{
-    Carried, Deposit, Extract, LIQUID_PART, Liquid, LiquidError, Mixed, Moment, Opening, Sediment,
-    Sloshed, Sloshing, Surface, Swing, Tool, Uptake, Vessel, area, asked, covered, covering, veil,
-    vessel_of,
+    Carried, Deposit, Extract, LIQUID_PART, Liquid, LiquidError, Mixed, Moment, Opening, Repaint,
+    Sediment, Sloshed, Sloshing, Surface, Swing, Tool, Uptake, Vessel, area, asked, covered,
+    covering, veil, vessel_of,
 };
 use crate::mechanics::{Bodies, Mechanics};
 use crate::params::{ParamValue, Params, Value, Values, substitute};
@@ -2371,8 +2371,8 @@ struct Vessels<'s> {
     /// How the liquid of each starts, with that liquid, every paint it names resolved in its
     /// container's slots.
     started: Vec<(Moment, Liquid)>,
-    /// Paint of the liquid of each.
-    paints: Vec<String>,
+    /// Paint the liquid of each starts in, with its changes in order.
+    paints: Vec<(String, Vec<Repaint>)>,
 }
 
 const MOUTH: &str = "mouth";
@@ -5903,7 +5903,7 @@ impl<'a> Compositor<'a> {
             .collect();
         let paints = containers
             .iter()
-            .map(|container| self.liquid_paint(container.index))
+            .map(|container| self.liquid_paints(container.index))
             .collect();
         Vessels {
             frames: containers
@@ -5952,10 +5952,10 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Paint of the liquid of instance `index`, the fill of the first shape its `liquid` part draws
-    /// in the state it starts in, or in any when that draws none there, with a slot it names turned
-    /// into the role bound to that slot.
-    fn liquid_paint(&self, index: usize) -> String {
+    /// Paint the liquid of instance `index` starts in, with its changes in order. Each is the
+    /// fill of the first shape its `liquid` part draws in the state shown, with a slot it names
+    /// turned into the role bound to that slot. A state that draws none there changes no paint.
+    fn liquid_paints(&self, index: usize) -> (String, Vec<Repaint>) {
         let placed = &self.instances[index];
         let mut drawing = placed.asset.render();
         rebind(
@@ -5964,29 +5964,41 @@ impl<'a> Compositor<'a> {
             &placed.spec.part_roles,
             &Default::default(),
         );
-        let initial = self.shown_states(index).0;
-        let hidden: Vec<String> = placed
-            .asset
-            .info()
-            .states
-            .iter()
-            .filter(|state| *state != initial)
-            .map(|state| format!("state-{state}"))
-            .collect();
-        let paint = drawing
-            .find(&format!("part-{LIQUID_PART}"))
-            .and_then(|part| {
-                let mut shapes = shape_path(part, &hidden);
-                if shapes.is_empty() {
-                    shapes = shape_path(part, &[]);
-                }
-                shapes
-                    .into_iter()
-                    .rev()
-                    .find_map(|element| declared(element, "fill"))
+        let part = drawing.find(&format!("part-{LIQUID_PART}"));
+        let fill = |hidden: &[String]| {
+            let shapes = shape_path(part?, hidden);
+            let fill = shapes
+                .iter()
+                .rev()
+                .find_map(|element| declared(element, "fill"));
+            (!shapes.is_empty()).then(|| slotted(fill.unwrap_or("black"), &placed.spec.slots))
+        };
+        let shown_in = |shown: &str| {
+            let hidden: Vec<String> = placed
+                .asset
+                .info()
+                .states
+                .iter()
+                .filter(|state| *state != shown)
+                .map(|state| format!("state-{state}"))
+                .collect();
+            fill(&hidden)
+        };
+        let (initial, changes) = self.shown_states(index);
+        let first = shown_in(initial)
+            .or_else(|| fill(&[]))
+            .unwrap_or_else(|| "black".to_owned());
+        let repaints = changes
+            .into_iter()
+            .filter_map(|change| {
+                Some(Repaint {
+                    time: change.time,
+                    fade: change.fade,
+                    paint: shown_in(&change.state)?,
+                })
             })
-            .unwrap_or("black");
-        slotted(paint, &placed.spec.slots)
+            .collect();
+        (first, repaints)
     }
 
     /// The liquid of each of `containers` as `vessels` moves it.
@@ -6020,7 +6032,8 @@ impl<'a> Compositor<'a> {
                     succeeds: placed.from.and_then(|(source, _)| {
                         containers.iter().position(|other| other.index == source)
                     }),
-                    paint: &vessels.paints[position],
+                    paint: &vessels.paints[position].0,
+                    repaints: &vessels.paints[position].1,
                 }
             })
             .collect()
@@ -6382,10 +6395,9 @@ impl<'a> Compositor<'a> {
     /// what it carries, its extracts and the liquids of other paints it holds, as `sloshing`
     /// ends them, leaving out each solid it ends with none of, packed or afloat.
     fn keep_carried(&mut self, index: usize, start: Moment, sloshing: &mut Sloshing) {
-        self.liquids.mixes.insert(
-            index,
-            sloshing.mixed(sloshing.amounts.len().saturating_sub(1)),
-        );
+        self.liquids
+            .mixes
+            .insert(index, std::mem::take(&mut sloshing.mixed));
         if let Some(mut end) = sloshing.sediment.take() {
             let held = |layer: &Deposit| layer.pellet > 0.0 || layer.afloat > 0.0;
             let mut layers = end.layers.iter();
