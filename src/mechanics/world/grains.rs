@@ -1313,10 +1313,10 @@ mod tests {
 
     #[test]
     fn kept_pairs_of_a_shaken_heap_are_those_a_full_search_finds() {
-        let frames = 240;
+        let (shaken, frames) = (120, 600);
         let keyed = (0..=frames)
             .map(|frame| {
-                let turn = f64::from(frame) * 0.1;
+                let turn = f64::from(frame.min(shaken)) * 0.1;
                 placed_at(
                     6.0 * libm::sin(turn),
                     2.0 * libm::cos(turn),
@@ -1337,7 +1337,7 @@ mod tests {
             }
         }
         world.granular.grains[20].velocity = Point::new(0.0, -2000.0);
-        let (mut kept, mut met) = (0, 0);
+        let (mut kept, mut met, mut asleep) = (0, 0, 0);
         for frame in 0..frames {
             let time = f64::from(frame) * World::FRAME;
             let gathered: Vec<Point> = positions(&world.granular);
@@ -1347,12 +1347,14 @@ mod tests {
             let expected = searched(&world.granular, cell, time + World::FRAME);
             assert_eq!(world.granular.pairs, expected, "frame {frame}");
             met += expected.len();
+            let grains = &world.granular.grains;
+            asleep += grains.iter().filter(|grain| grain.sleeping()).count();
             let index = usize::try_from(frame).expect("a frame counts up from 0");
             world.frame(time, World::FRAME, index, &mut []);
         }
         assert!(
-            met > 0 && kept > 0 && kept < frames - 1,
-            "{met} met, {kept} frames kept"
+            met > 0 && asleep > 0 && kept > 0 && kept < frames - 1,
+            "{met} met, {asleep} asleep, {kept} frames kept"
         );
     }
 
