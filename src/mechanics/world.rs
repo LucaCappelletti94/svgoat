@@ -42,8 +42,30 @@ pub(crate) fn turned(point: Point, angle: f64) -> Point {
 
 /// The turn by `angle` radians, clockwise on screen, for many points.
 pub(super) fn turning(angle: f64) -> impl Fn(Point) -> Point {
-    let (sin, cos) = libm::sincos(angle);
-    move |point| Point::new(cos * point.x - sin * point.y, sin * point.x + cos * point.y)
+    let turn = Turn::by(angle);
+    move |point| turn.apply(point)
+}
+
+/// A turn about the origin, clockwise on screen.
+#[derive(Debug, Clone, Copy, Default)]
+struct Turn {
+    sin: f64,
+    cos: f64,
+}
+
+impl Turn {
+    /// The turn by `angle` radians.
+    fn by(angle: f64) -> Self {
+        let (sin, cos) = libm::sincos(angle);
+        Self { sin, cos }
+    }
+
+    fn apply(self, point: Point) -> Point {
+        Point::new(
+            self.cos * point.x - self.sin * point.y,
+            self.sin * point.x + self.cos * point.y,
+        )
+    }
 }
 
 /// Where a body is and how it is turned.
@@ -1819,11 +1841,10 @@ enum Node {
     Pull(usize),
 }
 
-/// One node's share of the system of a tree, as it is solved.
+/// One node's share of the system of a tree, as it is solved, of two rows for a pull, which lets
+/// what it holds turn, and of three for a body or a joint.
 #[derive(Debug, Clone, Copy, Default)]
 struct Share {
-    /// Rows of the node, three for a body and two or three for a joint.
-    size: usize,
     diagonal: Block,
     /// The node's rows of the columns of the node it hangs from.
     coupling: Block,
@@ -1839,6 +1860,60 @@ struct Share {
     tension: [f64; 3],
     /// Turning stiffness the tensions of the joints of a body add to it.
     stiffening: f64,
+}
+
+impl Share {
+    /// Solves the `ROWS` rows of the node for its link and its own part of the solution, and takes
+    /// them out of the rows of `up`, the node it hangs from.
+    fn fold_into<const ROWS: usize>(&mut self, up: &mut Self) -> Option<()> {
+        let mut right = [[0.0; 4]; 3];
+        for (row, sides) in right.iter_mut().enumerate() {
+            sides[..3].copy_from_slice(&self.coupling[row]);
+            sides[3] = self.value[row];
+        }
+        let solution = solved::<4, ROWS>(self.diagonal, right)?;
+        for (row, [first, second, third, alone]) in solution.into_iter().enumerate() {
+            self.link[row] = [first, second, third];
+            self.alone[row] = alone;
+        }
+        for first in 0..3 {
+            for second in 0..3 {
+                up.diagonal[first][second] -=
+                    total::<ROWS>(|row| self.coupling[row][first] * self.link[row][second]);
+            }
+            up.value[first] -= total::<ROWS>(|row| self.link[row][first] * self.value[row]);
+        }
+        Some(())
+    }
+}
+
+/// How one node of a tree lies before a solve.
+#[derive(Debug, Clone, Copy, Default)]
+struct Lie {
+    /// How a body is turned.
+    turn: Turn,
+    /// Where a joint sits from the centres of mass of its parent and of its child.
+    offsets: (Point, Point),
+    /// How far the point of a joint on its child is from where its parent holds it.
+    gap: Point,
+    /// Radians a joint is turned past its set.
+    past: f64,
+}
+
+impl Lie {
+    /// How `joint` lies with its point `offsets` from the centres of mass of its bodies.
+    fn of(joint: &Joint, bodies: &[Body], offsets: (Point, Point)) -> Self {
+        let (parent, child) = (&bodies[joint.parent], &bodies[joint.child]);
+        Self {
+            turn: Turn::default(),
+            offsets,
+            gap: minus(
+                plus(child.placing.position, offsets.1),
+                plus(plus(parent.placing.position, offsets.0), joint.offset),
+            ),
+            past: joint.angle(bodies) - joint.set,
+        }
+    }
 }
 
 /// Solves of a tree's system in one substep, most.
@@ -1861,6 +1936,7 @@ struct Tree {
     /// Each node, leaves first, with the place in this list of the node it hangs from.
     nodes: Vec<(Node, Option<usize>)>,
     shares: Vec<Share>,
+    lies: Vec<Lie>,
     mass: f64,
 }
 
@@ -1911,6 +1987,7 @@ impl Tree {
             .sum();
         Self {
             shares: vec![Share::default(); nodes.len()],
+            lies: vec![Lie::default(); nodes.len()],
             nodes,
             mass,
         }
@@ -1927,10 +2004,11 @@ impl Tree {
             };
         }
         for pass in 0..MOST_TREE_PASSES {
-            let left = self.gather(bodies, joints, step);
+            let left = self.lie(bodies, joints);
             if pass > 0 && left <= PIN_TOLERANCE {
                 return;
             }
+            self.gather(bodies, joints, step);
             if self.eliminate().is_none() {
                 return;
             }
@@ -1954,62 +2032,90 @@ impl Tree {
         }
     }
 
-    /// Fills the system of the tree as its bodies lie now, over a substep of `step` seconds, and
-    /// gives the largest gap or turn left by a joint that lets it open by nothing.
-    fn gather(&mut self, bodies: &[Body], joints: &[Joint], step: f64) -> f64 {
+    /// Reads how the bodies of the tree lie now, from the root on, and gives the largest gap or
+    /// turn left by a joint that lets it open by nothing.
+    fn lie(&mut self, bodies: &[Body], joints: &[Joint]) -> f64 {
         let mut left: f64 = 0.0;
-        for (&(node, parent), share) in self.nodes.iter().zip(&mut self.shares) {
+        for (place, &(node, parent)) in self.nodes.iter().enumerate().rev() {
+            match node {
+                Node::Body(body, from) => {
+                    let turn = Turn::by(bodies[body].placing.angle);
+                    self.lies[place].turn = turn;
+                    let Some((parent, from)) = parent.zip(from) else {
+                        continue;
+                    };
+                    let joint = &joints[from];
+                    let offsets = (self.lies[parent].offsets.0, turn.apply(joint.child_anchor));
+                    let lie = Lie::of(joint, bodies, offsets);
+                    self.lies[parent] = lie;
+                    if joint.linear_compliance == 0.0 {
+                        left = libm::fmaximum_num(left, length(lie.gap));
+                    }
+                    if joint.compliance == 0.0 {
+                        left = libm::fmaximum_num(left, lie.past.abs());
+                    }
+                }
+                Node::Joint(index) => {
+                    let joint = &joints[index];
+                    let turn = parent.map_or_else(
+                        || Turn::by(bodies[joint.parent].placing.angle),
+                        |parent| self.lies[parent].turn,
+                    );
+                    self.lies[place].offsets.0 = turn.apply(joint.parent_anchor);
+                }
+                Node::Pull(index) => {
+                    let joint = &joints[index];
+                    self.lies[place] = Lie::of(joint, bodies, offsets(joint, bodies));
+                }
+            }
+        }
+        left
+    }
+
+    /// Fills the system of the tree as its bodies were last read to lie, over a substep of `step`
+    /// seconds.
+    fn gather(&mut self, bodies: &[Body], joints: &[Joint], step: f64) {
+        for (place, (&(node, parent), share)) in self.nodes.iter().zip(&mut self.shares).enumerate()
+        {
             *share = Share {
                 impulse: share.impulse,
                 tension: share.tension,
                 ..Share::default()
             };
             let joint = match node {
-                Node::Body(body, from) => {
+                Node::Body(body, _) => {
                     let body = &bodies[body];
-                    share.size = 3;
                     share.diagonal = [
                         [body.mass, 0.0, 0.0],
                         [0.0, body.mass, 0.0],
                         [0.0, 0.0, body.inertia],
                     ];
-                    if let Some(joint) = from {
-                        let offset = turned(joints[joint].child_anchor, body.placing.angle);
+                    if let Some(parent) = parent {
+                        let (_, offset) = self.lies[parent].offsets;
                         share.coupling = transposed(&rows(offset, 1.0));
                     }
                     continue;
                 }
                 Node::Joint(index) | Node::Pull(index) => &joints[index],
             };
-            let (parent_offset, child_offset) = offsets(joint, bodies);
-            let gap = minus(
-                plus(bodies[joint.child].placing.position, child_offset),
-                plus(
-                    plus(bodies[joint.parent].placing.position, parent_offset),
-                    joint.offset,
-                ),
-            );
+            let Lie {
+                offsets: (parent_offset, child_offset),
+                gap,
+                past,
+                ..
+            } = self.lies[place];
             let pulled = matches!(node, Node::Pull(_));
             let softness = if pulled && joint.linear_compliance == 0.0 {
                 1.0 / self.mass
             } else {
                 joint.linear_compliance / (step * step)
             };
-            share.size = 2;
             share.diagonal[0][0] = -softness;
             share.diagonal[1][1] = -softness;
             share.value = [-gap.x, -gap.y, 0.0];
-            if !pulled && joint.linear_compliance == 0.0 {
-                left = libm::fmaximum_num(left, length(gap));
-            }
-            if !pulled && joint.compliance.is_finite() {
-                let turn = joint.angle(bodies) - joint.set;
-                share.size = 3;
+            if !pulled {
                 share.diagonal[2][2] = -joint.compliance / (step * step);
-                share.value[2] = -turn;
-                if joint.compliance == 0.0 {
-                    left = libm::fmaximum_num(left, turn.abs());
-                }
+                share.value[2] = -past;
             }
             for (row, value) in share.value.iter_mut().enumerate() {
                 *value += share.diagonal[row][row] * share.impulse[row];
@@ -2021,58 +2127,45 @@ impl Tree {
             }
         }
         for (place, &(node, parent)) in self.nodes.iter().enumerate() {
-            let (Some(parent), Node::Body(_, Some(index)) | Node::Joint(index) | Node::Pull(index)) =
-                (parent, node)
-            else {
+            let Some(parent) = parent else {
                 continue;
             };
-            let joint = &joints[index];
-            let (parent_offset, child_offset) = offsets(joint, bodies);
             let (body, tension, outward) = match node {
-                Node::Body(..) => (place, self.shares[parent].tension, child_offset),
+                Node::Body(..) => (
+                    place,
+                    self.shares[parent].tension,
+                    self.lies[parent].offsets.1,
+                ),
                 Node::Joint(_) => (
                     parent,
                     self.shares[place].tension,
-                    scaled(parent_offset, -1.0),
+                    scaled(self.lies[place].offsets.0, -1.0),
                 ),
-                Node::Pull(_) => (parent, self.shares[place].tension, child_offset),
+                Node::Pull(_) => (
+                    parent,
+                    self.shares[place].tension,
+                    self.lies[place].offsets.1,
+                ),
             };
             self.shares[body].stiffening += tension[0] * outward.x + tension[1] * outward.y;
         }
         for share in &mut self.shares {
             share.diagonal[2][2] += libm::fmaximum_num(share.stiffening, 0.0);
         }
-        left
     }
 
     /// Solves the system gathered, leaves first and back from the root, leaving the move of each
     /// body and the change of impulse of each joint as their values, none when it is singular.
     fn eliminate(&mut self) -> Option<()> {
-        for (place, &(_, parent)) in self.nodes.iter().enumerate() {
+        for (place, &(node, parent)) in self.nodes.iter().enumerate() {
             let Some(parent) = parent else {
                 continue;
             };
             let (below, above) = self.shares.split_at_mut(parent);
             let (share, up) = (&mut below[place], &mut above[0]);
-            let mut right = [[0.0; 4]; 3];
-            for (row, sides) in right.iter_mut().enumerate() {
-                sides[..3].copy_from_slice(&share.coupling[row]);
-                sides[3] = share.value[row];
-            }
-            let solution = solved(share.diagonal, right, share.size)?;
-            for (row, [first, second, third, alone]) in solution.into_iter().enumerate() {
-                share.link[row] = [first, second, third];
-                share.alone[row] = alone;
-            }
-            for first in 0..up.size {
-                for second in 0..up.size {
-                    up.diagonal[first][second] -= (0..share.size)
-                        .map(|row| share.coupling[row][first] * share.link[row][second])
-                        .sum::<f64>();
-                }
-                up.value[first] -= (0..share.size)
-                    .map(|row| share.link[row][first] * share.value[row])
-                    .sum::<f64>();
+            match node {
+                Node::Pull(_) => share.fold_into::<2>(up)?,
+                Node::Body(..) | Node::Joint(_) => share.fold_into::<3>(up)?,
             }
         }
         for (place, &(_, parent)) in self.nodes.iter().enumerate().rev() {
@@ -2080,14 +2173,12 @@ impl Tree {
             self.shares[place].value = if let Some(parent) = parent {
                 let (mut solution, up) = (share.alone, &self.shares[parent]);
                 for (value, row) in solution.iter_mut().zip(&share.link) {
-                    *value -= (0..up.size)
-                        .map(|column| row[column] * up.value[column])
-                        .sum::<f64>();
+                    *value -= total::<3>(|column| row[column] * up.value[column]);
                 }
                 solution
             } else {
                 let right = share.value.map(|value| [value]);
-                solved(share.diagonal, right, share.size)?.map(|[value]| value)
+                solved::<1, 3>(share.diagonal, right)?.map(|[value]| value)
             };
         }
         Some(())
@@ -2141,15 +2232,24 @@ fn substitute(factor: &[f64], values: &mut [f64]) {
     }
 }
 
-/// Solution of the first `count` rows and columns of `matrix` against each column of `right`, zero
+/// Sum of the `COUNT` values of `term`, one or more.
+#[inline]
+fn total<const COUNT: usize>(term: impl Fn(usize) -> f64) -> f64 {
+    let mut total = term(0);
+    for index in 1..COUNT {
+        total += term(index);
+    }
+    total
+}
+
+/// Solution of the first `COUNT` rows and columns of `matrix` against each column of `right`, zero
 /// past them, none when the matrix is singular there.
-fn solved<const SIDES: usize>(
+fn solved<const SIDES: usize, const COUNT: usize>(
     mut matrix: Block,
     mut right: [[f64; SIDES]; 3],
-    count: usize,
 ) -> Option<[[f64; SIDES]; 3]> {
-    for pivot in 0..count {
-        let row = (pivot..count).max_by(|first, second| {
+    for pivot in 0..COUNT {
+        let row = (pivot..COUNT).max_by(|first, second| {
             matrix[*first][pivot]
                 .abs()
                 .total_cmp(&matrix[*second][pivot].abs())
@@ -2160,11 +2260,11 @@ fn solved<const SIDES: usize>(
         matrix.swap(pivot, row);
         right.swap(pivot, row);
         let (source, source_right) = (matrix[pivot], right[pivot]);
-        for below in pivot + 1..count {
+        for below in pivot + 1..COUNT {
             let factor = matrix[below][pivot] / source[pivot];
-            for (target, value) in matrix[below][pivot..count]
+            for (target, value) in matrix[below][pivot..COUNT]
                 .iter_mut()
-                .zip(&source[pivot..count])
+                .zip(&source[pivot..COUNT])
             {
                 *target -= factor * value;
             }
@@ -2174,10 +2274,10 @@ fn solved<const SIDES: usize>(
         }
     }
     let mut solution = [[0.0; SIDES]; 3];
-    for row in (0..count).rev() {
+    for row in (0..COUNT).rev() {
         for side in 0..SIDES {
             let mut known = 0.0;
-            for column in row + 1..count {
+            for column in row + 1..COUNT {
                 known += matrix[row][column] * solution[column][side];
             }
             solution[row][side] = (right[row][side] - known) / matrix[row][row];
