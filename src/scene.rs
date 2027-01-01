@@ -25,7 +25,9 @@ use crate::diagnostic::{
     BuildError, Built, CameraError, DepthError, Diagnostic, DiagnosticCode, Location,
     MechanicsError, PlaceError, ReleaseError, Severity,
 };
-use crate::geom::{Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull, misses};
+use crate::geom::{
+    Affine, Ellipse, Point, Rect, ViewBox, clip_convex, convex_hull, misses, within,
+};
 use crate::grains::{Grains, Heap};
 use crate::light::Light;
 use crate::liquid::{
@@ -2019,17 +2021,10 @@ struct Tint {
 /// Keys of the opacities `opacities` gives a layer at instants, without those the straight change
 /// between the keys kept around them reproduces within a thousandth.
 fn shade(opacities: impl IntoIterator<Item = (f64, f64)>) -> Vec<Key> {
-    thinned_by(
-        opacities
-            .into_iter()
-            .map(|(time, value)| Key::new(time, value)),
-        |from, to, between| {
-            between.iter().all(|key| {
-                let progress = (key.time - from.time) / (to.time - from.time);
-                (from.value + (to.value - from.value) * progress - key.value).abs() <= 1e-3
-            })
-        },
-    )
+    let keys = opacities
+        .into_iter()
+        .map(|(time, value)| Key::new(time, value));
+    thinned_keys(keys, 1e-3)
 }
 
 /// The one value every key of `shade` holds, absent when they differ or there are none.
@@ -2591,38 +2586,59 @@ const LIQUID_TOLERANCE: f64 = 0.25;
 /// `outlines` without those the straight move between the outlines kept around them reproduces
 /// within `tolerance`, the first and the last kept.
 fn thinned(outlines: impl IntoIterator<Item = Outline>, tolerance: f64) -> Vec<Outline> {
-    thinned_by(outlines, |from, to, between| {
-        between.iter().all(|outline| {
-            let progress = (outline.time - from.time) / (to.time - from.time);
-            outline
-                .corners
-                .iter()
-                .zip(from.corners.iter().zip(&to.corners))
-                .all(|(corner, (start, end))| {
-                    corner.distance(Point::new(
-                        start.x + (end.x - start.x) * progress,
-                        start.y + (end.y - start.y) * progress,
-                    )) <= tolerance
-                })
-        })
+    let equal = |one: &Outline, other: &Outline| one.corners == other.corners;
+    thinned_by(outlines, equal, |from, to, outline| {
+        let progress = (outline.time - from.time) / (to.time - from.time);
+        outline
+            .corners
+            .iter()
+            .zip(from.corners.iter().zip(&to.corners))
+            .all(|(corner, (start, end))| {
+                let moved = Point::new(
+                    start.x + (end.x - start.x) * progress,
+                    start.y + (end.y - start.y) * progress,
+                );
+                within(*corner, moved, tolerance)
+            })
+    })
+}
+
+/// `keys` without those the straight move between the keys kept around them reproduces within
+/// `tolerance`, the first and the last kept.
+fn thinned_keys(keys: impl IntoIterator<Item = Key>, tolerance: f64) -> Vec<Key> {
+    let equal = |one: &Key, other: &Key| one.value.to_bits() == other.value.to_bits();
+    thinned_by(keys, equal, |from, to, key| {
+        let progress = (key.time - from.time) / (to.time - from.time);
+        (from.value + (to.value - from.value) * progress - key.value).abs() <= tolerance
     })
 }
 
 /// `items` without those that `reproduced` finds the straight move between the items kept around
-/// them reproduces, the first and the last kept.
+/// them, its first two arguments, reproduces, the first and the last kept. Of a run of items
+/// `equal` but for their times only the two ends are looked at, as no item between them lies
+/// farther from a straight move than both.
 fn thinned_by<T>(
     items: impl IntoIterator<Item = T>,
-    reproduced: impl Fn(&T, &T, &[T]) -> bool,
+    equal: impl Fn(&T, &T) -> bool,
+    reproduced: impl Fn(&T, &T, &T) -> bool,
 ) -> Vec<T> {
     let mut items = items.into_iter();
     let mut kept: Vec<T> = items.next().into_iter().collect();
     let mut pending: Vec<T> = Vec::new();
     for item in items {
-        if let (Some(from), Some(_)) = (kept.last(), pending.last())
-            && !reproduced(from, &item, &pending)
+        if let Some(from) = kept.last()
+            && !pending
+                .iter()
+                .all(|between| reproduced(from, &item, between))
         {
             kept.extend(pending.pop());
             pending.clear();
+        }
+        if let [.., before, last] = pending.as_slice()
+            && equal(before, last)
+            && equal(last, &item)
+        {
+            pending.pop();
         }
         pending.push(item);
     }
@@ -7215,6 +7231,36 @@ impl<'a> Compositor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_rest_is_thinned_by_looking_at_its_ends() {
+        let values = [0.0_f64, 1.0, 2.0]
+            .into_iter()
+            .chain([3.0; 1000])
+            .chain([3.5, 4.0, 4.0]);
+        let keys = values
+            .zip(0..)
+            .map(|(value, time)| (f64::from(time), value));
+        let looks = std::cell::Cell::new(0);
+        let kept = thinned_by(
+            keys,
+            |one, other| one.1.to_bits() == other.1.to_bits(),
+            |from, to, between| {
+                looks.set(looks.get() + 1);
+                let progress = (between.0 - from.0) / (to.0 - from.0);
+                (from.1 + (to.1 - from.1) * progress - between.1).abs() <= 0.01
+            },
+        );
+        let expected = [
+            (0.0, 0.0),
+            (3.0, 3.0),
+            (1002.0, 3.0),
+            (1004.0, 4.0),
+            (1005.0, 4.0),
+        ];
+        assert_eq!(kept, expected);
+        assert!(looks.get() < 3000, "{} looks", looks.get());
+    }
 
     #[test]
     fn diagnostic_samples_bound_long_deserialized_durations() {
