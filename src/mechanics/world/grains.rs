@@ -4,8 +4,8 @@
 use core::f64::consts::PI;
 
 use super::{
-    Body, Container, Placing, World, dot, inward_side, length, minus, nearest_on, normals, plus,
-    scaled, signed_area, turned, wind,
+    Body, Container, Placing, World, cross, dot, inward_side, length, minus, nearest_on, normals,
+    plus, scaled, signed_area, turned, wind,
 };
 use crate::geom::{Point, nearest, within};
 use crate::mechanics::rig::inside;
@@ -73,6 +73,10 @@ const ROLLING_SHARE: f64 = 0.1;
 /// Share of the sum of two radii by which grains further apart are still looked at as maybe
 /// touching, beside how far they move over a frame.
 const PAIR_MARGIN: f64 = 0.25;
+
+/// Factor by which the square of a distance to a line has to pass that of a reach for rounding not
+/// to matter.
+const LINE_SLACK: f64 = 1.0 + 1e-6;
 
 const ROOM_IN_RADII: f64 = 0.25;
 
@@ -410,15 +414,29 @@ fn disc_in_hull(
     if separation <= 0.0 {
         return Some((outward[side], radius - separation));
     }
-    let sides =
-        (0..hull.len()).map(|side| nearest_on(centre, hull[side], hull[(side + 1) % hull.len()]));
-    let (touched, distance) = nearest(centre, sides)?;
+    let on = |side: usize| nearest_on(centre, hull[side], hull[(side + 1) % hull.len()]);
+    let along = minus(hull[(side + 1) % hull.len()], hull[side]);
+    let share = dot(minus(centre, hull[side]), along);
+    // The side whose line lies furthest off is the nearest one where the centre lies over it.
+    let (touched, distance) = if (0.0..=dot(along, along)).contains(&share) {
+        let touched = on(side);
+        (touched, touched.distance(centre))
+    } else {
+        nearest(centre, (0..hull.len()).map(on))?
+    };
     (distance < radius && distance > 1e-12).then(|| {
         (
             scaled(minus(centre, touched), 1.0 / distance),
             radius - distance,
         )
     })
+}
+
+/// Whether the line through `start` and `end` surely lies further than `reach` from `point`.
+fn line_beyond(point: Point, (start, end): (Point, Point), reach: f64) -> bool {
+    let along = minus(end, start);
+    let off = cross(along, minus(point, start));
+    off * off > reach * reach * dot(along, along) * LINE_SLACK
 }
 
 /// Unit normal pushing the centre `centre` of a grain off side `side` of the inside `corners`, and
@@ -715,22 +733,25 @@ impl Granular {
             let Container { body, opening, .. } = containers[container];
             let around = reach(grain, length) + swept(&bodies[body], length);
             let meets = |side| Meeting::new(index, body, Side::Inside(container, side), 0);
-            let walls = (0..corners.len())
-                .filter(|&side| side != opening)
-                .map(|side| {
-                    let end = corners[(side + 1) % corners.len()];
-                    (side, nearest_on(grain.position, corners[side], end))
-                });
+            let walls = (0..corners.len()).filter(|&side| side != opening);
+            let ends = |side: usize| (corners[side], corners[(side + 1) % corners.len()]);
+            let on = |side: usize| {
+                let (start, end) = ends(side);
+                nearest_on(grain.position, start, end)
+            };
             let first = meetings.len();
             meetings.extend(
                 walls
                     .clone()
-                    .filter(|&(_, nearest)| within(grain.position, nearest, around))
-                    .map(|(side, _)| meets(side)),
+                    .filter(|&side| {
+                        !line_beyond(grain.position, ends(side), around)
+                            && within(grain.position, on(side), around)
+                    })
+                    .map(meets),
             );
             if meetings.len() == first && !inside([corners.as_slice()], grain.position) {
                 let nearest = walls
-                    .map(|(side, nearest)| (side, grain.position.distance(nearest)))
+                    .map(|side| (side, grain.position.distance(on(side))))
                     .min_by(|one, other| one.1.total_cmp(&other.1));
                 meetings.extend(nearest.map(|(side, _)| meets(side)));
             }
@@ -1245,24 +1266,22 @@ impl World {
     }
 }
 
-/// Whether a touch that bore `bearing` bears nothing over `step` seconds, its two parts, `gap`
-/// apart, moving apart at `speed` along the normal.
-fn idle(bearing: Bearing, speed: f64, (gap, step): (f64, f64)) -> bool {
-    bearing.push <= 0.0 && speed + libm::fmaximum_num(gap, 0.0) / step >= 0.0
+/// Speed by which two parts `gap` apart moving apart at `speed` miss closing the gap within `step`
+/// seconds, negative when they overlap by the end.
+fn clearing(speed: f64, gap: f64, step: f64) -> f64 {
+    if gap > 0.0 { speed + gap / step } else { speed }
 }
 
-/// What a touch bears over `step` seconds when its two parts, `gap` apart, move apart at `speed`
-/// along the normal and slide at `slip`, with the generalised inverse masses `along` and `across`
-/// the normal, from what it `bore`, and what that changes.
+/// What a touch bears over a substep when its two parts clear each other at the speed `clear` and
+/// slide at `slip`, with the generalised inverse masses `along` and `across` the normal, from what
+/// it `bore`, and what that changes.
 fn borne(
     bore: Bearing,
-    (speed, slip): (f64, f64),
+    (clear, slip): (f64, f64),
     (along, across): (f64, f64),
     friction: f64,
-    (gap, step): (f64, f64),
 ) -> (Bearing, Bearing) {
-    let closing = libm::fmaximum_num(gap, 0.0) / step;
-    let push = libm::fmaximum_num(bore.push - (speed + closing) / along, 0.0);
+    let push = libm::fmaximum_num(bore.push - clear / along, 0.0);
     let most = friction * push;
     let grip = (bore.grip + slip / across).clamp(-most, most);
     let change = Bearing {
@@ -1332,8 +1351,8 @@ fn part_from(grain: &mut Grain, body: &mut Body, touch: &Touch, weight: f64, cha
 /// Presses `grain` off `body` where they `touch`, holding it there by friction.
 fn press_on(grain: &mut Grain, body: &mut Body, touch: &Touch, bearing: &mut Bearing, step: f64) {
     let relative = minus(grain.velocity, body.velocity_at(touch.offset));
-    let speed = dot(relative, touch.normal);
-    if idle(*bearing, speed, (touch.gap, step)) {
+    let clear = clearing(dot(relative, touch.normal), touch.gap, step);
+    if bearing.push <= 0.0 && clear >= 0.0 {
         return;
     }
     let across = Point::new(-touch.normal.y, touch.normal.x);
@@ -1345,10 +1364,9 @@ fn press_on(grain: &mut Grain, body: &mut Body, touch: &Touch, bearing: &mut Bea
     let friction = libm::fmaximum_num(grain.friction, body.friction);
     let (held, change) = borne(
         *bearing,
-        (speed, dot(relative, across) - grain.radius * grain.spin),
+        (clear, dot(relative, across) - grain.radius * grain.spin),
         (along, 3.0 * weight + body.weight(touch.offset, across)),
         friction,
-        (touch.gap, step),
     );
     *bearing = held;
     part_from(grain, body, touch, weight, change);
@@ -1419,8 +1437,8 @@ fn part(one: &mut Grain, other: &mut Grain, normal: Point, change: Bearing) {
 fn press(one: &mut Grain, other: &mut Grain, touch: &Touch, bearing: &mut Bearing, step: f64) {
     let normal = touch.normal;
     let relative = minus(other.velocity, one.velocity);
-    let speed = dot(relative, normal);
-    if idle(*bearing, speed, (touch.gap, step)) {
+    let clear = clearing(dot(relative, normal), touch.gap, step);
+    if bearing.push <= 0.0 && clear >= 0.0 {
         return;
     }
     let weight = one.inverse_mass() + other.inverse_mass();
@@ -1430,13 +1448,7 @@ fn press(one: &mut Grain, other: &mut Grain, touch: &Touch, bearing: &mut Bearin
     let across = Point::new(-normal.y, normal.x);
     let slip = dot(relative, across) - one.radius * one.spin - other.radius * other.spin;
     let friction = libm::fmaximum_num(one.friction, other.friction);
-    let (held, change) = borne(
-        *bearing,
-        (speed, slip),
-        (weight, 3.0 * weight),
-        friction,
-        (touch.gap, step),
-    );
+    let (held, change) = borne(*bearing, (clear, slip), (weight, 3.0 * weight), friction);
     *bearing = held;
     part(one, other, normal, change);
     roll(one, friction, held.push * weight, step);
@@ -1638,6 +1650,35 @@ mod tests {
         let grains = &world.granular.grains;
         let apart = length(minus(grains[1].position, grains[0].position));
         assert!(apart > 1.5, "the grains overlap by {}", 2.0 - apart);
+    }
+
+    #[test]
+    fn a_disc_beside_a_hull_is_pushed_off_the_nearest_of_all_its_sides() {
+        let hull = [
+            Point::new(0.0, 0.0),
+            Point::new(8.0, 0.0),
+            Point::new(9.0, 2.0),
+            Point::new(3.0, 5.0),
+        ];
+        let outward: Vec<Point> = normals(&hull).collect();
+        let (mut over_sides, mut off_corners) = (0, 0);
+        for step in 0..360 {
+            let turn = f64::from(step).to_radians();
+            let centre = Point::new(5.0 + 9.0 * libm::cos(turn), 2.0 + 9.0 * libm::sin(turn));
+            let sides = (0..4).map(|side| nearest_on(centre, hull[side], hull[(side + 1) % 4]));
+            let (touched, distance) = nearest(centre, sides).expect("a hull has sides");
+            let (normal, depth) =
+                disc_in_hull(&hull, &outward, centre, 20.0).expect("the disc reaches the hull");
+            assert!((20.0 - depth - distance).abs() < 1e-12, "{step}");
+            let pushed = plus(touched, scaled(normal, distance));
+            assert!(pushed.distance(centre) < 1e-12, "{step}");
+            if hull.iter().any(|corner| corner.distance(touched) < 1e-12) {
+                off_corners += 1;
+            } else {
+                over_sides += 1;
+            }
+        }
+        assert!(over_sides > 0 && off_corners > 0);
     }
 
     #[test]

@@ -569,6 +569,7 @@ const SQUARE_SLACK: f64 = 1e-12;
 
 /// Whether `first` and `second` lie at most `reach` apart, as [`Point::distance`] gives it, which
 /// is only taken where their squares are too close to tell.
+#[inline]
 pub(crate) fn within(first: Point, second: Point, reach: f64) -> bool {
     let gap = minus(first, second);
     let (square, limit) = (dot(gap, gap), reach * reach);
