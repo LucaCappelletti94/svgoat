@@ -477,18 +477,24 @@ fn beyond(corners: &[Point], opening: usize, point: Point) -> Option<(Point, f64
     (depth > 1e-9).then_some((wall, depth))
 }
 
-/// Nearest point of each wall of the polygon `corners`, every side but `opening`, that `point`
-/// inside it may reach by moving `margin`, each with the unit normal pushing it off that wall, or
-/// of the nearest wall alone when it lies outside.
-fn walls_near(corners: &[Point], opening: usize, point: Point, margin: f64) -> Vec<(Point, Point)> {
+/// Nearest point of each wall of the polygon `corners`, every one of its `sides` but `opening`,
+/// that `point` inside it may reach by moving `margin`, each with the unit normal pushing it off
+/// that wall, or of the nearest wall alone when it lies outside.
+fn walls_near(
+    corners: &[Point],
+    sides: &[(Point, Point, Point)],
+    opening: usize,
+    point: Point,
+    margin: f64,
+) -> Vec<(Point, Point)> {
     if let Some((wall, depth)) = beyond(corners, opening, point) {
         return vec![(wall, scaled(minus(wall, point), 1.0 / depth))];
     }
-    let turn = signed_area(corners).signum();
-    (0..corners.len())
-        .filter(|&side| side != opening)
-        .filter_map(|side| {
-            let (start, end, inward) = inward_side(corners, side, turn);
+    sides
+        .iter()
+        .enumerate()
+        .filter(|&(side, _)| side != opening)
+        .filter_map(|(_, &(start, end, inward))| {
             let (along, past) = (minus(end, start), minus(point, start));
             let depth = dot(past, inward);
             let over = (0.0..=dot(along, along)).contains(&dot(past, along));
@@ -1595,6 +1601,7 @@ impl World {
             };
             let margin = CLOSING + body.swept(length) + self.bodies[container.body].swept(length);
             let (corners, (mouth, _, inward)) = container.placed(&self.bodies);
+            let sides = inward_sides(&corners);
             hulls[index].prepare(body);
             for hull in &hulls[index].hulls {
                 let mut met: Vec<(Point, Point, Point)> = hull
@@ -1602,7 +1609,7 @@ impl World {
                     .iter()
                     .filter(|&&point| dot(minus(point, mouth), inward) > 0.0)
                     .flat_map(|&point| {
-                        walls_near(&corners, container.opening, point, margin)
+                        walls_near(&corners, &sides, container.opening, point, margin)
                             .into_iter()
                             .map(move |(wall, normal)| (normal, wall, point))
                     })
@@ -1640,7 +1647,13 @@ impl World {
                 }
             }
         }
-        for contact in &mut contacts {
+        self.carry_on(&mut contacts);
+        contacts
+    }
+
+    /// Starts each of `contacts` from the impulses it bore when found a frame before.
+    fn carry_on(&self, contacts: &mut [Contact]) {
+        for contact in contacts {
             if let Some(before) = self
                 .contacts
                 .iter()
@@ -1650,7 +1663,6 @@ impl World {
                 contact.grip = before.grip;
             }
         }
-        contacts
     }
 
     /// Starts each contact from the impulses it bore over the last substep, noting how fast those
