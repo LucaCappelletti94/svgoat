@@ -1974,6 +1974,7 @@ impl<'a> Compositor<'a> {
                         drag: sloshed[position].liquid.drag,
                         along,
                         impulses: Vec::new(),
+                        sunk: Vec::new(),
                     });
                     stirred.push(position);
                 }

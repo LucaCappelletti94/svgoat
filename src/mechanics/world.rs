@@ -1326,6 +1326,9 @@ impl World {
             self.prepare_grains(time, length);
         }
         self.contacts = self.contacts(length);
+        for press in presses.iter_mut() {
+            press.sink(&self.bodies);
+        }
         for substep in 0..SUBSTEPS {
             let progress = f64::from(substep + 1) / f64::from(SUBSTEPS);
             self.substep(
