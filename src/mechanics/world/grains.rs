@@ -719,18 +719,19 @@ impl Granular {
                 .filter(|&side| side != opening)
                 .map(|side| {
                     let end = corners[(side + 1) % corners.len()];
-                    let nearest = nearest_on(grain.position, corners[side], end);
-                    (side, grain.position.distance(nearest))
+                    (side, nearest_on(grain.position, corners[side], end))
                 });
             let first = meetings.len();
             meetings.extend(
                 walls
                     .clone()
-                    .filter(|&(_, distance)| distance <= around)
+                    .filter(|&(_, nearest)| within(grain.position, nearest, around))
                     .map(|(side, _)| meets(side)),
             );
             if meetings.len() == first && !inside([corners.as_slice()], grain.position) {
-                let nearest = walls.min_by(|one, other| one.1.total_cmp(&other.1));
+                let nearest = walls
+                    .map(|(side, nearest)| (side, grain.position.distance(nearest)))
+                    .min_by(|one, other| one.1.total_cmp(&other.1));
                 meetings.extend(nearest.map(|(side, _)| meets(side)));
             }
         }
