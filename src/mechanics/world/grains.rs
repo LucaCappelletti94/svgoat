@@ -997,7 +997,7 @@ impl World {
             }
         }
         for ((&(first, second), touch), bearing) in pairs.iter().zip(touches).zip(bearings) {
-            if let Some(touch) = touch {
+            if let Some(touch) = touch.filter(|_| bearing.push > 0.0) {
                 let (low, high) = grains.split_at_mut(second);
                 let (one, other) = (&mut low[first], &mut high[0]);
                 *bearing = bearing.kept(one.inverse_mass() + other.inverse_mass());
@@ -1005,12 +1005,12 @@ impl World {
             }
         }
         for meeting in &mut self.granular.meetings {
-            if let Some(touch) = &meeting.touch {
+            if let Some(touch) = meeting.touch.filter(|_| meeting.bearing.push > 0.0) {
                 let grain = &mut self.granular.grains[meeting.grain];
                 let body = &mut self.bodies[meeting.body];
-                let weight = borne_weight(grain, body, touch);
+                let weight = borne_weight(grain, body, &touch);
                 meeting.bearing = meeting.bearing.kept(weight);
-                part_from(grain, body, touch, weight, meeting.bearing);
+                part_from(grain, body, &touch, weight, meeting.bearing);
             }
         }
     }
@@ -1245,6 +1245,12 @@ impl World {
     }
 }
 
+/// Whether a touch that bore `bearing` bears nothing over `step` seconds, its two parts, `gap`
+/// apart, moving apart at `speed` along the normal.
+fn idle(bearing: Bearing, speed: f64, (gap, step): (f64, f64)) -> bool {
+    bearing.push <= 0.0 && speed + libm::fmaximum_num(gap, 0.0) / step >= 0.0
+}
+
 /// What a touch bears over `step` seconds when its two parts, `gap` apart, move apart at `speed`
 /// along the normal and slide at `slip`, with the generalised inverse masses `along` and `across`
 /// the normal, from what it `bore`, and what that changes.
@@ -1325,6 +1331,11 @@ fn part_from(grain: &mut Grain, body: &mut Body, touch: &Touch, weight: f64, cha
 
 /// Presses `grain` off `body` where they `touch`, holding it there by friction.
 fn press_on(grain: &mut Grain, body: &mut Body, touch: &Touch, bearing: &mut Bearing, step: f64) {
+    let relative = minus(grain.velocity, body.velocity_at(touch.offset));
+    let speed = dot(relative, touch.normal);
+    if idle(*bearing, speed, (touch.gap, step)) {
+        return;
+    }
     let across = Point::new(-touch.normal.y, touch.normal.x);
     let weight = borne_weight(grain, body, touch);
     let along = weight + body.weight(touch.offset, touch.normal);
@@ -1332,13 +1343,9 @@ fn press_on(grain: &mut Grain, body: &mut Body, touch: &Touch, bearing: &mut Bea
         return;
     }
     let friction = libm::fmaximum_num(grain.friction, body.friction);
-    let relative = minus(grain.velocity, body.velocity_at(touch.offset));
     let (held, change) = borne(
         *bearing,
-        (
-            dot(relative, touch.normal),
-            dot(relative, across) - grain.radius * grain.spin,
-        ),
+        (speed, dot(relative, across) - grain.radius * grain.spin),
         (along, 3.0 * weight + body.weight(touch.offset, across)),
         friction,
         (touch.gap, step),
@@ -1361,13 +1368,12 @@ fn roll(grain: &mut Grain, friction: f64, pressing: f64, step: f64) {
 /// one the other presses or meets fast or no longer holds up.
 fn touch(one: &mut Grain, other: &mut Grain, step: f64) -> Option<Touch> {
     let radii = one.radius + other.radius;
-    let moving = length(minus(other.velocity, one.velocity)) * step;
-    if !within(
-        other.position,
-        one.position,
-        radii * (1.0 + PAIR_MARGIN) + moving,
-    ) {
-        return None;
+    let around = radii * (1.0 + PAIR_MARGIN);
+    if !within(other.position, one.position, around) {
+        let moving = length(minus(other.velocity, one.velocity)) * step;
+        if !within(other.position, one.position, around + moving) {
+            return None;
+        }
     }
     let between = minus(other.position, one.position);
     let distance = length(between);
@@ -1377,7 +1383,7 @@ fn touch(one: &mut Grain, other: &mut Grain, step: f64) -> Option<Touch> {
     } else {
         Point::new(0.0, -1.0)
     };
-    if distance < radii * (1.0 + PAIR_MARGIN) {
+    if distance < around {
         wake_unheld(one, other, normal);
         wake_unheld(other, one, scaled(normal, -1.0));
     }
@@ -1411,18 +1417,22 @@ fn part(one: &mut Grain, other: &mut Grain, normal: Point, change: Bearing) {
 
 /// Presses two grains apart where they `touch`, holding them to each other by friction.
 fn press(one: &mut Grain, other: &mut Grain, touch: &Touch, bearing: &mut Bearing, step: f64) {
+    let normal = touch.normal;
+    let relative = minus(other.velocity, one.velocity);
+    let speed = dot(relative, normal);
+    if idle(*bearing, speed, (touch.gap, step)) {
+        return;
+    }
     let weight = one.inverse_mass() + other.inverse_mass();
     if weight <= 0.0 {
         return;
     }
-    let normal = touch.normal;
-    let relative = minus(other.velocity, one.velocity);
     let across = Point::new(-normal.y, normal.x);
     let slip = dot(relative, across) - one.radius * one.spin - other.radius * other.spin;
     let friction = libm::fmaximum_num(one.friction, other.friction);
     let (held, change) = borne(
         *bearing,
-        (dot(relative, normal), slip),
+        (speed, slip),
         (weight, 3.0 * weight),
         friction,
         (touch.gap, step),
