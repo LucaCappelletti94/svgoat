@@ -50,7 +50,7 @@ fn cross(first: Point, second: Point) -> f64 {
 }
 
 fn length(point: Point) -> f64 {
-    libm::hypot(point.x, point.y)
+    dot(point, point).sqrt()
 }
 
 /// `point` turned by `angle` radians, clockwise on screen.
